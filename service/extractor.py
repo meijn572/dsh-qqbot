@@ -1287,7 +1287,7 @@ class Extractor:
                            "tier": fact.get("tier"), "importance": fact.get("importance")}],
             "existing_memories": existing,
         }, ensure_ascii=False)
-        result = self.llm.chat_json(DECIDE_SYSTEM, payload, max_tokens=700)
+        result = self._ask_json("decide", DECIDE_SYSTEM, payload, 700)
         if isinstance(result, list) and result:
             first = result[0]
             if isinstance(first, dict) and first.get("op"):
