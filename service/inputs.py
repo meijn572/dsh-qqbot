@@ -200,8 +200,13 @@ def diary_days(store, *, days: int = 7, before_date: str | None = None) -> list[
 # ---------------------------------------------------------------------------
 
 def persona_raw(store) -> tuple[str, str]:
+    """核心设定 + 用户画像。
+
+    画像不在 get_persona() 的返回里，要单独读 —— 之前取错源，画像一直是空串。
+    """
     data = store.get_persona()
-    return str(data.get("constitution") or ""), str(data.get("user_profile") or "")
+    return (str(data.get("constitution") or ""),
+            str(store.get_user_profile() or ""))
 
 
 def expand_persona_links(store, constitution: str) -> str:
