@@ -87,10 +87,9 @@ def handle_get(handler, path: str, query: dict, store) -> bool:
             items = store.find_threads(q, limit=8)
             handler._json(200, {"ok": True, "items": items})
         elif path == "/profile":
-            subject = (query.get("subject") or [None])[0]
             handler._guard(lambda: handler._json(200, {
                 "ok": True,
-                "items": [h.to_dict() for h in store.profile(subject)],
+                "items": [h.to_dict() for h in store.profile()],
             }))
         elif path == "/log":
             limit = int((query.get("limit") or ["50"])[0])

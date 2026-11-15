@@ -35,7 +35,6 @@ TOOLS: list[dict[str, Any]] = [
                 "query": {"type": "string", "description": "检索用的话"},
                 "focus": {"type": "string", "description": "需要强调的当前话题（通常是用户这句里最有信息量的部分）"},
                 "top_k": {"type": "integer", "minimum": 1, "maximum": 20, "default": 6},
-                "subject": {"type": "string", "description": "只查某个主体，如 self / 人物名"},
                 "tiers": {"type": "array", "items": {"type": "string"}, "description": "限定层级 L0-L4"},
             },
             "required": ["query"],
@@ -54,7 +53,6 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "text": {"type": "string"},
                 "tier": {"type": "string", "enum": ["L0", "L1", "L3"], "default": "L1"},
-                "subject": {"type": "string", "default": "self"},
                 "summary": {"type": "string"},
                 "tags": {"type": "array", "items": {"type": "string"}},
             },
@@ -64,10 +62,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "memory_profile",
         "description": "已废弃：L4 核心记忆不再每轮返回。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"subject": {"type": "string"}},
-        },
+        "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "memory_forget",
@@ -111,20 +106,17 @@ def call_tool(name: str, args: dict) -> Any:
             "query": args.get("query", ""),
             "focus": args.get("focus"),
             "top_k": args.get("top_k", 6),
-            "subject": args.get("subject"),
             "tiers": args.get("tiers"),
         })
     if name == "memory_ingest":
         return _http("POST", "/ingest", {
             "text": args.get("text", ""),
             "tier": args.get("tier", "L1"),
-            "subject": args.get("subject", "self"),
             "summary": args.get("summary"),
             "tags": args.get("tags"),
         })
     if name == "memory_profile":
-        suffix = f"?subject={args.get('subject')}" if args.get("subject") else ""
-        return _http("GET", f"/profile{suffix}")
+        return _http("GET", "/profile")
     if name == "memory_forget":
         return _http("POST", f"/forget/{int(args.get('id', 0))}", {})
     if name == "memory_stats":

@@ -14,6 +14,9 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS memory (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   tier           TEXT    NOT NULL,
+  -- subject 废弃：本想当「一个库装多个主体」的分区键，实际所有新数据都是 'self'，
+  -- 也没有任何调用方按它过滤；唯一非 self 的 207 条 L2 是硬编码误用。
+  -- 「这条说的是谁」这一维从没做过，不要拿这个列凑合，需要时另起一列。
   subject        TEXT    NOT NULL DEFAULT 'self',
   text           TEXT    NOT NULL,
   summary        TEXT,

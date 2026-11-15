@@ -113,7 +113,7 @@ def fresh(name):
 # --- 2a. ADD --------------------------------------------------------------
 store = fresh("add.db")
 llm = MockLLM(
-    extract=[{"text": "她对香菜过敏", "tier": "L1", "subject": "self", "importance": 0.6}],
+    extract=[{"text": "她对香菜过敏", "tier": "L1", "importance": 0.6}],
     decide=lambda user: [{"fact_index": 0, "op": "ADD", "reason": "no similar memory"}],
 )
 ex = Extractor(llm, store, ExtractConfig(enabled=True))
@@ -124,9 +124,9 @@ ok("ADD：新事实入库", f"facts={res['facts']} add={res['applied']['add']}")
 
 # --- 2b. UPDATE -----------------------------------------------------------
 store = fresh("update.db")
-old_id = store.add(MemoryInput(text="她怕黑。", tier="L2", subject="self", ts=NOW))
+old_id = store.add(MemoryInput(text="她怕黑。", tier="L2", ts=NOW))
 llm = MockLLM(
-    extract=[{"text": "她怕黑，也怕打雷", "tier": "L2", "subject": "self"}],
+    extract=[{"text": "她怕黑，也怕打雷", "tier": "L2"}],
     decide=lambda user: [{"fact_index": 0, "op": "UPDATE", "target_id": old_id,
                           "text": "她怕黑，也怕打雷。", "reason": "更完整的版本"}],
 )
@@ -139,9 +139,9 @@ ok("UPDATE：原地改，不新增", f"id={old_id} text={rows[0]['text']}")
 
 # --- 2c. DELETE -----------------------------------------------------------
 store = fresh("delete.db")
-old_id = store.add(MemoryInput(text="她讨厌猫。", tier="L2", subject="self", ts=NOW))
+old_id = store.add(MemoryInput(text="她讨厌猫。", tier="L2", ts=NOW))
 llm = MockLLM(
-    extract=[{"text": "她养了一只猫叫豆豆", "tier": "L2", "subject": "self"}],
+    extract=[{"text": "她养了一只猫叫豆豆", "tier": "L2"}],
     decide=lambda user: [{"fact_index": 0, "op": "DELETE", "target_id": old_id,
                           "reason": "和新事实矛盾"}],
 )
@@ -155,9 +155,9 @@ ok("DELETE：删掉矛盾旧记忆，新事实入库", f"现有 {len(texts)} 条
 
 # --- 2d. NONE -------------------------------------------------------------
 store = fresh("none.db")
-old_id = store.add(MemoryInput(text="她对香菜过敏。", tier="L1", subject="self", ts=NOW))
+old_id = store.add(MemoryInput(text="她对香菜过敏。", tier="L1", ts=NOW))
 llm = MockLLM(
-    extract=[{"text": "她不吃香菜", "tier": "L1", "subject": "self"}],
+    extract=[{"text": "她不吃香菜", "tier": "L1"}],
     decide=lambda user: [{"fact_index": 0, "op": "NONE", "reason": "已经存在，换个说法"}],
 )
 res = Extractor(llm, store, ExtractConfig(enabled=True)).process_turn("我不吃香菜", "")

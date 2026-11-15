@@ -124,7 +124,6 @@ def _norm_for_dedupe(text) -> str:
 class MemoryInput:
     text: str
     tier: str = "L1"
-    subject: str = "self"
     summary: str | None = None
     source_ids: Sequence[int] | None = None
     source_status: str = "legacy"
@@ -166,7 +165,6 @@ class MemoryInput:
 class Hit:
     id: int
     tier: str
-    subject: str
     text: str
     summary: str | None
     ts: float
@@ -180,7 +178,6 @@ class Hit:
         return {
             "id": self.id,
             "tier": self.tier,
-            "subject": self.subject,
             "text": self.text,
             "summary": self.summary,
             "ts": self.ts,
@@ -399,7 +396,7 @@ class MemoryStore:
     def list_memories(self, tier: str | None = None, q: str = "", limit: int = 100,
                       offset: int = 0) -> dict:
         """管理用：列出记忆（按时间倒序），带 tier 过滤和关键词搜索。"""
-        sql = ("SELECT id, tier, subject, text, summary, tags, source_ids, source_status, "
+        sql = ("SELECT id, tier, text, summary, tags, source_ids, source_status, "
                "thread_status, thread_title, thread_aliases, thread_opened_at, thread_last_seen_at, thread_closed_at, "
                "stale_at, relationship_impact, insight_target, "
                "emotion_label, emotion_valence, emotion_arousal, ask_him, "
@@ -431,7 +428,6 @@ class MemoryStore:
             items.append({
                 "id": int(r["id"]),
                 "tier": r["tier"],
-                "subject": r["subject"],
                 "text": r["text"],
                 "summary": r["summary"],
                 "tags": tags,
@@ -505,7 +501,7 @@ class MemoryStore:
         cur = self.conn.execute(
             """
             INSERT INTO memory
-              (tier, subject, text, summary, source_ids, source_status,
+              (tier, text, summary, source_ids, source_status,
                thread_status, thread_title, thread_aliases,
                thread_opened_at, thread_last_seen_at, thread_closed_at,
                stale_at,
@@ -518,11 +514,10 @@ class MemoryStore:
                confidence, expires_at, l2_status, promoted_to,
                tags, ts, half_life_days,
                vec, vec_dim, vec_model, created_at, updated_at, user_id, scope)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 item.tier,
-                item.subject,
                 item.text,
                 item.summary,
                 json.dumps(list(item.source_ids or []), ensure_ascii=False),
@@ -1298,7 +1293,7 @@ class MemoryStore:
         return dict(zip(ids.tolist(), sims.tolist()))
 
     def _light_rows(self) -> dict[int, tuple]:
-        """id → (ts, half_life_days, tier, subject)。
+        """id → (ts, half_life_days, tier, scope, ...)。
 
         算分只需要这几列；把 text/summary/tags 留到最后取，避免对几千个
         候选读大字段。实测这一步省下约 500ms。
@@ -1306,11 +1301,11 @@ class MemoryStore:
         if self._light_cache is not None:
             return self._light_cache
         rows = self.conn.execute(
-            "SELECT id, ts, half_life_days, tier, subject, scope, stale_at, "
+            "SELECT id, ts, half_life_days, tier, scope, stale_at, "
             "stability_days, last_recalled_at, active_until, merged_into FROM memory"
         ).fetchall()
         self._light_cache = {
-            int(r["id"]): (float(r["ts"]), r["half_life_days"], r["tier"], r["subject"],
+            int(r["id"]): (float(r["ts"]), r["half_life_days"], r["tier"],
                            (r["scope"] or "global"), r["stale_at"],
                            r["stability_days"], r["last_recalled_at"], r["active_until"],
                            r["merged_into"])
@@ -1324,7 +1319,6 @@ class MemoryStore:
         query_vec: Sequence[float] | None = None,
         top_k: int = 6,
         tiers: Sequence[str] | None = None,
-        subject: str | None = None,
         min_fused: float = MIN_FUSED,
         focus: str | None = None,
         now: float | None = None,
@@ -1349,7 +1343,7 @@ class MemoryStore:
 
         # ---- 第一阶段：只用轻量列算分 ----
         # 实测对 1.8 万条候选读 text/summary/tags 要 500ms+，而算分只需要
-        # ts / half_life / tier / subject。所以先算分排序，再对入选者取完整行。
+        # ts / half_life / tier。所以先算分排序，再对入选者取完整行。
         light = self._light_rows()
         tier_set = set(tiers) if tiers else None
         bm25_max = max(bm25.values(), default=0.0)
@@ -1359,12 +1353,12 @@ class MemoryStore:
             meta = light.get(mid)
             if meta is None:
                 continue
-            ts, half, tier, subj, sc = meta[0], meta[1], meta[2], meta[3], (meta[4] if len(meta) > 4 else "global")
-            stale_at = meta[5] if len(meta) > 5 else None
-            stability = meta[6] if len(meta) > 6 else None
-            last_recalled = meta[7] if len(meta) > 7 else None
-            active_until = meta[8] if len(meta) > 8 else None
-            merged_into = meta[9] if len(meta) > 9 else None
+            ts, half, tier, sc = meta[0], meta[1], meta[2], (meta[3] if len(meta) > 3 else "global")
+            stale_at = meta[4] if len(meta) > 4 else None
+            stability = meta[5] if len(meta) > 5 else None
+            last_recalled = meta[6] if len(meta) > 6 else None
+            active_until = meta[7] if len(meta) > 7 else None
+            merged_into = meta[8] if len(meta) > 8 else None
             if merged_into:
                 continue
             if tier_set is not None:
@@ -1375,8 +1369,6 @@ class MemoryStore:
                 continue
             if tier == "L1" and stale_at and tiers is None:
                 # 过期的 L1 不删除，只是默认不再召回；显式 tier=L1 仍可看
-                continue
-            if subject and subj != subject:
                 continue
             if scopes and sc not in scopes:
                 continue
@@ -1425,7 +1417,7 @@ class MemoryStore:
             return []
 
         # ---- 第二阶段：只对入选者取完整行 ----
-        rows = self._load_rows({s[1] for s in kept_pairs}, tiers, subject, scopes)
+        rows = self._load_rows({s[1] for s in kept_pairs}, tiers, scopes)
         by_id = {int(r["id"]): r for r in rows}
         kept: list[Hit] = []
         for fused, mid, b_raw, v_raw, rec in kept_pairs:
@@ -1435,7 +1427,6 @@ class MemoryStore:
             kept.append(Hit(
                 id=mid,
                 tier=r["tier"],
-                subject=r["subject"],
                 text=r["text"],
                 summary=r["summary"],
                 ts=r["ts"],
@@ -1454,7 +1445,7 @@ class MemoryStore:
                              round(top.vec, 4), "ok")
         return kept
 
-    def profile(self, subject: str | None = None) -> list[Hit]:
+    def profile(self) -> list[Hit]:
         """已废弃：L4 现在是按需召回的核心记忆，不再每轮注入。"""
         return []
 
@@ -2412,7 +2403,6 @@ class MemoryStore:
                 "type": "memory",
                 "id": int(r["id"]),
                 "tier": r["tier"],
-                "subject": r["subject"],
                 "text": r["text"],
                 "summary": r["summary"],
                 "source_ids": json.loads(r["source_ids"] or "[]"),
@@ -2450,14 +2440,14 @@ class MemoryStore:
         所以不能进指纹）。
         """
         rows = self.conn.execute(
-            "SELECT tier, subject, text, ts, vec_dim, summary FROM memory "
-            "ORDER BY tier, subject, text, ts"
+            "SELECT tier, text, ts, vec_dim, summary FROM memory "
+            "ORDER BY tier, text, ts"
         ).fetchall()
         h = hashlib.sha256()
         with_vec = 0
         for r in rows:
             h.update(
-                f"{r['tier']}|{r['subject']}|{r['text']}|{float(r['ts']):.3f}"
+                f"{r['tier']}|{r['text']}|{float(r['ts']):.3f}"
                 f"|{r['vec_dim']}|{r['summary'] or ''}\n".encode("utf-8")
             )
             if (r["vec_dim"] or 0) > 0:
@@ -2510,11 +2500,10 @@ class MemoryStore:
             half = float(half) if half is not None else None
 
             explicit_id = int(rec["id"]) if (mode == "replace" and rec.get("id")) else None
-            cols = ("tier, subject, text, summary, source_ids, tags, ts, half_life_days, "
+            cols = ("tier, text, summary, source_ids, tags, ts, half_life_days, "
                     "vec, vec_dim, vec_model, created_at, updated_at")
             vals = (
                 str(rec.get("tier") or "L1"),
-                str(rec.get("subject") or "self"),
                 text,
                 rec.get("summary"),
                 json.dumps(list(source_ids), ensure_ascii=False),
@@ -2529,12 +2518,12 @@ class MemoryStore:
             )
             if explicit_id is not None:
                 cur = self.conn.execute(
-                    f"INSERT OR REPLACE INTO memory(id, {cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    f"INSERT OR REPLACE INTO memory(id, {cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (explicit_id, *vals),
                 )
                 mem_id = explicit_id
             else:
-                cur = self.conn.execute(f"INSERT INTO memory({cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
+                cur = self.conn.execute(f"INSERT INTO memory({cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", vals)
                 mem_id = int(cur.lastrowid)
 
             self._index_terms(mem_id, text, rec.get("summary"), tags)
@@ -2544,7 +2533,7 @@ class MemoryStore:
         self._invalidate_caches()
         return {"imported": imported, "skipped": skipped, "mode": mode, **self.fingerprint()}
 
-    def candidates(self, query: str, top_k: int = 5, subject: str | None = None) -> list[Hit]:
+    def candidates(self, query: str, top_k: int = 5) -> list[Hit]:
         """宽松召回，只给「判定器」用，不用于回答。
 
         和 search() 的区别：**不过诚实出口、不设准入阈值**。
@@ -2560,10 +2549,8 @@ class MemoryStore:
             meta = light.get(mid)
             if meta is None:
                 continue
-            ts, half, tier, subj = meta[0], meta[1], meta[2], meta[3]
+            tier = meta[2]
             if tier in ("L0", "L2", "L4"):
-                continue
-            if subject and subj != subject:
                 continue
             scored.append((b, mid))
         if not scored:
@@ -2579,14 +2566,14 @@ class MemoryStore:
             if r is None:
                 continue
             out.append(Hit(
-                id=mid, tier=r["tier"], subject=r["subject"], text=r["text"],
+                id=mid, tier=r["tier"], text=r["text"],
                 summary=r["summary"], ts=r["ts"], score=b, bm25=b, vec=0.0,
                 recency=_recency(r["ts"], r["half_life_days"], time.time()),
                 tags=json.loads(r["tags"] or "[]"),
             ))
         return out
 
-    def _load_rows(self, ids: set[int], tiers: Sequence[str] | None, subject: str | None,
+    def _load_rows(self, ids: set[int], tiers: Sequence[str] | None,
                    scopes: Sequence[str] | None = None):
         if not ids:
             return []
@@ -2599,9 +2586,6 @@ class MemoryStore:
         else:
             # 默认检索不召回退役的 L2 和按需召回的 L4。
             sql += " AND tier NOT IN ('L2','L4')"
-        if subject:
-            sql += " AND subject=?"
-            params.append(subject)
         if scopes:
             sql += f" AND COALESCE(scope,'global') IN ({','.join('?' * len(scopes))})"
             params.extend(scopes)

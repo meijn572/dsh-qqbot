@@ -99,7 +99,6 @@ def turn_end(store, lock, gate, embedder, body: dict) -> dict:
         mid = store.add(MemoryInput(
             text=merged,
             tier="L0",
-            subject="self",
             tags=tags,
             vec=vec,
             vec_model=vec_model,

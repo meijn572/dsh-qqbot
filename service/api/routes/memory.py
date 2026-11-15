@@ -9,7 +9,6 @@ def ingest(store, lock, embedder, body: dict) -> dict:
     if not text:
         raise ValueError("text is required")
     tier = str(body.get("tier") or "L1")
-    subject = str(body.get("subject") or "self")
     vec = None
     vec_model = None
     if body.get("embed", True) and embedder.enabled:
@@ -19,7 +18,6 @@ def ingest(store, lock, embedder, body: dict) -> dict:
         mid = store.add(MemoryInput(
             text=text,
             tier=tier,
-            subject=subject,
             summary=body.get("summary"),
             source_ids=body.get("source_ids"),
             tags=body.get("tags"),
@@ -53,7 +51,6 @@ def search(store, embedder, body: dict) -> dict:
         top_k=int(body.get("top_k") or 6),
         scopes=body.get("scopes") or None,
         tiers=body.get("tiers"),
-        subject=body.get("subject"),
         min_fused=float(body.get("min_fused") or 0.30),
         focus=focus,
     )

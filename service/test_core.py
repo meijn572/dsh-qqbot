@@ -24,40 +24,40 @@ def build():
 
     # L4 人格 / 关系设定（永不衰减）
     store.add(mc.MemoryInput(
-        tier="L4", subject="user",
+        tier="L4",
         text="你叫她小宝。她不喜欢被叫全名。你们约定每周日晚上聊一次。",
         tags=["relationship"],
         ts=NOW - 400 * DAY,
     ))
     store.add(mc.MemoryInput(
-        tier="L4", subject="agent",
+        tier="L4",
         text="你是鲸鱼娘，说话短句，偶尔夹英文词。不许说自己是客服。",
         tags=["identity"],
         ts=NOW - 400 * DAY,
     ))
     # L2 人物画像
     store.add(mc.MemoryInput(
-        tier="L2", subject="user",
+        tier="L2",
         text="她在准备考研，跨专业，家里养了只叫豆豆的猫，怕黑。",
         tags=["person"],
         ts=NOW - 120 * DAY,
     ))
     # L3 事件线
     store.add(mc.MemoryInput(
-        tier="L3", subject="user",
+        tier="L3",
         text="2026 年 3 月那次她加班到凌晨两点，打电话过来哭了很久，说不想干了。",
         tags=["event"],
         ts=NOW - 30 * DAY,
     ))
     # L1 原子事实
     store.add(mc.MemoryInput(
-        tier="L1", subject="user",
+        tier="L1",
         text="她对香菜过敏。",
         tags=["fact"],
         ts=NOW - 5 * DAY,
     ))
     store.add(mc.MemoryInput(
-        tier="L1", subject="user",
+        tier="L1",
         text="她最怕的是让爸妈失望。",
         tags=["fact"],
         ts=NOW - 200 * DAY,
@@ -212,12 +212,12 @@ def main():
     a = np.zeros(8, dtype=np.float32); a[0] = 1.0
     b = np.zeros(8, dtype=np.float32); b[0] = 0.97; b[1] = 0.24  # cos≈0.97
     mid = store.add(mc.MemoryInput(
-        tier="L3", subject="user",
+        tier="L3",
         text="那天她说想去看海，我们约了七月。",
         tags=["event"], ts=NOW - 3 * DAY, vec=b.tolist(),
     ))
     store.add(mc.MemoryInput(
-        tier="L3", subject="user",
+        tier="L3",
         text="她讨厌下雨天通勤。",
         tags=["event"], ts=NOW - 3 * DAY, vec=np.array([0.2, 0.98, 0, 0, 0, 0, 0, 0], dtype=np.float32).tolist(),
     ))
@@ -239,7 +239,7 @@ def main():
     prof = store.profile()
     print(f"\n--- profile() 返回 {len(prof)} 条（每轮必带）---")
     for p in prof:
-        print(f"  [{p.tier}/{p.subject}] {p.text[:40]}")
+        print(f"  [{p.tier}] {p.text[:40]}")
 
     # 8) 检索日志
     rows = store.conn.execute(

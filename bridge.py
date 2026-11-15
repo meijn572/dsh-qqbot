@@ -1612,7 +1612,6 @@ def add_l0_message(chat_key: str, text: str, tags_extra: list[str] | None = None
         payload = json.dumps({
             "text": f"我：{text[:1000]}",
             "tier": "L0",
-            "subject": "self",
             "tags": tags,
             "embed": False,
             "ts": int(time.time()),

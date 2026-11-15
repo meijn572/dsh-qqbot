@@ -109,7 +109,7 @@ def main():
                     l0, _ = __import__("evidence_match").match_evidence(item.get("evidence") or [], rows)
                     pairs = [("L0", x) for x in l0]
                 mid = store.add(mc.MemoryInput(
-                    text=summary, tier="L3", subject="self", summary=summary,
+                    text=summary, tier="L3", summary=summary,
                     tags=["thread", "legacy-reorg"], source_ids=l0 or None,
                     source_status="verified" if l0 else "unverified",
                     thread_status=status, thread_title=title, thread_aliases=[],

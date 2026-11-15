@@ -6,7 +6,7 @@
 端点
   GET  /health                      健康 + embedding 状态 + 记忆统计
   GET  /stats                       记忆统计
-  GET  /profile?subject=            已废弃：L4 不再每轮注入
+  GET  /profile                     已废弃：L4 不再每轮注入
   POST /ingest                      写一条记忆（可带 embed 开关）
   POST /search                      混合检索（BM25 + 向量 + 衰减 + 诚实出口）
   POST /forget/{id}                 删除一条
@@ -424,19 +424,19 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, forget(store, _lock, int(mem_id)))
 
     def _consolidate(self) -> None:
-        """保守版整理：同 tier+subject 下 text 完全相同的只留最新一条。
+        """保守版整理：同 tier 下 text 完全相同的只留最新一条。
 
         不做 LLM 摘要/合并——那需要模型调用，属于下一阶段，不要在这个
         文件里偷偷引入外部依赖。
         """
         rows = store.conn.execute(
-            """SELECT id, tier, subject, text FROM memory
-               ORDER BY tier, subject, updated_at DESC, id DESC"""
+            """SELECT id, tier, text FROM memory
+               ORDER BY tier, updated_at DESC, id DESC"""
         ).fetchall()
-        seen: set[tuple[str, str, str]] = set()
+        seen: set[tuple[str, str]] = set()
         removed = 0
         for r in rows:
-            key = (r["tier"], r["subject"], r["text"])
+            key = (r["tier"], r["text"])
             if key in seen:
                 store.forget(int(r["id"]))
                 removed += 1
@@ -2580,7 +2580,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("turns is required")
         res = extractor.summarize_episode(
             turns=turns[:400],
-            subject=str(body.get("subject") or "self"),
             window_hint=str(body.get("window") or ""),
         )
         self._json(200 if res.get("ok") else 503, res)
@@ -2687,7 +2686,6 @@ class Handler(BaseHTTPRequestHandler):
         res = extractor.process_turn(
             user_text=str(_u),
             assistant_text=str(_a),
-            subject=str(body.get("subject") or "self"),
             user_id=str(body.get("user_id") or ""),
             scope=str(body.get("scope") or "global"),
             nickname=str(body.get("nickname") or ""),
@@ -2888,7 +2886,6 @@ class Handler(BaseHTTPRequestHandler):
             l2_id = store.add(MemoryInput(
                 text=l2_text,
                 tier="L2",
-                subject="owner",
                 source_ids=l0_ids or None,
                 source_status="verified" if l0_ids else "batch",
                 confidence=confidence,
@@ -2997,7 +2994,6 @@ class Handler(BaseHTTPRequestHandler):
             mid = store.add(MemoryInput(
                 text=summary,
                 tier="L3",
-                subject="self",
                 summary=summary,
                 tags=["thread", "episode"],
                 source_ids=l0_ids or None,
@@ -3101,7 +3097,6 @@ class Handler(BaseHTTPRequestHandler):
             mid = store.add(MemoryInput(
                 text=rewritten[:4000],
                 tier="L4",
-                subject="self",
                 summary=rewritten[:2000],
                 tags=["core", "review"],
                 source_ids=target["source_ids"] or None,

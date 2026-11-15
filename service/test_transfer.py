@@ -45,7 +45,6 @@ def main():
         a.add(MemoryInput(
             text=f"第 {i} 条：她说关于话题{i % 37}的事，感受{i % 23}。",
             tier=tiers[i % len(tiers)],
-            subject=["user", "agent", "豆豆"][i % 3],
             summary=(f"摘要 {i}" if i % 5 == 0 else None),
             tags=[f"t{i % 7}"],
             ts=now - (i * 3) * DAY,
@@ -111,7 +110,7 @@ def main():
 
     print("[7] merge 模式（把另一台机器的记忆并进来）")
     c = fresh("c.db")
-    c.add(MemoryInput(text="这台机器独有的记忆。", tier="L1", subject="user", ts=now))
+    c.add(MemoryInput(text="这台机器独有的记忆。", tier="L1", ts=now))
     res = c.import_records(lines, mode="merge")
     assert res["count"] == 201, f"merge 后应为 201 条，实际 {res['count']}"
     ok("merge 追加", f"{res['imported']} 条 → 共 {res['count']} 条")

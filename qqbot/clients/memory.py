@@ -146,7 +146,6 @@ async def ingest(text: str, tier: str = "L0", tags: list[str] | None = None) -> 
     data = await cmem_call("POST", "/ingest", {
         "text": text,
         "tier": tier,
-        "subject": "self",
         "tags": tags or ["raw"],
         "embed": False,
     })

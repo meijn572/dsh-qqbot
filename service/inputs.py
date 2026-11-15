@@ -500,7 +500,7 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
         hits = store.search(
             query=query, query_vec=qvec,
             top_k=max(1, min(40, int(body.get("top_k") or sum(limits.values()) or 8))),
-            tiers=tiers, subject=body.get("subject"), focus=focus or None,
+            tiers=tiers, focus=focus or None,
             scopes=body.get("scopes") or ([scope, "global"] if scope else None),
             before_ts=body.get("before_ts"),
         )

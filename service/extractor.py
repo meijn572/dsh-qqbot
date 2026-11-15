@@ -825,7 +825,7 @@ class Extractor:
         }
 
     def process_turn(self, user_text: str, assistant_text: str = "",
-                     subject: str = "self", user_id: str = "", scope: str = "global",
+                     user_id: str = "", scope: str = "global",
                      nickname: str = "") -> dict:
         """处理一轮对话，返回统计。任何失败都不抛，只记在返回里。"""
         if not self.enabled:
@@ -847,16 +847,16 @@ class Extractor:
         if not facts:
             return {"ok": True, "facts": 0, "applied": {"add": 0, "update": 0, "delete": 0, "none": 0}}
         return self._apply_facts(
-            facts, subject=subject, source_ids=None, allowed_tiers=None
+            facts, source_ids=None, allowed_tiers=None
         )
 
-    def _add_fact(self, fact: dict, text: str, subject: str) -> int:
-        mid = self.store.add(self._to_input(fact, text, subject))
+    def _add_fact(self, fact: dict, text: str) -> int:
+        mid = self.store.add(self._to_input(fact, text))
         for sid in fact.get("source_ids") or []:
             self.store.link(mid, int(sid), "derived_from", "evidence")
         return mid
 
-    def _apply_facts(self, facts: list, subject: str = "self",
+    def _apply_facts(self, facts: list,
                      source_ids: list[int] | None = None,
                      allowed_tiers: set[str] | None = None,
                      source_rows: list[dict] | None = None) -> dict:
@@ -879,7 +879,7 @@ class Extractor:
                 matched, source_status = match_evidence(evidence, source_rows or [])
             fact["source_ids"] = matched
             fact["source_status"] = source_status
-            neighbors = self.store.candidates(text, top_k=self.config.neighbor_k, subject=subject)
+            neighbors = self.store.candidates(text, top_k=self.config.neighbor_k)
             decision = self._decide(fact, idx, neighbors)
             if decision is None:
                 # 判定失败时保守处理：直接 ADD，不乱改已有记忆
@@ -887,12 +887,12 @@ class Extractor:
 
             op = str(decision.get("op") or "ADD").upper()
             if op == "ADD":
-                ids.append(self._add_fact(fact, text, subject))
+                ids.append(self._add_fact(fact, text))
                 applied["add"] += 1
             elif op == "UPDATE":
                 target = self._target(decision, neighbors)
                 if target is None:
-                    ids.append(self._add_fact(fact, text, subject))
+                    ids.append(self._add_fact(fact, text))
                     applied["add"] += 1
                     op = "ADD(no-target)"
                 else:
@@ -915,7 +915,7 @@ class Extractor:
                     self.store.forget(target.id)
                     applied["delete"] += 1
                     # 删掉之后把新事实作为"更正"存一条，不丢信息
-                    ids.append(self._add_fact(fact, text, subject))
+                    ids.append(self._add_fact(fact, text))
                     applied["add"] += 1
             else:
                 applied["none"] += 1
@@ -979,7 +979,7 @@ class Extractor:
                 fact["tier"] = "L1"
         facts = self._compress_l1(facts)
         return self._apply_facts(
-            facts, subject="self", source_ids=source_ids,
+            facts, source_ids=source_ids,
             allowed_tiers={"L1"}, source_rows=source_rows,
         )
 
@@ -1011,7 +1011,7 @@ class Extractor:
 
     # -- episode：把一段对话压成事件线 ---------------------------------------
 
-    def summarize_episode(self, turns: list[dict], subject: str = "self",
+    def summarize_episode(self, turns: list[dict],
                           window_hint: str = "", context: str = "",
                           source_ids: list[int] | None = None,
                           source_rows: list[dict] | None = None) -> dict:
@@ -1071,7 +1071,6 @@ class Extractor:
         mid = self.store.add(MemoryInput(
             text=text,
             tier="L3",
-            subject=subject,
             tags=["episode", f"turns:{len(turns)}"],
             source_ids=matched or None,
             source_status=source_status,
@@ -1310,7 +1309,7 @@ class Extractor:
                     break
         return label, valence, arousal, reason
 
-    def _to_input(self, fact: dict, text: str, subject: str):
+    def _to_input(self, fact: dict, text: str):
         from memory_core import MemoryInput  # 延迟导入，避免循环
         tier = str(fact.get("tier") or "L1").upper()
         if tier not in {"L0", "L1", "L3"}:
@@ -1327,7 +1326,6 @@ class Extractor:
         return MemoryInput(
             text=text,
             tier=tier,
-            subject=str(fact.get("subject") or subject),
             tags=["extracted"] + [str(k) for k in (fact.get("keywords") or [])][:8],
             source_ids=fact.get("source_ids") or None,
             source_status=str(fact.get("source_status") or "unverified"),
