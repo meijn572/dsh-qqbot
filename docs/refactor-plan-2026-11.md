@@ -143,10 +143,22 @@ L3 的 open 状态会被默认值污染，一次冒进就攒了 19 条
 顺序按复杂度：
 
 ```text
-一、profile    最简单：取素材 → 调模型 → 写 persona
+一、profile    最简单：取素材 → 调模型 → 写 persona          ✅ 已完成
 二、style      加一步：改人格「表现」节
 三、important  加一步：改人格「重要的事」节
 四、review     最复杂：产出提案，等人确认
+```
+
+**profile 迁完的样子**（后面三个照抄这个形状）：
+
+```text
+提示词      service/prompts/profile.py   内容，不含逻辑
+执行        service/tasks/profile.py     取素材 → 调模型 → 合并 → 落库
+注册        service/tasks/__init__.py    TASKS = {"profile": "tasks.profile"}
+插件        qqbot/domains/growth/profile.py   run() 只剩一次 run_task 和写状态
+
+插件不再持有提示词，也不再自己拼素材。
+bridge.py 的 refresh_user_profile 不再占一个 DSH 轮次。
 ```
 
 ### 每个迁完跑一周

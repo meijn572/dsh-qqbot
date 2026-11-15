@@ -74,6 +74,11 @@ PROFILE_TAIL = (
 )
 
 
+# 素材上限只做兜底，真正的预算在 config.json 的 budget.profile.max_chars ——
+# 这里再卡一次会让配置调大到 12000 以上也没用。
+MAX_EVIDENCE_CHARS = 24000
+
+
 def build_user_message(blocks: dict) -> str:
     """拼给模型的素材。
 
@@ -94,7 +99,7 @@ def build_user_message(blocks: dict) -> str:
     if evidence:
         parts.append(
             "【最近几天的记录 —— 只用来找新特征，不要照着它写】\n"
-            + evidence[:12000]
+            + evidence[:MAX_EVIDENCE_CHARS]
         )
 
     text = "\n\n".join(parts) + PROFILE_TAIL

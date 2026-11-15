@@ -12,12 +12,27 @@ import aiohttp
 from settings import CMEM_BASE, DSH_HOME, OWNER_CHAT_KEY
 
 
-async def cmem_call(method: str, path: str, body: dict | None = None) -> dict:
-    timeout = aiohttp.ClientTimeout(total=20)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
+async def cmem_call(method: str, path: str, body: dict | None = None,
+                    timeout: float = 20) -> dict:
+    """调记忆服务。任务类接口要自己放宽超时 —— 那边在等模型。"""
+    t = aiohttp.ClientTimeout(total=timeout)
+    async with aiohttp.ClientSession(timeout=t) as session:
         kwargs = {"json": body} if body is not None else {}
         async with session.request(method, CMEM_BASE + path, **kwargs) as resp:
             return await resp.json(content_type=None)
+
+
+async def run_task(name: str, timeout: float = 180, **body) -> dict:
+    """触发后端任务：POST /task/<name>。
+
+    提示词、素材、合并、落库都在服务端，这边只负责触发和读结果。
+    不做降级：任务失败就是失败，返回 ok=False 让调用方记日志。
+    """
+    try:
+        data = await cmem_call("POST", f"/task/{name}", body, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    return data if isinstance(data, dict) else {"ok": False, "error": "bad-response"}
 
 
 async def diary_recent(days: int = 7) -> list[dict]:

@@ -2526,9 +2526,8 @@ PROFILE_STATE_FILE = DSH_HOME / "persona-roles" / "state" / "profile-refresh-sta
 
 
 async def refresh_user_profile(dsh: Dsh) -> bool:
-    return await growth_profile.run(
-        lambda prompt: maintenance_turn(dsh, OWNER_CHAT_KEY, prompt, task="profile")
-    )
+    """画像刷新现在全在服务端跑，不再占一个 DSH 轮次。"""
+    return await growth_profile.run()
 
 
 async def profile_refresh_loop(dsh: Dsh) -> None:

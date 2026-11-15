@@ -134,17 +134,35 @@ POST /task/<name>
   "ok": true,
   "task": "profile",
   "changed": true,
-  "usage": {"prompt": 12000, "cached": 11000, "completion": 800},
-  "turns": 7,
-  "result": {...}
+  "added": 3,
+  "dropped": 1,
+  "usage": {"prompt": 10287, "cached": 9472, "completion": 214},
+  "turns": 1,
+  "elapsed": 0.83
 }
 ```
+
+没东西可改时 `changed: false` + `reason: "nothing-to-change"`。
+这不是错误 —— 素材里没有画像级的特征，就该什么都不写。
 
 **和 `/input/<name>` 的区别**：
 
 ```text
 /input    只给素材，不调模型，无副作用，可以随便调
 /task     调模型、写库、维护会话，有副作用，要节流
+```
+
+**模型输出的是增量，不是成品**：
+
+```text
+模型只管挑              add  新看出来的稳定特征，按四组分
+                        drop 已经不成立的旧条目，照抄原句
+代码负责合并            现有画像原文不动，只追加 / 删除命中行
+                        标题认不出的组原样保留，不许丢
+
+为什么不让模型重写整份   素材 13k 压着画像 972 字，它会写成 780 字流水账，
+                        专业、KPL、作息全没了。给出成品就要它重新表达一遍，
+                        给增量它才只做判断。
 ```
 
 **会话管理**：
