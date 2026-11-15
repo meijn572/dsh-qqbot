@@ -1998,23 +1998,34 @@ def _render_timeline(occurrences: list[dict], max_chars: int = 2000, max_message
     return "\n".join(lines) or "（没有可用的对话上下文）"
 
 
-MEDIA_PREFIXES = ("[表情包：", "[图片")
+MEDIA_MARKERS = (("[表情包：", "[表情包]"), ("[图片", "[图片]"))
 
 
 def promote_media_body(merged: str, notes: list[str]) -> str:
-    """纯媒体轮次：把媒体行挪进正文。
+    """纯媒体轮次：正文补一行可读标记。
 
     只发一张表情、一个字都没打的时候，媒体只会进 bridge-note。
     而插件写记忆前会把整个 bridge-note 剥掉 —— 剥完这一轮就变成「什么都没说」，
-    L0 里查不到他发过什么。可他确实发了东西，那是一轮里发生的事。
+    L0 里查不到他发过东西。可他确实发了，那是一轮里发生的事。
 
-    所以没有文字时，把媒体行本身放进正文；表情库标签那些说明仍留在 note 里。
-    噪声由后面的提取判，不能在这一层把来源丢了。
+    所以正文补 `[表情包]` / `[图片]`。**不放路径**：
+
+        路径只对这台机器有意义，进了 L1/L3 素材就是六十个字符的噪声
+        溯源靠 L0 的 img:sha256 标签（插件已经写上去了）
+        表情叫什么由插件补 `[[sticker:label]]`，这边写会重复一遍
+
+    噪声由后面的提取判，但也不能在这一层把「他发过东西」这件事丢了。
     """
     if str(merged or "").strip():
         return merged
-    media = [ln for ln in notes if str(ln).startswith(MEDIA_PREFIXES)]
-    return "\n".join(media)
+    marks: list[str] = []
+    for note in notes:
+        line = str(note)
+        for prefix, mark in MEDIA_MARKERS:
+            if line.startswith(prefix) and mark not in marks:
+                marks.append(mark)
+                break
+    return "\n".join(marks)
 
 
 async def schedule_flush(dsh: Dsh, onebot: OneBot, chat_key: str) -> None:
