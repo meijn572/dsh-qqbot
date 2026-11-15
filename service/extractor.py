@@ -938,10 +938,11 @@ class Extractor:
         if len(facts) <= 3:
             return facts
         try:
-            data = self.llm.chat_json(
+            data = self._ask_json(
+                "l1_compress",
                 L1_COMPRESS_SYSTEM,
                 json.dumps(facts, ensure_ascii=False),
-                max_tokens=800,
+                800,
             )
         except Exception:  # noqa: BLE001
             return facts
@@ -1105,7 +1106,7 @@ class Extractor:
             blocks.append("【当前对话】\n" + str(transcript)[:6000])
         if len(blocks) == 0:
             return []
-        data = self.llm.chat_json(L2_SYSTEM, "\n\n".join(blocks), max_tokens=500)
+        data = self._ask_json("l2", L2_SYSTEM, "\n\n".join(blocks), 500)
         if isinstance(data, dict):
             data = data.get("items")
         if not isinstance(data, list):
@@ -1145,7 +1146,7 @@ class Extractor:
             if facts:
                 blocks.append("【这段抽出的事实】\n" + "\n".join(f"- {x}" for x in facts[:20]))
             blocks.append("【当前对话】\n" + str(transcript or "")[:8000])
-        data = self.llm.chat_json(THREAD_SYSTEM, "\n\n".join(blocks), max_tokens=900)
+        data = self._ask_json("l3", THREAD_SYSTEM, "\n\n".join(blocks), 900)
         if not isinstance(data, dict):
             return None
         return data
