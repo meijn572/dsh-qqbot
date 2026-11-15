@@ -1194,6 +1194,12 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
         await dsh.ensure_title(sid, f"qqbot:{chat_key}")
         baseline = int(proj.get("asOfSeq") or 0)
         extras: list[str] = []
+        # 她主动说完、对方接话时，聊天会话里是没有那句的（那句生成在 activity 会话）。
+        # 这里补一句提醒，一次就够 —— 之后她的回复本身已经在会话里了。
+        said = take_last_said(chat_key)
+        if said:
+            extras.append(said)
+            log.info("接话提醒已带上：%s", said[:80])
         hint = history_hint() if should_hint(text) else ""
         if hint:
             extras.append(hint)
@@ -1430,6 +1436,9 @@ EVENT_SEEN: dict[str, set[str]] = {}
 RUN_ID = uuid.uuid4().hex
 STICKER_META_QUEUE = DSH_HOME / "sticker-meta-queue.jsonl"
 LAST_SHARE: dict[str, dict] = {}
+# 主动说的话是在 activity 会话里生成的，聊天会话里没有它。
+# 不回灌一句提醒，她接话时就不知道自己在接什么 —— 表现为「刚说完就忘」。
+LAST_SAID: dict[str, dict] = {}
 MAINT_STATE_FILE = DSH_HOME / "maintenance-session.json"
 ACTIVITY_SESSION_FILE = DSH_HOME / "activity-session.json"
 SESSION_MODES_FILE = DSH_HOME / "memory" / "session-modes.json"
@@ -1556,6 +1565,27 @@ def review_cfg() -> dict:
     merged = {"enabled": True}
     merged.update((CONFIG.get("schedule") or {}).get("persona_review") or {})
     return merged
+
+
+def note_last_said(chat_key: str, text: str) -> None:
+    """记下「她主动说过的最后一句」，等下次接话时提醒她一句。"""
+    body = str(text or "").strip()
+    if not chat_key or not body:
+        return
+    LAST_SAID[chat_key] = {"ts": time.time(), "text": body[:600]}
+
+
+def take_last_said(chat_key: str, max_age: float = 6 * 3600) -> str:
+    """取走那条提醒，只给下一次接话用一次。太久的就不要了。"""
+    info = LAST_SAID.pop(chat_key, None)
+    if not info:
+        return ""
+    ts = float(info.get("ts") or 0)
+    if time.time() - ts > max_age:
+        return ""
+    stamp = time.strftime("%H:%M", time.localtime(ts)) if ts else ""
+    return (f"（{stamp} 你自己主动跟他说过：「{info.get('text')}」。"
+            f"他这句是在接你上面那句，别问「你在说什么」。）")
 
 
 def record_share_feedback(chat_key: str, text: str) -> None:
@@ -2372,6 +2402,7 @@ async def proactive_say(dsh: Dsh, onebot: OneBot, kind: str, extra: str = "") ->
         text = text[:800] + "……"
     await onebot.send("private", uid, text)
     add_l0_message(f"private:{uid}", text)
+    note_last_said(chat_key, text)
     if activity_id:
         valid = {int(a.get("id")) for a in acts if a.get("id")}
         if activity_id in valid:
@@ -2468,23 +2499,33 @@ async def group_proactive_say(dsh: Dsh, onebot: OneBot) -> str | None:
     async def send(text: str) -> None:
         await onebot.send("group", gid, text)
 
+    def said(text: str) -> None:
+        add_l0_message(chat_key, text)
+        note_last_said(chat_key, text)
+
     return await group_proactive.say(
         groups=groups,
         turn=turn,
         send=send,
-        add_l0=lambda text: add_l0_message(chat_key, text),
+        add_l0=said,
         history=lambda key: GROUP_HISTORY.get(key) or [],
         mark_active=lambda key: ACTIVE_GROUP.__setitem__(key, time.time()),
     )
 
 
 async def group_proactive_loop(dsh: Dsh, onebot: OneBot) -> None:
+    group_chat = f"group:{int((CONFIG.get('allowed_groups') or [0])[0])}"
+
+    def said(text: str) -> None:
+        add_l0_message(group_chat, text)
+        note_last_said(group_chat, text)
+
     await group_proactive.loop(
         cfg=group_proactive_cfg(),
         groups=CONFIG.get("allowed_groups") or [],
         turn=lambda prompt: maintenance_turn(dsh, OWNER_CHAT_KEY, prompt, task="group_proactive"),
         send=lambda text: onebot.send("group", int((CONFIG.get("allowed_groups") or [0])[0]), text),
-        add_l0=lambda text: add_l0_message(f"group:{int((CONFIG.get('allowed_groups') or [0])[0])}", text),
+        add_l0=said,
         history=lambda key: GROUP_HISTORY.get(key) or [],
         mark_active=lambda key: ACTIVE_GROUP.__setitem__(key, time.time()),
         seen=lambda key: float(GROUP_SEEN.get(key, 0)),
