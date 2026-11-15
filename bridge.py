@@ -1998,6 +1998,25 @@ def _render_timeline(occurrences: list[dict], max_chars: int = 2000, max_message
     return "\n".join(lines) or "（没有可用的对话上下文）"
 
 
+MEDIA_PREFIXES = ("[表情包：", "[图片")
+
+
+def promote_media_body(merged: str, notes: list[str]) -> str:
+    """纯媒体轮次：把媒体行挪进正文。
+
+    只发一张表情、一个字都没打的时候，媒体只会进 bridge-note。
+    而插件写记忆前会把整个 bridge-note 剥掉 —— 剥完这一轮就变成「什么都没说」，
+    L0 里查不到他发过什么。可他确实发了东西，那是一轮里发生的事。
+
+    所以没有文字时，把媒体行本身放进正文；表情库标签那些说明仍留在 note 里。
+    噪声由后面的提取判，不能在这一层把来源丢了。
+    """
+    if str(merged or "").strip():
+        return merged
+    media = [ln for ln in notes if str(ln).startswith(MEDIA_PREFIXES)]
+    return "\n".join(media)
+
+
 async def schedule_flush(dsh: Dsh, onebot: OneBot, chat_key: str) -> None:
     entry = PENDING.get(chat_key) or {}
     window = group_merge_seconds() if entry.get("mtype") == "group" else merge_seconds()
@@ -2048,6 +2067,7 @@ async def schedule_flush(dsh: Dsh, onebot: OneBot, chat_key: str) -> None:
         else:
             notes.append(f"[图片：{img_path}]")
     if notes:
+        merged = promote_media_body(merged, notes)
         merged = (merged + "\n[[bridge-note]]\n" + "\n".join(notes) + "\n[[/bridge-note]]").strip()
     if not merged:
         return
