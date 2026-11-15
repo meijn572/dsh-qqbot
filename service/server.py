@@ -2842,8 +2842,13 @@ class Handler(BaseHTTPRequestHandler):
             stats["reason"] = reason
             self._meta_set("batch_last_error", reason[:500])
             self._meta_set("batch_last_error_at", str(int(time.time())))
+            # 只记错因判断不了「提示词没写清还是模型抽错了」，把原样输出一起留
+            raw = str(res.get("raw") or "")
+            self._meta_set("batch_last_raw", raw[:2000])
             print(f"[batch] l1-failed ids={source_ids[0]}..{source_ids[-1]} "
                   f"count={len(batch)} reason={reason}", flush=True)
+            if raw:
+                print(f"[batch] l1-raw: {raw[:300]}", flush=True)
             self._json(200, stats)
             return
         self._meta_set("batch_l0_last", str(max(source_ids)))

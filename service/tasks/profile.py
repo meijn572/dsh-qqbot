@@ -76,14 +76,19 @@ def run(store, llm, embedder, body: dict) -> dict:
     sess = TaskSession(store, "profile")
     result = sess.turn(llm, PROFILE_SYSTEM, user, max_tokens=1200, json_mode=True)
     if not result.get("ok"):
-        return {"ok": False, "error": result.get("error"), "task": "profile",
-                "usage": result.get("usage")}
+        out = {"ok": False, "error": result.get("error"), "task": "profile",
+               "usage": result.get("usage")}
+        raw = str(result.get("raw") or "")
+        if raw:
+            out["raw"] = raw[:600]          # 出问题时最有用的就是这段
+        return out
 
+    # turn() 只管「解析出 JSON 了吗」，形状对不对是这边的事：这个任务的契约是 dict
     payload = result.get("data")
     if not isinstance(payload, dict):
-        return {"ok": False, "error": "bad-json", "task": "profile",
+        return {"ok": False, "error": "bad-shape", "task": "profile",
                 "usage": result.get("usage"),
-                "raw": str(result.get("text"))[:300]}
+                "raw": str(result.get("raw") or "")[:600]}
 
     ops, junk = _clean_ops(payload.get("ops"))
     # 模型跑通了就算处理过这一窗素材，哪怕它说没东西要改。

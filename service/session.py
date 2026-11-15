@@ -95,7 +95,10 @@ class TaskSession:
              json_mode: bool = False) -> dict:
         """调一次模型：system + 本轮素材，不带任何历史。
 
-        返回 {"ok", "text"|"data", "usage", "error"}
+        返回 {"ok", "text"|"data", "usage", "error", "raw"}
+
+        `raw` 是模型原样输出的文本。失败时也带回来 —— 出问题的时候，
+        「模型到底回了什么」比「错误码是什么」有用得多。
         """
         with self._lock:
             # system 永远在最前，且内容必须稳定 —— 变了缓存全失效
@@ -113,10 +116,20 @@ class TaskSession:
 
             usage = result.get("usage") or {}
             error = result.get("error")
-            if error or not result.get("text"):
-                return {"ok": False, "error": error or "empty", "usage": usage}
+            raw = str(result.get("text") or "")
+            pressure = int(usage.get("prompt") or 0)
 
-            self._save(str(user), result.get("text") or "",
-                       int(usage.get("prompt") or 0))
-            return {"ok": True, "text": result.get("text"), "data": payload,
-                    "usage": usage, "error": None}
+            # 成功失败都留一条。失败时 raw 可能是空的，那本身就是信息。
+            self._save(str(user), raw, pressure)
+
+            if error or not raw:
+                return {"ok": False, "error": error or "empty", "usage": usage,
+                        "raw": raw}
+
+            # 有文本但挖不出 JSON。形状对不对由调用方判 —— 有的任务要 dict，
+            # 有的要数组，这里只管「解析成功了吗」。
+            if json_mode and payload is None:
+                return {"ok": False, "error": "no-json", "usage": usage, "raw": raw}
+
+            return {"ok": True, "text": raw, "data": payload,
+                    "usage": usage, "error": None, "raw": raw}

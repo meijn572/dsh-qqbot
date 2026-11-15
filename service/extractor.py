@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass
 
 from evidence_match import match_evidence
+from session import TaskSession
 
 
 def strip_memory_prefix(tier: str, text: str) -> str:
@@ -692,6 +693,10 @@ class Extractor:
         # 抽取出来的事实也要算向量，否则它们只能被关键词命中，
         # 「吃的东西有什么忌口」这种换个说法的问法就召回不到「对香菜过敏」。
         self.embedder = embedder
+        # 最近一次调模型的原始输出 / 错误。抽取失败时调用方要能看到「模型回了什么」，
+        # 光有一个 degraded 字符串判断不了是提示词没写清还是模型抽错了。
+        self.last_raw = ""
+        self.last_error = None
 
     @property
     def enabled(self) -> bool:
@@ -973,7 +978,9 @@ class Extractor:
         facts = self._extract(text, "", context, source_rows=source_rows or None)
         if facts is None:
             return {"ok": False, "degraded": "extract-failed",
-                    "error": getattr(self.llm, "last_error", None) or "llm returned no parseable JSON"}
+                    "error": getattr(self.llm, "last_error", None) or self.last_error
+                    or "llm returned no parseable JSON",
+                    "raw": (self.last_raw or "")[:600]}
         for fact in facts:
             if isinstance(fact, dict):
                 fact["tier"] = "L1"
@@ -1212,6 +1219,22 @@ class Extractor:
 
     # -- 内部 ---------------------------------------------------------------
 
+    def _ask_json(self, task: str, system: str, user: str, max_tokens: int):
+        """经 TaskSession 调一次模型。
+
+        和直接 llm.chat_json 的区别只有两点：留一条「上次原样输出」的快照，
+        以及按任务加锁。行为、提示词、解析都没变。
+
+        失败时返回 None，原样输出留在 self.last_raw 里。
+        """
+        out = TaskSession(self.store, task).turn(
+            self.llm, system, user, max_tokens=max_tokens, json_mode=True)
+        self.last_raw = str(out.get("raw") or "")
+        self.last_error = out.get("error")
+        if not out.get("ok"):
+            return None
+        return out.get("data")
+
     def _extract(self, user_text: str, assistant_text: str, context: str = "",
                  source_rows: list[dict] | None = None):
         """抽取事实。空结果重试一次。
@@ -1232,7 +1255,7 @@ class Extractor:
 
         last = None
         for _attempt in range(2):
-            result = self.llm.chat_json(EXTRACT_SYSTEM, convo, max_tokens=2400)
+            result = self._ask_json("l1", EXTRACT_SYSTEM, convo, 2400)
             if result is None:
                 continue
             if not isinstance(result, list):
