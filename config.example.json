@@ -1,126 +1,217 @@
 {
-  "onebot_http": "http://127.0.0.1:3000",
-  "onebot_ws": "ws://127.0.0.1:3001",
-  "onebot_token_file": "D:\\path\\to\\dshbot\\secrets\\onebot_token.txt",
-  "dsh_base": "http://127.0.0.1:60773",
-  "dsh_token_file": "D:\\path\\to\\dshbot\\secrets\\dsh_token.txt",
-  "allowed_users": [
-    123456789
+ "_doc": "顺序＝改动频率。越靠后越常改。改完重启 bridge / memory 生效。",
+ "_doc_1": "──────────── 一、部署：装好基本不动 ────────────",
+ "onebot_http": "http://127.0.0.1:3001",
+ "onebot_ws": "ws://127.0.0.1:3001",
+ "dsh_base": "http://127.0.0.1:60773",
+ "cmem_base": "http://127.0.0.1:8081",
+ "panel_port": 6080,
+ "cwd": "C:/path/to/dshbot",
+ "dsh_home": "C:/Users/you/.dsh-qqbot",
+ "state_file": "C:/Users/you/.dsh-qqbot/state.json",
+ "log_dir": "C:/path/to/dshbot/logs",
+ "runtime_dir": "C:/path/to/dshbot/runtime",
+ "bridge_python": "C:/path/to/python.exe",
+ "panel_python": "C:/path/to/python.exe",
+ "dsh_exe": "C:/path/to/dsh.exe",
+ "qq_exe": "C:/Program Files/Tencent/QQNT/QQ.exe",
+ "snowluma_dir": "C:/path/to/SnowLuma",
+ "deepseek_key_file": "C:/path/to/secret/deepseek.key",
+ "siliconflow_key_file": "C:/path/to/secret/siliconflow.key",
+ "onebot_token_file": "C:/path/to/secret/onebot.token",
+ "dsh_token_file": "C:/path/to/secret/dsh.token",
+ "allowed_users": [
+  10000000
+ ],
+ "allowed_groups": [
+  100000001
+ ],
+ "bot_qq": 10000000,
+ "_doc_2": "──────────── 二、行为：偶尔调 ────────────",
+ "proactive": {
+  "enabled": true,
+  "min_minutes": 25,
+  "max_minutes": 50,
+  "quiet_hours": "2-9",
+  "report_push": false,
+  "report_dir": "C:/Users/you/.dsh-qqbot/bili-duty/out",
+  "startHour": 9,
+  "endHour": 2
+ },
+ "group_proactive": {
+  "enabled": true,
+  "min_minutes": 180,
+  "max_minutes": 360,
+  "quiet_hours": "0-8",
+  "idle_minutes": 60,
+  "daily_max": 1
+ },
+ "group_activity": {
+  "followup_seconds": 300,
+  "gate_skip_probability": 0.45,
+  "interject_probability": 0.1,
+  "interject_min_gap_seconds": 600,
+  "interject_daily_max": 6
+ },
+ "bili_autonomy": {
+  "enabled": true,
+  "min_gap_minutes": 35,
+  "daily_max": 8,
+  "quiet_hours": "0-8",
+  "max_videos_per_round": 3,
+  "share_max_per_day": 0,
+  "max_gap_minutes": 90,
+  "start_hour": 12,
+  "end_hour": 24,
+  "blocks": [
+   {
+    "start": 12,
+    "end": 14,
+    "max": 2
+   },
+   {
+    "start": 18,
+    "end": 21,
+    "max": 3
+   },
+   {
+    "start": 21,
+    "end": 24,
+    "max": 3
+   }
   ],
-  "allowed_groups": [
-    123456789
-  ],
-  "state_file": "D:\\path\\to\\dshbot\\runtime\\state.json",
-  "cwd": "D:\\path\\to\\workspace",
-  "dsh_home": "C:\\Users\\<you>\\.dsh-qqbot",
-  "proactive": {
-    "enabled": true,
-    "min_minutes": 25,
-    "max_minutes": 50,
-    "quiet_hours": "0-8",
-    "report_push": false,
-    "report_dir": "C:\\Users\\<you>\\.dsh-qqbot\\bili-duty\\out"
+  "max_unanswered_shares": 1
+ },
+ "qzone": {
+  "enabled": true,
+  "per_day": 1,
+  "min_gap_hours": 6,
+  "quiet_hours": "0-8",
+  "ugc_right": 4
+ },
+ "memory_hygiene": {
+  "enabled": true,
+  "days": 3
+ },
+ "group_slang": {
+  "enabled": false,
+  "extract_hour": 22,
+  "min_messages": 30,
+  "max_inject": 8
+ },
+ "maintenance_rotate_tokens": 30000,
+ "collect_group_stickers": true,
+ "group_followup_seconds": 120,
+ "_doc_3": "──────────── 三、常改：频率 / 条数 / 开关 ────────────",
+ "_doc_3a": "跑多勤（hour 表示每天几点；days 表示隔几天；every_* 表示固定间隔）",
+ "schedule": {
+  "diary": {
+   "hour": 7
   },
-  "merge_seconds": 12,
-  "group_followup_seconds": 120,
-  "group_merge_seconds": 20,
-  "collect_group_stickers": true,
-  "bili_autonomy": {
-    "enabled": true,
-    "min_gap_minutes": 35,
-    "daily_max": 8,
-    "quiet_hours": "0-8",
-    "free_explore_ratio": 0.4,
-    "max_videos_per_round": 3,
-    "share_max_per_day": 9999,
-    "max_gap_minutes": 90,
-    "start_hour": 12,
-    "end_hour": 24,
-    "blocks": [
-      {
-        "start": 12,
-        "end": 14,
-        "max": 2
-      },
-      {
-        "start": 18,
-        "end": 21,
-        "max": 3
-      },
-      {
-        "start": 21,
-        "end": 24,
-        "max": 3
-      }
-    ]
+  "l2_review": {
+   "hour": 7
   },
-  "split_min_chars": 40,
-  "split_max_bubbles": 3,
-  "persona_reflect": {
-    "enabled": true,
-    "min_gap_hours": 8,
-    "active_hours": "8-24",
-    "style_days": 3,
-    "persona_review_days": 30
+  "l3_review": {
+   "days": 7
   },
-  "group_activity": {
-    "followup_seconds": 300,
-    "gate_skip_probability": 0.45,
-    "interject_probability": 0.1,
-    "interject_min_gap_seconds": 600,
-    "interject_daily_max": 6
+  "core_review": {
+   "days": 3
   },
-  "group_proactive": {
-    "enabled": true,
-    "min_minutes": 180,
-    "max_minutes": 360,
-    "quiet_hours": "0-8",
-    "idle_minutes": 60,
-    "daily_max": 1
+  "style_review": {
+   "days": 3
   },
-  "group_slang": {
-    "enabled": true,
-    "extract_hour": 22,
-    "min_messages": 30,
-    "max_inject": 8
+  "profile_refresh": {
+   "hours": 24
   },
-  "memory_hygiene": {
-    "enabled": true,
-    "days": 3
-  },
-  "qzone": {
-    "enabled": true,
-    "per_day": 1,
-    "min_gap_hours": 6,
-    "quiet_hours": "0-8",
-    "ugc_right": 4
-  },
-  "emotion_check": {
-    "enabled": true,
-    "min_hours": 3,
-    "max_hours": 5,
-    "per_day": 5,
-    "quiet_hours": "0-8"
+  "persona_review": {
+   "days": 5
   },
   "important_check": {
-    "enabled": true,
-    "hours": [
-      10,
-      22
-    ],
-    "per_day": 2
+   "enabled": true,
+   "hours": [
+    10,
+    22
+   ]
   },
-  "profile_refresh_days": 2,
-  "cmem_base": "http://127.0.0.1:8081",
-  "panel_port": 6080,
-  "dsh_exe": "D:\\path\\to\\ds_harness\\resources\\runtime\\cli\\bin\\dsh.cmd",
-  "bridge_python": "D:\\path\\to\\AstrBot\\.venv\\Scripts\\python.exe",
-  "panel_python": "D:\\path\\to\\python.exe",
-  "deepseek_key_file": "D:\\path\\to\\secret\\deepseek.key",
-  "siliconflow_key_file": "D:\\path\\to\\secret\\siliconflow.key",
-  "bot_qq": 123456789,
-  "qq_exe": "D:\\path\\to\\QQ.exe",
-  "snowluma_dir": "D:\\path\\to\\SnowLuma",
-  "log_dir": "D:\\path\\to\\dshbot\\logs",
-  "runtime_dir": "D:\\path\\to\\dshbot\\runtime"
+  "memory_batch": {
+   "every_minutes": 5
+  },
+  "sticker_review": {
+   "every_hours": 12
+  },
+  "group_slang": {
+   "enabled": false,
+   "hour": 22,
+   "min_messages": 30
+  }
+ },
+ "_doc_3b": "一次取多少（直接影响 token 花费）",
+ "budget": {
+  "diary": {
+   "notes": 40,
+   "recalled": 5,
+   "prev_days": 7
+  },
+  "review": {
+   "L1": 300,
+   "L3": 200,
+   "recent": 30,
+   "window_days": 5,
+   "quotes": false,
+   "max_chars": 24000
+  },
+  "style": {
+   "L1": 30,
+   "L3": 20,
+   "recent": 60,
+   "quotes": true,
+   "max_chars": 12000
+  },
+  "profile": {
+   "L1": 90,
+   "L3": 50,
+   "recent": 20,
+   "quotes": false,
+   "max_chars": 18000
+  },
+  "important": {
+   "L1": 30,
+   "L3": 20,
+   "recent": 80,
+   "quotes": false,
+   "max_chars": 10000
+  },
+  "evidence": {
+   "L1": 15,
+   "L3": 10,
+   "recent": 0,
+   "quotes": false,
+   "max_chars": 8000
+  },
+  "recall": {
+   "L1": 25,
+   "L3": 15,
+   "max_chars": 6000
+  },
+  "batches": {
+   "count": 2,
+   "idle_seconds": 300,
+   "max_chars": 8000
+  },
+  "recent": {
+   "limit": 80,
+   "chars": 400
+  }
+ },
+ "_doc_3c": "对话分段与发送",
+ "segment": {
+  "idle_seconds": 300,
+  "max_minutes": 10,
+  "max_messages": 80
+ },
+ "delivery": {
+  "split_max_bubbles": 0,
+  "merge_seconds": 12,
+  "group_merge_seconds": 20
+ }
 }

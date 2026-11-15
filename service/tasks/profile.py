@@ -1,13 +1,18 @@
 """画像刷新：按时间窗读增量，一条条改，不重写整份。
 
 以前的写法是「给旧画像 + 15k 素材 → 模型输出全新四组」，
-结果是 972 字的画像被重写成 780 字的流水账，专业、KPL 全丢了。
+结果是 972 字的画像被重写成 780 字流水账，专业、KPL 全丢了。
 
 现在三件事：
     按窗口取素材   上次跑完以来，不按条数。窗口大小由频率决定（1 天约 1400 字，
                    按「最近 90 条」是 11000 字，而且同一批会被反复读）
-    只让它挑增删   代码负责合并，现有画像不动
+    只让它挑操作   add / edit / merge / drop，一次一条；代码按行合并，
+                   没被点到的条目一个字都不动
     跑完记 last_run 存 meta，任务自己管节流，调用方只管叫醒它
+
+为什么不是「只让模型 add/drop」：那样「改」和「合并」只能靠删了再加，
+条目会被挪到组末尾，画像顺序越改越乱。给它 edit/merge 反而更克制 ——
+每个操作都必须照抄原句，点不到就跳过，不会连带动别的行。
 """
 from __future__ import annotations
 
@@ -21,6 +26,26 @@ from session import TaskSession
 
 # 上次成功跑完的时间。窗口从这里开始，所以它只在前进的路上。
 META_LAST_RUN = "profile.last_run"
+
+GROUPS = {
+    "stable_facts": "他是谁",
+    "appearance": "他平时什么样子",
+    "preferences": "他的偏好",
+    "values": "他的价值取向",
+}
+
+# 标题认不认得出来，决定这一组能不能被改。认不出的组整块原样保留。
+# 一份画像写过好几种标题，别因为字面不同就把整组丢了。
+ALIASES = {
+    "他是谁": "stable_facts",
+    "他是什么样的人": "stable_facts",
+    "他平时什么样子": "appearance",
+    "他平时什么样": "appearance",
+    "他的偏好": "preferences",
+    "他喜欢什么": "preferences",
+    "他的价值取向": "values",
+    "他看重什么": "values",
+}
 
 
 def run(store, llm, embedder, body: dict) -> dict:
@@ -60,38 +85,40 @@ def run(store, llm, embedder, body: dict) -> dict:
                 "usage": result.get("usage"),
                 "raw": str(result.get("text"))[:300]}
 
-    added = _clean_add(payload.get("add"))
-    dropped = _clean_drop(payload.get("drop"))
+    ops, junk = _clean_ops(payload.get("ops"))
     # 模型跑通了就算处理过这一窗素材，哪怕它说没东西要改。
     # 不推进的话，同一窗会被反复读、反复问。
     if not body.get("dry_run"):
         store.meta_set(META_LAST_RUN, f"{now:.3f}")
 
-    if not added and not dropped:
+    if not ops:
         return {"ok": True, "task": "profile", "changed": False,
                 "reason": "nothing-to-change", "usage": result.get("usage"),
-                "turns": sess.turns(), "prompt_chars": len(user)}
+                "turns": sess.turns(), "prompt_chars": len(user),
+                "ignored_ops": junk}
+
+    new_text, stats = apply_ops(old_text, ops)
 
     if body.get("dry_run"):
         return {"ok": True, "task": "profile", "dry_run": True,
-                "changed": True, "add": added, "drop": dropped,
+                "changed": new_text != old_text, "ops": stats,
+                "ignored_ops": junk, "preview": new_text,
                 "usage": result.get("usage"), "turns": sess.turns(),
                 "prompt_chars": len(user)}
 
-    merged = merge_profile(old_text, added, dropped)
-    if merged == old_text:
+    if new_text == old_text:
         return {"ok": True, "task": "profile", "changed": False,
-                "reason": "merge-noop", "usage": result.get("usage"),
-                "turns": sess.turns()}
+                "reason": "no-op", "ops": stats, "ignored_ops": junk,
+                "usage": result.get("usage"), "turns": sess.turns()}
 
     try:
-        store.set_user_profile(merged)
+        store.set_user_profile(new_text)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"write-failed: {exc}", "task": "profile"}
 
     return {"ok": True, "task": "profile", "changed": True,
-            "added": sum(len(v) for v in added.values()),
-            "dropped": len(dropped),
+            "ops": stats, "ignored_ops": junk,
+            "chars_before": len(old_text), "chars_after": len(new_text),
             "usage": result.get("usage"), "turns": sess.turns()}
 
 
@@ -118,66 +145,159 @@ def _interval_hours() -> float:
 
 
 # ---------------------------------------------------------------------------
-# 增量合并
+# 一条条改：add / edit / merge / drop
 # ---------------------------------------------------------------------------
 
-TITLES = {
-    "stable_facts": "他是谁",
-    "appearance": "他平时什么样子",
-    "preferences": "他的偏好",
-    "values": "他的价值取向",
-}
-
-# 标题认不认得出来，决定这一组能不能被增删。认不出的组整块原样保留。
-# 一份画像写过好几种标题，别因为字面不同就把整组丢了。
-ALIASES = {
-    "他是谁": "stable_facts",
-    "他是什么样的人": "stable_facts",
-    "他平时什么样子": "appearance",
-    "他平时什么样": "appearance",
-    "他的偏好": "preferences",
-    "他喜欢什么": "preferences",
-    "他的价值取向": "values",
-    "他看重什么": "values",
-}
+def _clean_line(value) -> str:
+    """条目文本：去掉可能的「- 」前缀和首尾空白。"""
+    text = str(value or "").strip()
+    while text[:2] in ("- ", "· ", "• "):
+        text = text[2:].strip()
+    return text[:200]
 
 
-def _clean_add(raw) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    if not isinstance(raw, dict):
-        return out
-    for key in TITLES:
-        items = raw.get(key)
-        if not isinstance(items, list):
-            continue
-        clean = []
-        for x in items:
-            s = str(x).strip().lstrip("-").strip()
-            if s and s not in clean:
-                clean.append(s[:200])
-        if clean:
-            out[key] = clean[:3]
-    return out
+def _group_key(value) -> str | None:
+    """组名：认 key（stable_facts），也认中文标题（他是谁）。"""
+    text = str(value or "").strip()
+    if text in GROUPS:
+        return text
+    return ALIASES.get(text)
 
 
-def _clean_drop(raw) -> list[str]:
+def _clean_ops(raw) -> tuple[list[dict], int]:
+    """把模型给的操作洗干净。返回 (操作列表, 被丢掉几条)。
+
+    只认四种 op；缺字段、组名不对、from 为空的一律丢掉 —— 宁可这条不改，
+    也不要拿着半截数据去改画像。
+    """
     if not isinstance(raw, list):
-        return []
-    out = []
-    for x in raw:
-        s = str(x).strip().lstrip("-").strip()
-        if s:
-            out.append(s[:200])
-    return out
+        return [], 0
+    out: list[dict] = []
+    junk = 0
+    for item in raw:
+        if not isinstance(item, dict):
+            junk += 1
+            continue
+        op = str(item.get("op") or "").strip().lower()
+        if op == "add":
+            group = _group_key(item.get("group"))
+            text = _clean_line(item.get("text"))
+            if group and text:
+                out.append({"op": "add", "group": group, "text": text})
+            else:
+                junk += 1
+        elif op == "drop":
+            src = _clean_line(item.get("from"))
+            if src:
+                out.append({"op": "drop", "from": src})
+            else:
+                junk += 1
+        elif op == "edit":
+            src = _clean_line(item.get("from"))
+            to = _clean_line(item.get("to"))
+            if src and to and src != to:
+                out.append({"op": "edit", "from": src, "to": to})
+            else:
+                junk += 1
+        elif op == "merge":
+            srcs = item.get("from")
+            if isinstance(srcs, str):
+                srcs = [srcs]
+            lines = [_clean_line(x) for x in (srcs or [])]
+            lines = [x for x in lines if x]
+            to = _clean_line(item.get("to"))
+            if len(lines) >= 2 and to:
+                out.append({"op": "merge", "from": lines, "to": to})
+            else:
+                junk += 1
+        else:
+            junk += 1
+    return out, junk
 
 
-def split_profile(text: str) -> dict[str, list[str]]:
-    """把现有画像拆成 {组名: [条目]}。认不出的组不出现在结果里。"""
-    out: dict[str, list[str]] = {}
-    for block in _parse_blocks(text):
-        if block["key"] and block["items"]:
-            out.setdefault(block["key"], []).extend(block["items"])
-    return out
+def apply_ops(old_text: str, ops: list[dict]) -> tuple[str, dict]:
+    """按顺序执行操作，返回 (新画像, 统计)。
+
+    每个操作都必须按原句精确找到那一行；找不到就跳过并记进 missed，
+    绝不猜「大概是这条」。没被点到的条目一个字都不动。
+    """
+    blocks = _parse_blocks(old_text)
+    counts = {"add": 0, "edit": 0, "merge": 0, "drop": 0}
+    missed: list[str] = []
+
+    for op in ops:
+        kind = op["op"]
+        if kind == "add":
+            block = _ensure_block(blocks, op["group"])
+            if op["text"] in block["items"]:
+                continue
+            block["items"].append(op["text"])
+            counts["add"] += 1
+            continue
+
+        if kind in ("edit", "drop"):
+            found = _find_line(blocks, op["from"])
+            if found is None:
+                missed.append(op["from"])
+                continue
+            block, index = found
+            if kind == "drop":
+                block["items"].pop(index)
+                counts["drop"] += 1
+            else:
+                block["items"][index] = op["to"]
+                counts["edit"] += 1
+            continue
+
+        # merge：找第一条能找到的位置，合并后放在那儿，其余删掉
+        hits: list[tuple[dict, int]] = []
+        for src in op["from"]:
+            found = _find_line(blocks, src)
+            if found is not None and found not in hits:
+                hits.append(found)
+        if not hits:
+            missed.extend(op["from"])
+            continue
+        hits.sort(key=lambda pair: blocks.index(pair[0]))
+        block, index = hits[0]
+        block["items"][index] = op["to"]
+        for other_block, other_index in reversed(hits[1:]):
+            other_block["items"].pop(other_index)
+        counts["merge"] += 1
+
+    return _render_blocks(blocks), {"ops": counts, "missed": missed}
+
+
+def _ensure_block(blocks: list[dict], key: str) -> dict:
+    for block in blocks:
+        if block["key"] == key:
+            return block
+    block = {"title": GROUPS[key], "key": key, "items": []}
+    blocks.append(block)
+    return block
+
+
+def _find_line(blocks: list[dict], text: str) -> tuple[dict, int] | None:
+    want = text.strip()
+    for block in blocks:
+        for index, item in enumerate(block["items"]):
+            if item.strip() == want:
+                return block, index
+    return None
+
+
+def _render_blocks(blocks: list[dict]) -> str:
+    lines: list[str] = []
+    for block in blocks:
+        items = block["items"]
+        if not items:
+            continue          # 组被删空了就整组不输出
+        if block["title"]:
+            lines.append(f"**{block['title']}**")
+        lines.extend(f"- {x}" for x in items)
+        if block["title"]:
+            lines.append("")
+    return "\n".join(lines).strip()
 
 
 def _parse_blocks(text: str) -> list[dict]:
@@ -219,54 +339,10 @@ def _parse_blocks(text: str) -> list[dict]:
     return blocks
 
 
-def merge_profile(old_text: str, added: dict[str, list[str]],
-                  dropped: list[str]) -> str:
-    """旧画像 + 新增 - 删除。
-
-    组顺序沿用旧画像；旧画像没有的组按 TITLES 顺序补在末尾。
-    组空了就整组不输出；标题认不出的组只要还有条目就原样留着。
-    """
-    blocks = _parse_blocks(old_text)
-    drop_set = {d.strip() for d in dropped if str(d).strip()}
-
-    present: set[str] = set()
-    for block in blocks:
-        block["items"] = [x for x in block["items"] if x.strip() not in drop_set]
-        if block["key"]:
-            present.add(block["key"])
-    # 现有画像里已经有的条目（任何一组），新加的不再重复
-    known = {x.strip() for b in blocks for x in b["items"]}
-
-    for block in blocks:
-        key = block["key"]
-        if not key:
-            continue
-        for new in added.get(key) or []:
-            item = str(new).strip()
-            if item and item not in known:
-                block["items"].append(item)
-                known.add(item)
-
-    for key, title in TITLES.items():
-        if key in present:
-            continue
-        items = []
-        for new in added.get(key) or []:
-            item = str(new).strip()
-            if item and item not in known and item not in drop_set:
-                items.append(item)
-                known.add(item)
-        if items:
-            blocks.append({"title": title, "key": key, "items": items})
-
-    lines: list[str] = []
-    for block in blocks:
-        items = block["items"]
-        if not items:
-            continue
-        if block["title"]:
-            lines.append(f"**{block['title']}**")
-        lines.extend(f"- {x}" for x in items)
-        if block["title"]:
-            lines.append("")
-    return "\n".join(lines).strip()
+def split_profile(text: str) -> dict[str, list[str]]:
+    """把现有画像拆成 {组名: [条目]}。认不出的组不出现在结果里。"""
+    out: dict[str, list[str]] = {}
+    for block in _parse_blocks(text):
+        if block["key"] and block["items"]:
+            out.setdefault(block["key"], []).extend(block["items"])
+    return out
