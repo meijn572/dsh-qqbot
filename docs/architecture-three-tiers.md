@@ -262,3 +262,33 @@ architecture-current.md   现状 + 历史改动记录
 `architecture-current.md` 的 §13「提示词归属」写的是「提示词跟着领域走」，
 那个结论在**后端内部**依然成立（复盘提示词就在 growth 模块里）。
 本文档管的是**跨进程**的归属，不冲突。
+
+---
+
+## 九、改插件之后，改的不一定是跑着的那个
+
+这一条坑过一次：改完 `D:\QQBot\dshbot\plugins\dsh-remembers\app.mjs`，
+以为生效了，其实跑的是另一份。
+
+```text
+仓库源码      D:\QQBot\dshbot\plugins\dsh-remembers\
+安装位置      C:\Users\12152\.dsh-qqbot\profiles\qqbot2\node_modules\dsh-remembers\
+        还有  C:\Users\12152\.dsh\profiles\qqbot2\node_modules\dsh-remembers\
+        还有  C:\Users\12152\.dsh-qqbot\plugins\dsh-remembers\   （file: 依赖的源）
+```
+
+三份独立拷贝，靠 `pnpm install` 或手拷同步。改了源码不拷贝、不重启 DSH，
+日志里看不出任何异常 —— 只是行为跟代码对不上。
+
+所以改插件的完整步骤是：
+
+```text
+1. 改仓库里的 plugins/dsh-remembers/
+2. 拷到上面三个位置（至少拷到实际加载的那个 node_modules）
+3. 重启 DSH（插件不是热加载的）
+4. 看 qqbot2.out 里有没有新的 [dsh-remembers] 日志行，确认加载的是新代码
+```
+
+服务端（`service/`）没有这个问题：它有 `remembers-service\\` 那份拷贝，
+但每次改完都在重启记忆服务，所以一直是同步的。
+

@@ -1171,6 +1171,31 @@ class Extractor:
             return []
         return [x for x in items if isinstance(x, dict)]
 
+    def _evidence_texts(self, source_ids, limit: int = 8) -> list[str]:
+        """按 id 取回原话。重写 L4 时要看到「当时到底怎么说的」。
+
+        plan_core 从 e2e734e 起就在调它，但那个提交只加了调用、没加定义 ——
+        于是 /core/review 每次都是 AttributeError: 500，
+        而它是每 3 天跑一次的，所以静悄悄地坏了一个星期没人发现。
+        """
+        ids: list[int] = []
+        for raw in (source_ids or []):
+            text = str(raw).strip()
+            if text.lstrip("-").isdigit():
+                ids.append(int(text))
+        if not ids:
+            return []
+        ids = ids[:max(1, int(limit))]
+        marks = ",".join("?" for _ in ids)
+        try:
+            rows = self.store.conn.execute(
+                f"SELECT id,text FROM memory WHERE id IN ({marks}) ORDER BY id ASC",
+                ids,
+            ).fetchall()
+        except Exception:  # noqa: BLE001
+            return []
+        return [str(r["text"] or "")[:200] for r in rows if str(r["text"] or "").strip()]
+
     def plan_core(self, closed_threads: list[dict]) -> list[dict]:
         """从已结束的 L3 里挑构成性事件，并重写成能脱离上下文读的版本。"""
         if self.llm is None or not getattr(self.llm, "enabled", False):

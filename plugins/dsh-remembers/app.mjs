@@ -586,6 +586,8 @@ const soft = (key) => {
       state.internalTurn = false;
       state.turnUser = "";
       state.turnAssistant = "";
+      console.log("[dsh-remembers-debug] skip internal session=" + state.id
+        + " user=" + JSON.stringify(user.slice(0, 120)));
       return;
     }
     const nickname = String(state.nickname || "").trim();
@@ -654,6 +656,11 @@ const soft = (key) => {
 
     if (!keptUser || keptUser.length < 2) {
       log("nudge_skipped", { session: state.id, rawLen: user.length });
+      // 这一条必须打得出来：静默跳过等于这一轮在记忆里没发生过，
+      // 而事后只能从 hook-events 里看到一个「有 pre_step、没 turn_end」的空洞。
+      console.log("[dsh-remembers-debug] skip empty session=" + state.id
+        + " rawLen=" + user.length + " imageCount=" + imageCount
+        + " stickerCount=" + stickerCount + " raw=" + JSON.stringify(user.slice(0, 120)));
       return;
     }
     const merged = [`主人：${keptUser}`, assistant && `我：${assistant}`]
@@ -682,6 +689,11 @@ const soft = (key) => {
           }
         })
         .catch((error) => log("raw_error", { error: String(error?.message ?? error), path: "hook" }));
+    } else {
+      // 门没通过也是「这一轮没进记忆」的原因，不能只留在 debug 日志里
+      console.log("[dsh-remembers-debug] skip gate session=" + state.id
+        + " hooks=" + config.hooks + " captureRaw=" + config.captureRaw
+        + " mergedLen=" + merged.length + " min=" + config.captureMinChars);
     }
 
     // ---- 门控 2：LLM 抽取 + 逐条判定，写结构记忆 ----
