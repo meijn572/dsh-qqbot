@@ -111,7 +111,26 @@ max_unanswered_shares
 
 不是把所有记忆都塞进去，是给模型足够的“现在”和“过去”。
 
-上次主动说的话不单独给；它已经在最近 L0 里。
+### 上次主动说的话，两边的处理不一样
+
+```text
+主动说的 prompt    不单独给，它已经在最近 L0 里
+                  （这段 prompt 本来就喂了最近 L0）
+
+接话的 prompt      要单独补一句提醒
+                  接话的 payload 只有「用户原话 + bridge-note」，不带 L0
+                  所以必须把「她刚主动说了什么」补进去
+```
+
+这条 11 月 8 日吃过一次亏：`a9fe3e0` 删掉了 `state["last_text"]`，
+理由写的是「它已经在最近 L0 里」。这句话对主动 prompt 成立，
+对接话 prompt 不成立 —— 于是「主动说完、主人接话」那一路就没上文了，
+表现是她反问「你在说什么」。
+
+现在的做法：`proactive_say` / `group_proactive_say` 发完调 `note_last_said()`，
+下一条消息进来时 `_process_locked` 把它当 bridge-note 带一次（6 小时内有效，
+按 chat_key 分开）。挂的是这两个发送点，不是 `OneBot.send` ——
+挂在 send 上会让每一轮回复都给自己留一条提醒，容易把她推去重复自己。
 
 ## 6. 相关 L1 / 最近 L3 怎么取
 
