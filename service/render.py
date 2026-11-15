@@ -21,8 +21,10 @@ TIER_LABEL = {
     "L4": "核心记忆",
 }
 
-# 哪些层带时间：原话和事件需要，便签和判断不需要
-TIER_WITH_TIME = ("L0", "L3")
+# 哪些层带时间：正文里写的是「今晚」「这两天」这种相对说法，
+# 绝对日期靠渲染补 —— 所以会出现相对时间的层都要带。
+# L2 是当时的猜测、L4 是核心记忆，都不需要。
+TIER_WITH_TIME = ("L0", "L1", "L3")
 
 # 状态给人话。模型看到「open」这种词会当成变量名复述出来。
 # 只给「标题没说到」的状态加注。open 不加：那节标题已经写了「还没完的事」，
@@ -303,7 +305,7 @@ def render_evidence(items, sources=None, *, l1_chars: int = 240,
         text = str(item.get("text") or "").strip().replace("\n", " ")
         if not text:
             continue
-        line = render_memory_line(item, with_id=True, with_time=False)
+        line = render_memory_line(item, with_id=True)
         if tier == "L1":
             l1_lines.append(line[:l1_chars + 40])
         elif tier in ("L2", "L3", "L4"):
