@@ -2521,29 +2521,25 @@ async def report_watch(dsh: Dsh, onebot: OneBot) -> None:
             log.warning("report watch err: %s", exc)
 
 
-PROFILE_STATE_FILE = DSH_HOME / "persona-roles" / "state" / "profile-refresh-state.json"
-
-
 async def refresh_user_profile(dsh: Dsh) -> bool:
     """画像刷新现在全在服务端跑，不再占一个 DSH 轮次。"""
     return await growth_profile.run()
 
 
 async def profile_refresh_loop(dsh: Dsh) -> None:
+    """每半小时叫醒一次后端任务。
+
+    跑不跑、跑多大窗口，全由服务端决定（schedule.profile_refresh.hours
+    + meta 里的 last_run）。这边只当心跳 —— 以前这里也记了一份 last_run，
+    结果两边各记一个时间，还得对账。
+    """
     await asyncio.sleep(120)
     while True:
         try:
-            state = {}
-            if PROFILE_STATE_FILE.exists():
-                try:
-                    state = json.loads(PROFILE_STATE_FILE.read_text(encoding="utf-8"))
-                except Exception:  # noqa: BLE001
-                    state = {}
-            if time.time() - float(state.get("last_run") or 0) >= int(sched("profile_refresh", "days", 2)) * 86400:
-                await refresh_user_profile(dsh)
+            await refresh_user_profile(dsh)
         except Exception as exc:  # noqa: BLE001
             log.warning("画像刷新失败：%s", exc)
-        await asyncio.sleep(600)
+        await asyncio.sleep(1800)
 
 
 STYLE_BEGIN = "<!-- style:begin -->"

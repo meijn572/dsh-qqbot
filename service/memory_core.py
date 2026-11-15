@@ -1523,6 +1523,28 @@ class MemoryStore:
         self.conn.execute("UPDATE persona SET user_profile=? WHERE id=1", (str(text or "")[:8000],))
         self.conn.commit()
 
+    # -- 通用键值：任务自己记「上次跑到哪」 --------------------------------------
+
+    def meta_get(self, key: str, default: str = "") -> str:
+        try:
+            row = self.conn.execute("SELECT v FROM meta WHERE k=?", (str(key),)).fetchone()
+        except Exception:  # noqa: BLE001
+            return default
+        return str(row["v"]) if row is not None and row["v"] is not None else default
+
+    def meta_set(self, key: str, value: Any) -> None:
+        self.conn.execute(
+            "INSERT INTO meta(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            (str(key), str(value)),
+        )
+        self.conn.commit()
+
+    def meta_get_float(self, key: str, default: float = 0.0) -> float:
+        try:
+            return float(self.meta_get(key, "") or default)
+        except (TypeError, ValueError):
+            return default
+
     def get_state(self) -> dict[str, Any]:
         row = self.conn.execute("SELECT * FROM state WHERE id=1").fetchone()
         if row is None:

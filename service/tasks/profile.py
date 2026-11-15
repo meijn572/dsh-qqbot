@@ -1,28 +1,49 @@
-"""画像刷新：增量补充，不重写整份。
+"""画像刷新：按时间窗读增量，一条条改，不重写整份。
 
 以前的写法是「给旧画像 + 15k 素材 → 模型输出全新四组」，
 结果是 972 字的画像被重写成 780 字的流水账，专业、KPL 全丢了。
 
-现在只让它挑增删：
-    add    新看出来的稳定特征
-    drop   已经不成立的旧条目
-合并由代码做，现有画像不动。
+现在三件事：
+    按窗口取素材   上次跑完以来，不按条数。窗口大小由频率决定（1 天约 1400 字，
+                   按「最近 90 条」是 11000 字，而且同一批会被反复读）
+    只让它挑增删   代码负责合并，现有画像不动
+    跑完记 last_run 存 meta，任务自己管节流，调用方只管叫醒它
 """
 from __future__ import annotations
 
+import json
+import os
 import re
+import time
 
 from prompts.profile import PROFILE_SYSTEM, build_user_message
 from session import TaskSession
+
+# 上次成功跑完的时间。窗口从这里开始，所以它只在前进的路上。
+META_LAST_RUN = "profile.last_run"
 
 
 def run(store, llm, embedder, body: dict) -> dict:
     import inputs
 
-    data = inputs.run(store, "profile", body, embedder)
+    now = time.time()
+    last_run = store.meta_get_float(META_LAST_RUN, 0.0)
+    hours = _interval_hours()
+    # dry_run 和 force 都不受节流限制，否则没法手工验证
+    bypass = bool(body.get("force") or body.get("dry_run"))
+    if not bypass and hours > 0 and last_run and now - last_run < hours * 3600:
+        return {"ok": True, "task": "profile", "skipped": "too-soon",
+                "next_in_min": int((hours * 3600 - (now - last_run)) / 60)}
+
+    req_body = dict(body)
+    if last_run and "since" not in req_body:
+        req_body["since"] = last_run
+    data = inputs.run(store, "profile", req_body, embedder)
     blocks = data.get("blocks") or {}
     if not str(blocks.get("evidence") or "").strip():
-        return {"ok": False, "error": "no-material", "task": "profile"}
+        # 这段时间确实没素材。不推进 last_run —— 等有了再一起看。
+        return {"ok": True, "task": "profile", "skipped": "no-material",
+                "since": last_run or None}
 
     old_text = str(store.get_user_profile() or "").strip()
     user = build_user_message(blocks)
@@ -41,16 +62,21 @@ def run(store, llm, embedder, body: dict) -> dict:
 
     added = _clean_add(payload.get("add"))
     dropped = _clean_drop(payload.get("drop"))
+    # 模型跑通了就算处理过这一窗素材，哪怕它说没东西要改。
+    # 不推进的话，同一窗会被反复读、反复问。
+    if not body.get("dry_run"):
+        store.meta_set(META_LAST_RUN, f"{now:.3f}")
 
     if not added and not dropped:
         return {"ok": True, "task": "profile", "changed": False,
                 "reason": "nothing-to-change", "usage": result.get("usage"),
-                "turns": sess.turns()}
+                "turns": sess.turns(), "prompt_chars": len(user)}
 
     if body.get("dry_run"):
         return {"ok": True, "task": "profile", "dry_run": True,
                 "changed": True, "add": added, "drop": dropped,
-                "usage": result.get("usage"), "turns": sess.turns()}
+                "usage": result.get("usage"), "turns": sess.turns(),
+                "prompt_chars": len(user)}
 
     merged = merge_profile(old_text, added, dropped)
     if merged == old_text:
@@ -67,6 +93,28 @@ def run(store, llm, embedder, body: dict) -> dict:
             "added": sum(len(v) for v in added.values()),
             "dropped": len(dropped),
             "usage": result.get("usage"), "turns": sess.turns()}
+
+
+def _interval_hours() -> float:
+    """多久跑一次。config 的 schedule.profile_refresh 优先 hours，其次 days。"""
+    node: dict = {}
+    path = os.environ.get("CMEM_MAIN_CONFIG") or ""
+    if path:
+        try:
+            with open(path, encoding="utf-8") as f:
+                schedule = (json.load(f) or {}).get("schedule") or {}
+            node = schedule.get("profile_refresh") or {}
+        except Exception:  # noqa: BLE001
+            node = {}
+    if not isinstance(node, dict):
+        return 24.0
+    for key, scale in (("hours", 1.0), ("days", 24.0)):
+        if key in node:
+            try:
+                return max(0.0, float(node[key]) * scale)
+            except (TypeError, ValueError):
+                continue
+    return 24.0
 
 
 # ---------------------------------------------------------------------------
