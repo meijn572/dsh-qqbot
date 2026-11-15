@@ -2831,7 +2831,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, stats)
             return
 
-        source_rows = [{"id": int(r["id"]), "tier": "L0", "text": str(r["text"])} for r in batch]
+        source_rows = [
+            {"id": int(r["id"]), "tier": "L0", "text": str(r["text"]),
+             "ts": float(r["ts"] or 0)}
+            for r in batch
+        ]
         source_ids = [int(r["id"]) for r in batch]
         stats["batch"] = {"count": len(batch), "oldest": int(oldest), "newest": int(newest)}
         text = "\n\n".join(str(r["text"]) for r in batch)
@@ -2860,10 +2864,11 @@ class Handler(BaseHTTPRequestHandler):
         if l1_ids:
             marks = ",".join("?" for _ in l1_ids)
             for row in store.conn.execute(
-                f"SELECT id,text FROM memory WHERE tier='L1' AND id IN ({marks}) ORDER BY id ASC",
+                f"SELECT id,text,ts FROM memory WHERE tier='L1' AND id IN ({marks}) ORDER BY id ASC",
                 l1_ids,
             ):
-                l1_rows.append({"id": int(row["id"]), "tier": "L1", "text": str(row["text"])})
+                l1_rows.append({"id": int(row["id"]), "tier": "L1",
+                                "text": str(row["text"]), "ts": float(row["ts"] or 0)})
                 facts.append(str(row["text"]))
 
         ref_rows = source_rows + l1_rows
@@ -2898,7 +2903,8 @@ class Handler(BaseHTTPRequestHandler):
                 l2_status="hypothesis",
                 tags=["l2", "hypothesis"],
             ))
-            l2_rows.append({"id": int(l2_id), "tier": "L2", "text": l2_text})
+            l2_rows.append({"id": int(l2_id), "tier": "L2", "text": l2_text,
+                            "ts": time.time()})
             for tier, rid in ref_pairs:
                 store.link(l2_id, rid, "derived_from", role_for.get(tier, "evidence"))
             stats["l2"] = stats.get("l2", 0) + 1
