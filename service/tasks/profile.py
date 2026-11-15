@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 
-from prompts.profile import PROFILE_SYSTEM, PROFILE_TAIL, build_user_message
+from prompts.profile import PROFILE_SYSTEM, build_user_message
 from session import TaskSession
 
 
