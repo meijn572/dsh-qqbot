@@ -542,21 +542,28 @@ const soft = (key) => {
     const stickerCount = message.role === "assistant" ? 0
       : (String(text || "").match(/\[(?:表情包|表情)[：:]/g) || []).length;
     if (stickerCount) state.turnStickers += stickerCount;
-    if (!text) return;
+    // 纯图片轮没有文字，但这一轮确实发生过 —— 之前这里一律 return，
+    // 于是「他发来一张图」这类对话在记忆里根本不存在。
+    // 有图就记一笔占位，让他之后发来的话能接上「刚才那张」。
+    if (!text && !imageCount) return;
     if (message.role === "assistant") {
       state.turnAssistant = clip(`${state.turnAssistant}\n${text}`.trim(), 800);
     } else {
-      if (/(内部维护|内部记录|内部探索|系统提醒|没人说话|抽到：|只输出\s*JSON)/.test(text)) {
+      const body = text || (imageCount ? "（图片）" : "");
+      if (!body) return;
+      if (/(内部维护|内部记录|内部探索|系统提醒|没人说话|抽到：|只输出\s*JSON)/.test(body)) {
         state.internalTurn = true;
       }
-      state.turnUser = clip(`${state.turnUser}\n${text}`.trim(), 800);
+      state.turnUser = clip(`${state.turnUser}\n${body}`.trim(), 800);
     }
   });
 
   function flushTurn(session) {
-    console.log("[dsh-remembers-debug] turn/end session=" + String(session?.id) + " skipped=" + skipped(session));
-    if (skipped(session)) return;
     const state = stateFor(session);
+    const scopeOf = scopeFromSession(state.id);   // 谁说的 / 在哪个场景
+    console.log("[dsh-remembers-debug] turn/end session=" + String(session?.id)
+      + " skipped=" + skipped(session) + " scope=" + scopeOf.scope);
+    if (skipped(session)) return;
     const imageCount = Number(state.turnImages) || 0;
     const stickerCount = Math.min(imageCount, Number(state.turnStickers) || 0);
     const imageRefs = [...new Set(state.turnImageRefs || [])].slice(0, 8);
@@ -571,9 +578,16 @@ const soft = (key) => {
       ...imageRefs.map((ref) => `img:${ref}`),
       ...stickerKinds.map((kind) => `sticker:${kind}`),
     ];
-    const scopeOf = scopeFromSession(state.id);   // 谁说的 / 在哪个场景
     // 桥接没登记的会话 = 内部维护/测试/DSH 面板，不写记忆
     if (scopeOf.scope === "global" && !String(state.id).startsWith("onebot-")) {
+      // 这条以前是静默 return：真对话只要没登记上就整轮消失，事后查不出来。
+      // 有 user 内容却说「不是给记忆的」，就值得在外层日志里留一行。
+      if (state.turnUser.trim() || state.turnAssistant.trim()) {
+        console.log("[dsh-remembers-debug] skip unscoped session=" + state.id
+          + " userLen=" + state.turnUser.trim().length
+          + " asstLen=" + state.turnAssistant.trim().length
+          + " raw=" + JSON.stringify(state.turnUser.trim().slice(0, 100)));
+      }
       state.turnUser = "";
       state.turnAssistant = "";
       state.internalTurn = false;
