@@ -717,12 +717,19 @@ const soft = (key) => {
             log("raw_saved", { session: state.id, id: res.id, surprisal: res.surprisal, path: "hook" });
             console.log("[dsh-remembers-debug] L0 stored id=" + res.id
               + " surprisal=" + res.surprisal);
-          } else {
-            log("surprisal_skipped", { session: state.id, reason: res?.reason, path: "hook" });
-            console.log("[dsh-remembers-debug] L0 not-stored reason=" + String(res?.reason)
-              + " surprisal=" + String(res?.surprisal));
+          } else if (!res) {
+            // #request 失败时返回 null，不是「服务端拒绝了」。
+            // 之前这里一律标成「服务端说不值得存」，把连接失败伪装成了判定结果 ——
+            // 今天 32 轮漏存，面板上全显示成「不值得存」，实际是请求没到。
+            console.log("[dsh-remembers-debug] L0 lost reason=no-response");
             noteSessionEvent("miss", state.id,
-              "L0 没存：" + String(res?.reason || "服务端说不值得存"),
+              "L0 没到服务端（请求失败）", keptUser.slice(0, 60));
+          } else {
+            log("surprisal_skipped", { session: state.id, reason: res.reason, path: "hook" });
+            console.log("[dsh-remembers-debug] L0 not-stored reason=" + String(res.reason)
+              + " surprisal=" + String(res.surprisal));
+            noteSessionEvent("miss", state.id,
+              "L0 没存：" + String(res.reason || "服务端说不值得存"),
               keptUser.slice(0, 60));
           }
         })

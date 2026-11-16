@@ -3154,6 +3154,10 @@ def main() -> None:
     threading.Thread(target=_weather_loop, name="cmem-weather", daemon=True).start()
     host = os.environ.get("CMEM_HOST", "0.0.0.0")
     port = int(os.environ.get("CMEM_PORT", "8080"))
+    # 默认 listen backlog 只有 5。面板每 10 秒轮询、插件每轮 pre_step + turn_end，
+    # 加上 scheduler 的 batch/digest，瞬时并发很容易超过 5 —— 超了就是连接被拒，
+    # 客户端只看到 "fetch failed"，那一轮 L0 直接丢（今天丢了 32 轮，都是这个）。
+    ThreadingHTTPServer.request_queue_size = 128
     server = ThreadingHTTPServer((host, port), Handler)
     print(f"[cmem] listening on http://{host}:{port}", flush=True)
     try:
