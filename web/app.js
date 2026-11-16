@@ -283,6 +283,23 @@ async function load(){
     </div><div class="mut" style="margin-top:8px">${esc(s.activity||'')}</div></div>`;
     h+='<div class="card"><div class="k">操作</div><button onclick="restartBridge()">重启桥接</button> <span class="mut" style="margin-left:8px">重启后约 6 秒恢复</span></div>';
     $('#overview').innerHTML=h;
+    // 会话变动单独拉一次：换会话、压缩这些是异步发生的，不跟 /api/status 一起走
+    try{
+      const se=await j('/api/session-events?limit=12');
+      const rows=(se.events||[]).map(e=>{
+        const tag=e.kind==='compact'?'压缩':e.kind==='rotate'?'轮换':'重建';
+        const bad=e.kind==='rebuild';
+        return `<div style="margin:5px 0;font-size:13px">`
+          +`<span class="badge ${bad?'bad':'ok'}">${tag}</span> `
+          +`<span class="mut">${esc(e.time)}</span> `
+          +`${esc(e.reason)}`
+          +(e.detail?` <span class="mut">${esc(e.detail).slice(0,60)}</span>`:'')
+          +`</div>`;
+      }).join('');
+      $('#overview').innerHTML += `<div class="card"><div class="k">会话变动（最近 ${(se.events||[]).length} 条）</div>`
+        + (rows || '<div class="mut">还没有变动记录</div>')
+        + `</div>`;
+    }catch(err){ /* 面板老版本没有这个接口也不该白屏 */ }
   }
   if(!$('#mood').hidden){
     const m=await j('/api/mood');

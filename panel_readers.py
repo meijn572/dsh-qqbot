@@ -260,6 +260,42 @@ def health() -> dict:
     return {"alive": age < 120, "age": round(age, 1), "pid": data.get("pid")}
 
 
+def session_events_payload(limit: int = 20) -> dict:
+    """最近的会话变动：换会话、压缩、维护会话轮换。
+
+    桥接和插件各写各的（换会话在桥接、压缩在插件），落同一个 jsonl。
+    只读最后 N 条，文件不存在就返回空。
+    """
+    path = HOME / "memory" / "session-events.jsonl"
+    if not path.exists():
+        return {"events": [], "count": 0}
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {"events": [], "count": 0}
+    events = []
+    for line in lines[-max(1, min(limit, 200)):]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except Exception:  # noqa: BLE001
+            continue
+        ts = float(row.get("ts") or 0)
+        events.append({
+            "time": time.strftime("%m-%d %H:%M:%S", time.localtime(ts)) if ts else "",
+            "ts": ts,
+            "kind": str(row.get("kind") or ""),
+            "reason": str(row.get("reason") or ""),
+            "chat": str(row.get("chat") or ""),
+            "detail": str(row.get("detail") or ""),
+        })
+    events.reverse()
+    return {"events": events, "count": len(events)}
+
+
+
 def mood_payload() -> dict:
     state = cmem_get("/state")
     rel = state.get("relationship") or {}

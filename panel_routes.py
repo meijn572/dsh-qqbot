@@ -40,6 +40,7 @@ from panel_readers import (
     review_reject,
     save_core_setting,
     save_persona_field,
+    session_events_payload,
     set_proactive,
     status_payload,
     sticker_payload,
@@ -66,6 +67,12 @@ def handle_get(handler, path: str, parsed) -> None:
         handler._json(status_payload())
     elif path == "/api/mood":
         handler._json(mood_payload())
+    elif path == "/api/session-events":
+        try:
+            limit = int((query.get("limit") or ["20"])[0])
+        except (TypeError, ValueError):
+            limit = 20
+        handler._json(session_events_payload(limit))
     elif path == "/api/memory":
         # 前端滑条控制每层取多少
         try:

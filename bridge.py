@@ -1146,11 +1146,14 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
         elif entry["ph"] != ph:
             # 人格变了：继续用会永久撞 system 更新错位，直接换新会话
             log.warning("人格已变，换新会话 (%s): %s -> %s", chat_key, entry["ph"], ph)
+            note_session_event("rebuild", chat_key, sid, "人格变了",
+                               old_sid=sid, new_persona=ph[:24])
             sid = ""
     if not sid:
         sid = await dsh.create_session()
         set_state(chat_key, sid, 0, ph=ph)
         log.info("new dsh session %s for %s", sid, chat_key)
+        note_session_event("rebuild", chat_key, sid, "没有会话（新建）")
     try:
         prompt_started = time.time()
         proj = None
@@ -1178,6 +1181,9 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
                     await asyncio.sleep(2.0)
         if proj is None:
             log.warning("会话投影连续读不出，切换新会话 (%s): %s", chat_key, last_exc)
+            old_sid = sid
+            note_session_event("rebuild", chat_key, old_sid, "投影连续读不出",
+                               old_sid=old_sid, detail=str(last_exc)[:120])
             sid = await dsh.create_session()
             set_state(chat_key, sid, 0, ph=ph)
             proj = await dsh.projections(sid)
@@ -1264,6 +1270,8 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
             if code == "UNSUPPORTED_CONTENT":
                 # 历史里躺了一条错位的 system 更新，这个会话救不回来
                 log.warning("会话历史不可用（%s），换新会话重试 (%s)", code, chat_key)
+                note_session_event("rebuild", chat_key, sid, "会话历史不可用",
+                                   old_sid=sid, code=code)
                 sid = await dsh.create_session()
                 set_state(chat_key, sid, 0, ph=ph)
                 await dsh.ensure_title(sid, f"qqbot:{chat_key}")
@@ -1450,6 +1458,34 @@ ACTIVITY_SESSION: dict[str, str] = {"sid": ""}
 MAINT_LOCK = asyncio.Lock()
 ACTIVITY_LOCK = asyncio.Lock()
 
+# 会话变动留痕：换会话、压缩——这些以前只在 bridge.log 里滚掉，
+# 面板上看不到「她刚经历了一次重建」这种事实。
+SESSION_EVENTS_FILE = DSH_HOME / "memory" / "session-events.jsonl"
+
+
+def note_session_event(kind: str, chat_key: str, sid: str = "",
+                       reason: str = "", **extra) -> None:
+    """记一条会话变动。kind: rebuild / rotate / compact。
+
+    只追加、不读改，坏了也不影响主链路。
+    """
+    try:
+        SESSION_EVENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        row = {
+            "ts": time.time(),
+            "kind": str(kind)[:20],
+            "chat": str(chat_key or "")[:60],
+            "sid": str(sid or "")[:60],
+            "reason": str(reason or "")[:160],
+        }
+        for k, v in extra.items():
+            row[str(k)[:20]] = v if isinstance(v, (int, float, bool)) else str(v)[:200]
+        with SESSION_EVENTS_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception as exc:  # noqa: BLE001
+        log.debug("note_session_event failed: %s", exc)
+
+
 
 def mark_session_mode_off(sid: str) -> None:
     """把维护会话登记为记忆档位 off：不捕获、不蒸馏。"""
@@ -1532,6 +1568,8 @@ async def task_sid(dsh: Dsh, cache: dict[str, str], kind: str, task: str) -> str
         used = await _pressure_tokens(dsh, sid)
         if used >= ROTATE_TOKENS:
             log.info("维护会话 %s/%s 已 %s tok，换新的", kind, task, used)
+            note_session_event("rotate", kind, sid, f"上下文到 {used} tok 换新",
+                               task=task, tokens=used)
             sid = ""
     if not sid:
         sid = await dsh.create_session()

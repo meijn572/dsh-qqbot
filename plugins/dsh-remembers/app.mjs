@@ -20,7 +20,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join as pathJoin } from "node:path";
 
@@ -493,10 +493,20 @@ const soft = (key) => {
   // 3. 捕获原话 → L0
   // -------------------------------------------------------------------------
   ctx.on("session/event", (session, event) => {
-    console.log("[dsh-remembers-debug] session/event session=" + String(session?.id) + " type=" + String(event?.type ?? event?.kind));
+    const evType = String(event?.type ?? event?.kind ?? "");
+    console.log("[dsh-remembers-debug] session/event session=" + String(session?.id) + " type=" + evType);
+    // 上下文压缩：DSH 自己的事，但值得留一笔 —— 面板上要能看见
+    // 「她刚才被压缩过一次」，否则只觉得她忽然忘了前面。
+    if (evType.startsWith("compaction/")) {
+      if (evType === "compaction/end") {
+        noteSessionEvent("compact", session?.id, "上下文压缩（DSH）",
+          String((event?.data?.compactionId) || ""), String(event?.data?.turn ?? ""));
+      }
+      return;
+    }
     // QQ 会话的 turn 结束走 session/event 的 type="turn/end"，不是独立钩子。
     // 必须在 early return 之前处理：turn/end 事件没有 message。
-    if (event?.type === "turn/end") {
+    if (evType === "turn/end") {
       try {
         flushTurn(session);
       }
@@ -1012,6 +1022,33 @@ function cleanNudge(text) {
   s = s.replace(/<\/?dsh-recall[^>]*>/g, "");
   s = s.replace(/以下是你的回忆起的内容[\s\S]*?不要编。/g, "");
   return s.trim();
+}
+
+/**
+ * 记一条会话变动，和桥接写同一个文件（memory/session-events.jsonl）。
+ *
+ * 桥接记换会话，插件记压缩 —— 两件事分别发生在两个进程里，
+ * 但面板要一起看，所以落同一个地方。追加写、失败不管。
+ */
+function noteSessionEvent(kind, sessionId, reason, detail = "", extra = "") {
+  try {
+    const home = process.env.DSH_HOME || pathJoin(homedir(), ".dsh");
+    const dir = pathJoin(home, "memory");
+    mkdirSync(dir, { recursive: true });
+    const row = {
+      ts: Date.now() / 1000,
+      kind: String(kind || "?").slice(0, 20),
+      chat: String(sessionId || "").slice(0, 60),
+      sid: String(sessionId || "").slice(0, 60),
+      reason: String(reason || "").slice(0, 160),
+      detail: String(detail || "").slice(0, 120),
+      extra: String(extra || "").slice(0, 60),
+    };
+    appendFileSync(pathJoin(dir, "session-events.jsonl"),
+      JSON.stringify(row) + "\n", "utf8");
+  } catch {
+    /* 记不下来不影响对话 */
+  }
 }
 
 /** 从会话 ID 推断归属：onebot-private-<qq> / onebot-group-<gid>。 */
