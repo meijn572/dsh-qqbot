@@ -2873,15 +2873,28 @@ class Handler(BaseHTTPRequestHandler):
         """
         body = self._body()
         cfg = ((_load_config().get("schedule") or {}).get("l3_digest") or {})
-        days = float(cfg.get("days", 2) or 2)
+        days = float(cfg.get("days", 1) or 1)
+        hour = int(cfg.get("hour", 4) or 4)
         force = bool(body.get("force"))
 
         now = time.time()
         last = float(self._meta_get("l3_digest_at", "0") or 0)
-        if not force and last and now - last < days * 86400:
-            self._json(200, {"ok": True, "skipped": "too-soon",
-                             "next_in_min": int((days * 86400 - (now - last)) / 60)})
-            return
+        # 按日历天节流，不是「距上次满 N 小时」。
+        # 后者会漂：今天 05:30 跑、明天 04:10 就不到 24 小时被跳过，
+        # 拖到下一次唤醒才跑，一天天往后挪，最后跑到日记后面去。
+        # 锚在凌晨 hour 点，窗口就是前一天整段，且稳定早于 7 点的日记。
+        today_anchor = time.mktime(
+            (time.localtime(now).tm_year, time.localtime(now).tm_mon,
+             time.localtime(now).tm_mday, hour, 0, 0, 0, 0, -1)
+        )
+        if not force:
+            if now < today_anchor:
+                self._json(200, {"ok": True, "skipped": "too-soon",
+                                 "next_in_min": int((today_anchor - now) / 60)})
+                return
+            if last and last >= today_anchor:
+                self._json(200, {"ok": True, "skipped": "already-today"})
+                return
         since = last or (now - days * 86400)
 
         rows = store.conn.execute(

@@ -117,13 +117,22 @@ class Scheduler:
             _log(f"{path} failed: {exc}")
 
     def _tick_l3_digest(self, st: dict, now: float) -> bool:
-        """每天醒一次，让 /l3/digest 自己判断距上次够不够（它管窗口和节流）。
+        """每天在锚点时刻之后叫一次，让 /l3/digest 自己判断今天跑过没有。
 
-        这里不管间隔 —— 间隔和上次跑到哪都在服务端的 meta 里，
-        两边各记一份迟早对不上。
+        间隔和上次跑到哪都在服务端的 meta 里，两边别各记一份。
+        这里只保证「每天至少醒一次，而且是在 hour 点之后」——
+        底层记忆不能比日记（7 点）慢，否则日记会先于 L3 出来。
         """
+        hour = int(self._schedule_cfg("l3_digest", "hour", 4) or 4)
+        if time.localtime(now).tm_hour < hour:
+            return False
         last = float(st.get("l3_digest_poke") or 0)
-        if now - last < 6 * 3600:
+        # 当天已经叫过就不再叫；跨过锚点才重置
+        anchor = time.mktime(
+            (time.localtime(now).tm_year, time.localtime(now).tm_mon,
+             time.localtime(now).tm_mday, hour, 0, 0, 0, 0, -1)
+        )
+        if last >= anchor and now - last < 6 * 3600:
             return False
         st["l3_digest_poke"] = now
         threading.Thread(target=self._post, args=("/l3/digest", {}),

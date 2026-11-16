@@ -115,7 +115,8 @@
    "days": 7
   },
   "l3_digest": {
-   "days": 2
+   "days": 1,
+   "hour": 4
   },
   "core_review": {
    "days": 3
