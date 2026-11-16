@@ -133,11 +133,14 @@ def handle_get(handler, path: str, query: dict, store) -> bool:
             # 渲染收到服务端：各块文本由这里给，state.mjs 只管挑选和去重
             try:
                 from render import (render_time_block, render_sleepy_block,
-                                    render_open_threads, render_relationship)
+                                    render_relationship)
                 st["render"] = {
                     "time": render_time_block(time.time()),
                     "sleepy": render_sleepy_block(hour if hour is not None else time.localtime().tm_hour),
-                    "open_threads": render_open_threads(st.get("open_threads") or []),
+                    # 「还没完的事」不再每轮塞进上下文。
+                    # 摆一整天那几件事，聊什么都往那儿拐 —— 论文就是这么冒出来的。
+                    # open 事件本来就在 /hook/pre-step 的召回范围里，聊到才出来。
+                    "open_threads": "",
                     "relationship": render_relationship(
                         str(((st.get("relationship") or {}).get("summary") or ""))),
                     "activity": f"你在：{str(st.get('activity') or '').strip()}。"

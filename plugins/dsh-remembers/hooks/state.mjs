@@ -52,18 +52,14 @@ export function renderState(state, prev, proactive, thinkCn) {
        : hh >= 21 ? "有点困了，说话懒一点。" : "");
   if (sleepy) blocks.push(sleepy);
 
-  // ---------- 3.5 还没完的事（全部 open，只给标题和状态） ----------
-  const openThreads = Array.isArray(state.open_threads) ? state.open_threads : [];
-  const threadLines = openThreads.slice(0, 8).map((t) => {
-    const title = String(t.title || "").trim();
-    if (!title) return "";
-    return `- ${title}`;
-  }).filter(Boolean);
-  const threadHash = hash(threadLines.join("\n"));
-  if (threadLines.length && hashes.threads !== threadHash) {
-    hashes.threads = threadHash;
-    blocks.push(rnd.open_threads || ("【还没完的事】\n" + threadLines.join("\n")));
-  }
+  // ---------- 3.5 还没完的事 ----------
+  // 这里原来每轮无条件把最多 8 条 open 事件的标题摆进上下文。
+  // 后果是那些事一直挂在她眼前 ——「毕业论文双选协议」摆了一整天，
+  // 于是聊着表情包会突然拐去问「论文打算几点开」。
+  // open 事件本来就在召回范围里（/hook/pre-step 检索 L1+L3），
+  // 聊到相关的自然会被捞出来；没聊到就不该冒出来。
+  // 所以这一块不再无条件注入。rnd.open_threads 服务端还会给，
+  // 但只有主动开口那类场景才用得上，不该每轮塞。
 
   // ---------- 3.6 小本子：每天轻轻提一句 ----------
   const noteHint = `notebook-${dateStr.slice(0, 10)}`;
