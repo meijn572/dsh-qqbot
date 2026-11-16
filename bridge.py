@@ -1155,20 +1155,27 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
         prompt_started = time.time()
         proj = None
         last_exc: Exception | None = None
-        for attempt in range(3):
+        # DSH 刚重启时 session log 还在重建，projection 会读不出来。
+        # 那是临时状态，不是「会话不存在」—— 等一会儿它自己就好。
+        # 原来给 3 次×1 秒，DSH 重启后那个窗口常常比 2 秒长，
+        # 于是把好好的会话判死、重建、丢上下文。今天两次重建都是这么来的。
+        for attempt in range(8):
             try:
                 proj = await dsh.projections(sid)
                 break
             except RuntimeError as exc:
-                # DSH 重启后旧会话的 projection 可能读不出来。
-                # 这里很可能是一次偶发读失败 —— 先退一步重试，别一次就丢掉整个会话。
-                if "Session projection" not in str(exc):
+                message = str(exc)
+                if "Session projection" not in message:
                     raise
                 last_exc = exc
-                if attempt < 2:
-                    log.warning("会话投影读取失败（第 %s 次），稍后重试 (%s)",
+                # 真的是「这个会话没了」才立刻放弃，临时错误继续等
+                if "not found" in message.lower() or "unknown session" in message.lower():
+                    log.warning("会话不存在，直接换新 (%s): %s", chat_key, message[:120])
+                    break
+                if attempt < 7:
+                    log.warning("会话投影读取失败（第 %s/8 次），稍后重试 (%s)",
                                 attempt + 1, chat_key)
-                    await asyncio.sleep(1.0)
+                    await asyncio.sleep(2.0)
         if proj is None:
             log.warning("会话投影连续读不出，切换新会话 (%s): %s", chat_key, last_exc)
             sid = await dsh.create_session()
@@ -1182,11 +1189,16 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
                 log.warning("取最近对话失败：%s", exc)
                 prior = ""
             if prior:
+                # 用 [[bridge-note]] 包住：模型看得到（靠它接上下文），
+                # 但插件会整块剥掉，不会当成主人说的话写进 L0。
+                # 之前没包，导致整段回灌被记成一条「主人：…」的 L0。
                 await dsh.prompt(
                     sid,
+                    "[[bridge-note]]\n"
                     "（会话重建，前面的对话记录没了。以下是你们刚聊过的原话，"
                     "按时间从早到晚。接着聊就行，不要提「重建」这件事。）\n\n"
-                    + prior,
+                    + prior
+                    + "\n[[/bridge-note]]",
                 )
                 await dsh.wait_reply(sid, int(proj.get("asOfSeq") or 0))
                 proj = await dsh.projections(sid)
