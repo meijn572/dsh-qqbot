@@ -517,6 +517,8 @@ def memory_payload(per_tier: int = 150) -> dict:
             "confidence": item.get("confidence"),
             "expires_at": item.get("expires_at"),
             "insight_target": str(item.get("insight_target") or ""),
+            # 只回标签一个词；valence / arousal 那两个不回来了（没人读）
+            "emotion_label": str(item.get("emotion_label") or ""),
             "memorability": item.get("memorability"),
             "dominant": str(item.get("dominant") or ""),
             "last_recalled_at": item.get("last_recalled_at") or "",

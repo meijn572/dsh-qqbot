@@ -430,9 +430,9 @@ def recipe_diary(store, body: dict, embedder=None) -> dict:
         text = str(row.get("text") or "").strip()
         if not text:
             continue
-        # 情绪写进正文了，不再加「（难过）」这种括号 ——
-        # 老数据还带着字段，但新便签没有，混着渲染反而不一致
-        lines.append(f"- {text}")
+        # 情绪标签一个词，给日记当提示；正文里那句情绪照旧才是主体
+        label = str(row.get("emotion_label") or "").strip()
+        lines.append(f"- （{label}）{text}" if label else f"- {text}")
     blocks["notes"] = "\n".join(lines)
 
     # 相关旧事：拿昨天最后几条便签去召回，再取它们的来源

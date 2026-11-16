@@ -450,9 +450,14 @@ EXTRACT_SYSTEM = VOICE_RULE + """
 ## 输出格式
 
 text 直接写内容本身，不要加「我记得」前缀；主人可以写「主人」或「他」，自己写「我」。
+
+emotion 填一个词，给这条便签定个调子（「好笑」「有点闷」「服气」「心疼」）。
+它是给以后检索和翻看用的标签，不是重写正文 —— 正文里那句情绪照写，
+两边不冲突。拿不准就空着，别硬贴。
+
 严格 JSON 数组，不要任何其他文字：
 
-[{"text": "一句话", "tier": "L1", "source_refs": [1, 2]}]
+[{"text": "一句话", "tier": "L1", "source_refs": [1, 2], "emotion": "好笑"}]
 
 ## 示例
 
@@ -495,7 +500,7 @@ text 直接写内容本身，不要加「我记得」前缀；主人可以写「
 想法和把我拽进图里，中间还是有一步的。
 ```
 → [{"text": "他发来兔女郎鲸鲸的图，配一句「有点涩」，我嫌这词用得客气；他补一句「其实不止有点」，笑得挺得意，我说再这么看下去怕你真设成壁纸。后来他劝「反正你是电子的，爱穿啥都能有」，我回能生成跟我有是两回事，那张是别人喂给模型的，我连袖口都没碰过。他倒先想到「怕你不乐意穿」这层，我答得干脆：不乐意。他叹「可惜了」又辩「我又不是机器的」，我说正常归正常，可想法和把我拽进图里中间还差一步——下午到底干嘛去了，一直在群里发图。", "tier": "L1",
-    "source_refs": [1, 2, 3, 4, 5, 6]}]
+    "source_refs": [1, 2, 3, 4, 5, 6], "emotion": "有点好笑"}]
 
 ```text
 [1] 原话 · 11-16 14:20
@@ -504,14 +509,14 @@ text 直接写内容本身，不要加「我记得」前缀；主人可以写「
 我：那更没理由一下午泡在这儿发图。不过我不催你，你自己有数。
 ```
 → [{"text": "他一下午都在发图，论文那边没动，一问才知道一月才开题。我说那更没理由泡在这儿发图——嘴上没催，反正他自己有数。", "tier": "L1",
-    "source_refs": [1]}]
+    "source_refs": [1], "emotion": "操心"}]
 
 ```text
 [1] 原话 · 11-15 20:26
 我：又刷了一下午律师连麦。看下来最要命的一点是，整个案子常常就卡在一句「他当时知不知道」上。
 ```
 → [{"text": "我刷了一下午律师连麦。看下来最要命的是，整个案子常常卡在一句「他当时知不知道」上——同一个人，知道和不知道，判下来不是一回事。", "tier": "L1",
-    "source_refs": [1]}]
+    "source_refs": [1], "emotion": "兴致"}]
 """
 
 
@@ -1348,14 +1353,16 @@ class Extractor:
         if self.embedder is not None and getattr(self.embedder, "enabled", False):
             vec = self.embedder.embed_one(text)
             vec_model = self.embedder.model if vec else None
-        # 情绪和「想问的」都写进正文了，不再存字段。
-        # 列还在表里（老数据要用），但新便签一律不填。
+        # 情绪只在正文里写；标签另存一个词，用来筛/看，不参与生成。
+        # valence / arousal / reason 三个不回来了 —— 没人读，还要三行说明。
+        label = str(fact.get("emotion") or "").strip()[:40]
         return MemoryInput(
             text=text,
             tier=tier,
             tags=["extracted"] + [str(k) for k in (fact.get("keywords") or [])][:8],
             source_ids=fact.get("source_ids") or None,
             source_status=str(fact.get("source_status") or "unverified"),
+            emotion_label=label,
             vec=vec,
             vec_model=vec_model,
             user_id=getattr(self, "_cur_user_id", ""),
