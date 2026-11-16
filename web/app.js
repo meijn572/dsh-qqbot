@@ -287,8 +287,8 @@ async function load(){
     try{
       const se=await j('/api/session-events?limit=12');
       const rows=(se.events||[]).map(e=>{
-        const tag=e.kind==='compact'?'压缩':e.kind==='rotate'?'轮换':'重建';
-        const bad=e.kind==='rebuild';
+        const tag=e.kind==='compact'?'压缩':e.kind==='rotate'?'轮换':e.kind==='miss'?'漏存':'重建';
+        const bad=e.kind==='rebuild'||e.kind==='miss';
         return `<div style="margin:5px 0;font-size:13px">`
           +`<span class="badge ${bad?'bad':'ok'}">${tag}</span> `
           +`<span class="mut">${esc(e.time)}</span> `

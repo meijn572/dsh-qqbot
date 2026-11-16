@@ -1,4 +1,4 @@
-﻿# 启动 DSH 版 QQ 机器人：记忆服务 + DSH qqbot2 + 桥接 + 面板
+# 启动 DSH 版 QQ 机器人：记忆服务 + DSH qqbot2 + 桥接 + 面板
 $ErrorActionPreference = "Continue"
 
 $botDir = $PSScriptRoot
@@ -77,6 +77,16 @@ if (-not (Get-NetTCPConnection -LocalPort $cmemPort -State Listen -ErrorAction S
 # DSH 实例（qqbot2）
 if (-not (Get-NetTCPConnection -LocalPort $dshPort -State Listen -ErrorAction SilentlyContinue)) {
     Write-Host "[dshbot] 启动 DSH qqbot2..."
+    # -RedirectStandardOutput 每次都截断，重启一次上一次的日志就没了。
+    # 排查「某轮怎么没进 L0」的时候，最需要看的就是上一次重启之前那几行，
+    # 所以启动前先把旧日志挪走，别盖掉。
+    foreach ($name in @("qqbot2.out", "qqbot2.err")) {
+        $old = Join-Path $dshHome $name
+        if (Test-Path $old) {
+            $prev = Join-Path $dshHome ($name + ".prev")
+            Move-Item $old $prev -Force
+        }
+    }
     $env:DSH_HOME = $dshHome
     $env:DEEPSEEK_API_KEY = (Get-Content $keyFile -Raw).Trim()
     Start-Process -FilePath $dshExe `

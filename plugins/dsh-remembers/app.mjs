@@ -597,6 +597,10 @@ const soft = (key) => {
           + " userLen=" + state.turnUser.trim().length
           + " asstLen=" + state.turnAssistant.trim().length
           + " raw=" + JSON.stringify(state.turnUser.trim().slice(0, 100)));
+        noteSessionEvent("miss", state.id,
+          "L0 跳过：会话没登记 scope（当成内部会话）",
+          "userLen=" + state.turnUser.trim().length
+            + " raw=" + state.turnUser.trim().slice(0, 50));
       }
       state.turnUser = "";
       state.turnAssistant = "";
@@ -685,6 +689,9 @@ const soft = (key) => {
       console.log("[dsh-remembers-debug] skip empty session=" + state.id
         + " rawLen=" + user.length + " imageCount=" + imageCount
         + " stickerCount=" + stickerCount + " raw=" + JSON.stringify(user.slice(0, 120)));
+      noteSessionEvent("miss", state.id,
+        "L0 跳过：剥掉系统片段后没有内容",
+        "rawLen=" + user.length + " img=" + imageCount + " raw=" + user.slice(0, 50));
       return;
     }
     const merged = [`主人：${keptUser}`, assistant && `我：${assistant}`]
@@ -714,6 +721,9 @@ const soft = (key) => {
             log("surprisal_skipped", { session: state.id, reason: res?.reason, path: "hook" });
             console.log("[dsh-remembers-debug] L0 not-stored reason=" + String(res?.reason)
               + " surprisal=" + String(res?.surprisal));
+            noteSessionEvent("miss", state.id,
+              "L0 没存：" + String(res?.reason || "服务端说不值得存"),
+              keptUser.slice(0, 60));
           }
         })
         .catch((error) => {
@@ -721,12 +731,17 @@ const soft = (key) => {
           // 落库失败必须能看见：之前只看 debug 日志，整轮凭空消失都查不出来
           console.log("[dsh-remembers-debug] L0 error session=" + state.id
             + " error=" + String(error?.message ?? error));
+          noteSessionEvent("miss", state.id,
+            "L0 请求失败：" + String(error?.message ?? error), keptUser.slice(0, 60));
         });
     } else {
       // 门没通过也是「这一轮没进记忆」的原因，不能只留在 debug 日志里
       console.log("[dsh-remembers-debug] skip gate session=" + state.id
         + " hooks=" + config.hooks + " captureRaw=" + config.captureRaw
         + " mergedLen=" + merged.length + " min=" + config.captureMinChars);
+      noteSessionEvent("miss", state.id,
+        "L0 门控没过：合并 " + merged.length + " 字 < " + config.captureMinChars,
+        keptUser.slice(0, 60));
     }
 
     // ---- 门控 2：LLM 抽取 + 逐条判定，写结构记忆 ----
