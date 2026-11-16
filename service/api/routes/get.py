@@ -106,30 +106,10 @@ def handle_get(handler, path: str, query: dict, store) -> bool:
             handler._guard(lambda: handler._get_qq_config())
         elif path == "/state":
             st = store.get_state()
-            # 全局情绪已退役：情绪只存在于 L1
+            # 全局情绪已退役：情绪现在写在便签正文里，不再单独存
             for k in ("valence", "arousal"):
                 st.pop(k, None)
-            try:
-                # 情绪已并入 L1：从带情绪的便签里取最近几条
-                since = time.time() - 7 * 86400
-                st["emotion_recent"] = [
-                    {
-                        "ts": float(r["ts"] or 0),
-                        "label": str(r["emotion_label"] or ""),
-                        "valence": float(r["emotion_valence"] or 0),
-                        "arousal": float(r["emotion_arousal"] or 0),
-                        "trigger": str(r["text"] or ""),
-                        "source": "L1",
-                    }
-                    for r in store.conn.execute(
-                        "SELECT ts,emotion_label,emotion_valence,emotion_arousal,text "
-                        "FROM memory WHERE tier='L1' AND emotion_label!='' AND ts>=? "
-                        "ORDER BY ts DESC LIMIT 10",
-                        (since,),
-                    )
-                ]
-            except Exception:
-                st["emotion_recent"] = []
+            st["emotion_recent"] = []
             try:
                 st["affinity"] = float(store.affinity_get("owner") or 0)
             except Exception:
