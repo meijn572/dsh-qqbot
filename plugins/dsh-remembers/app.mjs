@@ -24,7 +24,7 @@ import { readFileSync, appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join as pathJoin } from "node:path";
 
-import { createAssistantMessage, createUserMessage } from "@deepseek-ai/dsh-llm";
+import { createUserMessage } from "@deepseek-ai/dsh-llm";
 
 import { MemoryClient } from "./client.mjs";
 import { PLUGIN_VERSION, resolveConfig } from "./config.mjs";
@@ -392,8 +392,14 @@ const soft = (key) => {
           const text = String(item?.text || "").replace(/^我：/, "").trim();
           if (!text) continue;
           st.outboundSeen.add(id);
-          beforeUser.push(createAssistantMessage({
-            content: [{ type: "text", text }],
+          // 必须是 user 角色，不能是 assistant。
+          // 这几条是 pre-step 追加进会话的，DSH 会把它们记成 user/message 事件，
+          // 而 user/message 的 role 只允许 "user"；之前用 createAssistantMessage，
+          // 写进会话日志后整份文件被判 corrupt，重启就再也读不出来
+          //（193 个会话里坏了 50 个，全是这一条）。
+          // 用括号说明「这是我说的」，模型照样看得懂，但 role 合法。
+          beforeUser.push(createUserMessage({
+            content: [{ type: "text", text: `（我刚才说的：${text}）` }],
             source: { kind: "host:bridge-outbound", plugin: PLUGIN_SOURCE, form: "outbound" },
           }));
         }
