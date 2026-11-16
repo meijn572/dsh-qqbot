@@ -114,6 +114,9 @@
   "l3_review": {
    "days": 7
   },
+  "l3_digest": {
+   "days": 2
+  },
   "core_review": {
    "days": 3
   },

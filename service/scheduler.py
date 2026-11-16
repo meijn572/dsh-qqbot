@@ -92,9 +92,44 @@ class Scheduler:
             changed = True
         if self._tick_l3_review(st, now):
             changed = True
+        if self._tick_l3_digest(st, now):
+            changed = True
 
         if changed:
             self._save_state(st)
+
+    def _post(self, path: str, body: dict, timeout: int = 300) -> None:
+        """调自己的 HTTP 端点。任务里有 LLM 调用，超时给足。"""
+        import json as _json
+        import urllib.request as _ur
+        port = os.environ.get("CMEM_PORT", "8081")
+        req = _ur.Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=_json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with _ur.urlopen(req, timeout=timeout) as resp:
+                data = _json.loads(resp.read().decode("utf-8") or "{}")
+            _log(f"{path}: {data}")
+        except Exception as exc:  # noqa: BLE001
+            _log(f"{path} failed: {exc}")
+
+    def _tick_l3_digest(self, st: dict, now: float) -> bool:
+        """每天醒一次，让 /l3/digest 自己判断距上次够不够（它管窗口和节流）。
+
+        这里不管间隔 —— 间隔和上次跑到哪都在服务端的 meta 里，
+        两边各记一份迟早对不上。
+        """
+        last = float(st.get("l3_digest_poke") or 0)
+        if now - last < 6 * 3600:
+            return False
+        st["l3_digest_poke"] = now
+        threading.Thread(target=self._post, args=("/l3/digest", {}),
+                         name="dsh-l3-digest", daemon=True).start()
+        _log("l3: digest poke")
+        return True
 
     # ---------- 读配置 ----------
     def _schedule_cfg(self, name: str, key: str, default=None):

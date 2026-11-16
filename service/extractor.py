@@ -194,8 +194,14 @@ insight_target: us
 - 拿不准就更新最近那条，别新建。
 - 没有要更新的就 "updates": []，没有新的就 "new": []。
 
+列出来的事件不是都要动。这两天的材料里没提到、或者没有新进展的，
+就别碰它 —— 原样留着，下次再说。一次最多动四条。
+
 summary 是「重写后的当前状态」，不是追加流水账：
 保留仍成立的事实，压缩已解决或重复的，写进新进展。事件细节别丢。
+
+摘要只写这件事现在是什么样子。把它写成这一段对话的顺序记录，
+说明没压缩 —— 那正是 L1 的活。
 
 ## 字段
 
@@ -1214,8 +1220,7 @@ class Extractor:
                 blocks.append(
                     f"- id={item.get('id')} [{item.get('status')}] {item.get('title')}"
                     f"（最后 {time.strftime('%m-%d %H:%M', time.localtime(float(item.get('last_seen_at') or 0)))}）\n"
-                    f"  摘要：{str(item.get('summary') or '')[:300]}\n"
-                    f"  已有正文：{str(item.get('summary') or item.get('text') or '（无）')[:300]}"
+                    f"  摘要：{str(item.get('summary') or item.get('text') or '')[:300]}"
                 )
         else:
             blocks.append("【最近相关事件】\n（空）")
@@ -1226,7 +1231,10 @@ class Extractor:
             if facts:
                 blocks.append("【这段抽出的事实】\n" + "\n".join(f"- {x}" for x in facts[:20]))
             blocks.append("【当前对话】\n" + str(transcript or "")[:8000])
-        data = self._ask_json("l3", THREAD_SYSTEM, "\n\n".join(blocks), 900)
+        # 窗口归并一次要看两天、几十条便签，而且它会把几条 open 事件一起重写。
+        # 900 会在 JSON 中间截断 —— 截断后的修复式解析多半只剩空数组，
+        # 表现成「一条都没写」，还看不出原因。2600 够它写满五六条。
+        data = self._ask_json("l3", THREAD_SYSTEM, "\n\n".join(blocks), 2600)
         if not isinstance(data, dict):
             return None
         return data

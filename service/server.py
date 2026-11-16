@@ -2868,67 +2868,81 @@ class Handler(BaseHTTPRequestHandler):
         self._meta_set("batch_l0_last", str(max(source_ids)))
         self._meta_set("batch_l1_pending", "[]")
         stats["l1"] = int(res.get("applied", {}).get("add", 0))
-        l1_ids = [int(x) for x in (res.get("ids") or [])]
-        l1_rows = []
-        facts = []
-        if l1_ids:
-            marks = ",".join("?" for _ in l1_ids)
-            for row in store.conn.execute(
-                f"SELECT id,text,ts FROM memory WHERE tier='L1' AND id IN ({marks}) ORDER BY id ASC",
-                l1_ids,
-            ):
-                l1_rows.append({"id": int(row["id"]), "tier": "L1",
-                                "text": str(row["text"]), "ts": float(row["ts"] or 0)})
-                facts.append(str(row["text"]))
+        # L2 停生成（猜测那一层不再用）；L3 也不在这里做 —— 它按时间窗走 /l3/digest
+        self._json(200, stats)
 
-        ref_rows = source_rows + l1_rows
-        role_for = {"L0": "evidence", "L1": "fact", "L2": "judgment", "L3": "core"}
-        l2_items = extractor.extract_l2(text, facts, source_rows=ref_rows)
-        l2_rows = []
-        for item in l2_items[:3]:
-            if not isinstance(item, dict):
-                continue
-            l2_text = str(item.get("text") or "").strip()[:1000]
-            if not l2_text:
-                continue
-            ref_pairs = _tier_of_refs(item.get("source_refs"), ref_rows)
-            l0_ids = [rid for tier, rid in ref_pairs if tier == "L0"]
-            if not l0_ids:
-                l0_ids = source_ids[:3]
-            try:
-                confidence = max(0.0, min(1.0, float(item.get("confidence") or 0.5)))
-            except Exception:
-                confidence = 0.5
-            try:
-                days = max(1, min(7, int(item.get("expires_in_days") or 7)))
-            except Exception:
-                days = 14
-            l2_id = store.add(MemoryInput(
-                text=l2_text,
-                tier="L2",
-                source_ids=l0_ids or None,
-                source_status="verified" if l0_ids else "batch",
-                confidence=confidence,
-                expires_at=time.time() + days * 86400,
-                l2_status="hypothesis",
-                tags=["l2", "hypothesis"],
-            ))
-            l2_rows.append({"id": int(l2_id), "tier": "L2", "text": l2_text,
-                            "ts": time.time()})
-            for tier, rid in ref_pairs:
-                store.link(l2_id, rid, "derived_from", role_for.get(tier, "evidence"))
-            stats["l2"] = stats.get("l2", 0) + 1
+    def _l3_digest(self) -> None:
+        """按时间窗把这几天的 L1 便签归并成 L3 事件。
 
-        ref_rows = source_rows + l1_rows + l2_rows
-        if len(store.open_threads(20)) > 10:
-            stats["lifecycle"] = self._lifecycle_review(force=True)
-        open_threads = store.thread_candidates(text, open_limit=10, recall_limit=8)
-        plan = extractor.plan_threads(text, facts, open_threads, source_rows=ref_rows)
-        if not isinstance(plan, dict):
-            self._json(200, stats)
-            return
+        L3 的独占价值是「只在时间上才看得见的东西」—— 这件事是不是反复出现、
+        有没有下文。所以它不能和 L1 同时生成：那时两边看到的材料一模一样，
+        L3 除了换个语气没有别的事可做，于是要么抄 L1，要么补一句猜测。
+
+        窗口 = 上次归并以来（meta.l3_digest_at）。不用另加「已处理」标记，
+        游标自己就是不重复的保证。
+        """
+        body = self._body()
+        cfg = ((_load_config().get("schedule") or {}).get("l3_digest") or {})
+        days = float(cfg.get("days", 2) or 2)
+        force = bool(body.get("force"))
 
         now = time.time()
+        last = float(self._meta_get("l3_digest_at", "0") or 0)
+        if not force and last and now - last < days * 86400:
+            self._json(200, {"ok": True, "skipped": "too-soon",
+                             "next_in_min": int((days * 86400 - (now - last)) / 60)})
+            return
+        since = last or (now - days * 86400)
+
+        rows = store.conn.execute(
+            "SELECT id,text,ts FROM memory WHERE tier='L1' AND ts>=? AND ts<? ORDER BY ts ASC",
+            (since, now),
+        ).fetchall()
+        if not rows:
+            self._json(200, {"ok": True, "skipped": "no-material", "since": int(since)})
+            return
+
+        ref_rows = [
+            {"id": int(r["id"]), "tier": "L1", "text": str(r["text"]),
+             "ts": float(r["ts"] or 0)}
+            for r in rows
+        ]
+        text = "\n".join(str(r["text"]) for r in ref_rows)[:4000]
+        facts = [str(r["text"]) for r in ref_rows]
+        role_for = {"L0": "evidence", "L1": "fact", "L2": "judgment", "L3": "core"}
+        stats = {"ok": True, "l1_rows": len(ref_rows), "new": 0, "updated": 0,
+                 "since": int(since)}
+        if len(store.open_threads(20)) > 10:
+            try:
+                stats["lifecycle"] = self._lifecycle_review(force=True)
+            except Exception as exc:  # noqa: BLE001
+                stats["lifecycle_error"] = str(exc)
+
+        # 候选给少一点：给十条它就想重写十条，输出必然被截断。
+        # 但也只靠相似度不够 —— 这窗口里刚建的那条，按「和六十六条便签的相似度」
+        # 排不进前六，模型就会把同一件事再新建一遍。所以窗口内动过的事件补进来。
+        open_threads: list[dict] = []
+        seen_ids: set[int] = set()
+        for item in store.thread_candidates(text, open_limit=6, recall_limit=6):
+            tid = int(item.get("id") or 0)
+            if tid and tid not in seen_ids:
+                seen_ids.add(tid)
+                open_threads.append(item)
+        for item in store.open_threads(12):
+            tid = int(item.get("id") or 0)
+            if not tid or tid in seen_ids:
+                continue
+            touched = float(item.get("last_seen_at") or 0)
+            if touched and touched >= since:
+                seen_ids.add(tid)
+                open_threads.append(item)
+        plan = extractor.plan_threads(text, facts, open_threads, source_rows=ref_rows)
+        if not isinstance(plan, dict):
+            # 解析失败时不留白：把模型原始输出带出来，否则只看到「0 条」查不出原因
+            stats["error"] = extractor.last_error or "plan-failed"
+            stats["raw"] = (extractor.last_raw or "")[:800]
+            self._json(200, stats)
+            return
 
         def _impact(item) -> str:
             return str(item.get("relationship_impact") or "").strip()[:1000]
@@ -2962,40 +2976,36 @@ class Handler(BaseHTTPRequestHandler):
             return store.resolve_thread(str(item.get("title") or ""), open_threads)
 
         updates = plan.get("updates") if isinstance(plan.get("updates"), list) else []
+        new_items = plan.get("new") if isinstance(plan.get("new"), list) else []
+        # 模型给了几条 vs 真写进去几条。只报后者分不清「模型没写」和「写了没落地」
+        stats["plan"] = {"updates": len(updates), "new": len(new_items)}
+
         for item in updates[:8]:
             if not isinstance(item, dict):
                 continue
-            title = str(item.get("title") or "").strip()
             target = _target(item)
-            if target is None:
-                continue
             summary = str(item.get("summary") or "").strip()[:2000]
-            # 默认 standalone：单次片段是更安全的兜底，open 必须模型明确给出
+            if target is None or not summary:
+                continue
             status = str(item.get("status") or "standalone").lower()
             if status not in ("open", "closed", "standalone"):
                 status = "standalone"
             ref_pairs = _tier_of_refs(item.get("source_refs"), ref_rows)
-            l0_ids = [rid for tier, rid in ref_pairs if tier == "L0"]
-            if not l0_ids:
-                l0_ids, _ = match_evidence(item.get("evidence") or [], source_rows)
-                ref_pairs = ref_pairs + [("L0", x) for x in l0_ids]
-            if not summary:
-                continue
+            if not ref_pairs:
+                ref_pairs = [("L1", x) for x in [r["id"] for r in ref_rows][:3]]
             store.update_thread(
-                int(target["id"]), summary, status, source_ids=l0_ids, last_seen_at=now,
+                int(target["id"]), summary, status, source_ids=None, last_seen_at=now,
                 relationship_impact=_impact(item),
                 memorability=_memo(item), dominant=_dominant(item),
                 aliases=_aliases(item),
                 insight_target=str(item.get("insight_target") or ""),
             )
-            if not ref_pairs:
-                ref_pairs = [("L1", x) for x in l1_ids] + [("L0", x) for x in l0_ids]
             for tier, rid in ref_pairs:
-                store.link(int(target["id"]), rid, "derived_from", role_for.get(tier, "evidence"))
-            stats["l3"] += 1
+                store.link(int(target["id"]), rid, "derived_from", role_for.get(tier, "fact"))
+            stats["updated"] += 1
 
         new_items = plan.get("new") if isinstance(plan.get("new"), list) else []
-        for item in new_items[:3]:
+        for item in new_items[:8]:
             if not isinstance(item, dict):
                 continue
             title = str(item.get("title") or "").strip()[:120]
@@ -3006,19 +3016,15 @@ class Handler(BaseHTTPRequestHandler):
             if status not in ("open", "closed", "standalone"):
                 status = "standalone"
             ref_pairs = _tier_of_refs(item.get("source_refs"), ref_rows)
-            l0_ids = [rid for tier, rid in ref_pairs if tier == "L0"]
-            if not l0_ids:
-                l0_ids, _ = match_evidence(item.get("evidence") or [], source_rows)
-                ref_pairs = ref_pairs + [("L0", x) for x in l0_ids]
             if not ref_pairs:
-                ref_pairs = [("L1", x) for x in l1_ids] + [("L0", x) for x in l0_ids]
+                ref_pairs = [("L1", x) for x in [r["id"] for r in ref_rows][:3]]
             mid = store.add(MemoryInput(
                 text=summary,
                 tier="L3",
                 summary=summary,
                 tags=["thread", "episode"],
-                source_ids=l0_ids or None,
-                source_status="verified" if l0_ids else "unverified",
+                source_ids=None,
+                source_status="unverified",
                 thread_status=status,
                 thread_title=title,
                 thread_aliases=_aliases(item),
@@ -3031,9 +3037,10 @@ class Handler(BaseHTTPRequestHandler):
                 dominant=_dominant(item) or "",
             ))
             for tier, rid in ref_pairs:
-                store.link(mid, rid, "derived_from", role_for.get(tier, "evidence"))
-            stats["l3"] += 1
+                store.link(mid, rid, "derived_from", role_for.get(tier, "fact"))
+            stats["new"] += 1
 
+        self._meta_set("l3_digest_at", f"{now:.3f}")
         self._json(200, stats)
 
     def _update_memory_text(self) -> None:
