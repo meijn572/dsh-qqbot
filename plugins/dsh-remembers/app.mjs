@@ -698,11 +698,20 @@ const soft = (key) => {
           });
           if (res?.stored) {
             log("raw_saved", { session: state.id, id: res.id, surprisal: res.surprisal, path: "hook" });
+            console.log("[dsh-remembers-debug] L0 stored id=" + res.id
+              + " surprisal=" + res.surprisal);
           } else {
             log("surprisal_skipped", { session: state.id, reason: res?.reason, path: "hook" });
+            console.log("[dsh-remembers-debug] L0 not-stored reason=" + String(res?.reason)
+              + " surprisal=" + String(res?.surprisal));
           }
         })
-        .catch((error) => log("raw_error", { error: String(error?.message ?? error), path: "hook" }));
+        .catch((error) => {
+          log("raw_error", { error: String(error?.message ?? error), path: "hook" });
+          // 落库失败必须能看见：之前只看 debug 日志，整轮凭空消失都查不出来
+          console.log("[dsh-remembers-debug] L0 error session=" + state.id
+            + " error=" + String(error?.message ?? error));
+        });
     } else {
       // 门没通过也是「这一轮没进记忆」的原因，不能只留在 debug 日志里
       console.log("[dsh-remembers-debug] skip gate session=" + state.id

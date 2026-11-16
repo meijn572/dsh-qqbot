@@ -34,14 +34,18 @@ export class MemoryClient {
       });
       if (!res.ok) {
         this.log("http_error", { path, status: res.status });
+        // 失败要落在能被看到的地方：debug 级别没人开，
+        // 之前 2.5 秒超时吞掉的轮次因此完全查不出来。
+        console.log("[dsh-remembers-debug] http_error path=" + path
+          + " status=" + res.status);
         return null;
       }
       return await res.json();
     } catch (error) {
-      this.log("request_failed", {
-        path,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      const msg = error instanceof Error ? error.message : String(error);
+      this.log("request_failed", { path, error: msg });
+      console.log("[dsh-remembers-debug] request_failed path=" + path
+        + " timeout=" + (timeoutMs || this.timeoutMs) + " error=" + msg);
       return null;
     }
   }
@@ -63,21 +67,27 @@ export class MemoryClient {
 
   /** 健康检查；用于启动时决定是否继续注入。 */
   async health() {
-    return this.#request("GET", "/health");
+    return this.#request("GET", "/health", undefined, 8000);
   }
 
   /** Phase 8：pre-step 召回/人格由服务决定，插件只传消息。 */
   async hookPreStep({ request_id, session, scope, messages }) {
     return this.#request("POST", "/hook/pre-step", {
       request_id, session, scope, messages,
-    });
+    }, 8000);
   }
 
-  /** Phase 8：turn-end 由服务决定是否写 L0。 */
+  /**
+   * Phase 8：turn-end 由服务决定是否写 L0。
+   *
+   * 超时单给 8000，不用全局那个 2500 —— 这头要写库、可能要算 embedding，
+   * 2.5 秒不够。之前超时被静默吞掉，表现成「某几轮 L0 凭空消失」，
+   * 日志里一个字都没有。
+   */
   async hookTurnEnd({ request_id, session, scope, user, assistant, context, user_id, nickname, tags }) {
     return this.#request("POST", "/hook/turn-end", {
       request_id, session, scope, user, assistant, context, user_id, nickname, tags,
-    });
+    }, 8000);
   }
 
   /** 已废弃：L4 核心记忆不再每轮返回。 */
@@ -91,7 +101,7 @@ export class MemoryClient {
   /** 拉所有人（含手编画像）。系统提示词按会话挑人用，所以要在启动时整份缓存下来。 */
   async profiles() {
     try {
-      const all = await this.#request("GET", "/profiles");
+      const all = await this.#request("GET", "/profiles", undefined, 8000);
       return (all && all.profiles) || [];
     } catch {
       return [];
@@ -101,7 +111,7 @@ export class MemoryClient {
   async profileOf(userId) {
     if (!userId) return null;
     try {
-      const all = await this.#request("GET", "/profiles");
+      const all = await this.#request("GET", "/profiles", undefined, 8000);
       const list = (all && all.profiles) || [];
       return list.find((p) => String(p.user_id) === String(userId)) || null;
     } catch {
@@ -123,7 +133,7 @@ export class MemoryClient {
    * 两半都空 = 还没设过，插件那侧会整段不注入。服务不可用返回 null。
    */
   async persona() {
-    const res = await this.#request("GET", "/persona");
+    const res = await this.#request("GET", "/persona", undefined, 8000);
     return res?.ok ? res : null;
   }
 
