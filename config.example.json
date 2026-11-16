@@ -106,7 +106,8 @@
  "_doc_3a": "跑多勤（hour 表示每天几点；days 表示隔几天；every_* 表示固定间隔）",
  "schedule": {
   "diary": {
-   "hour": 7
+   "hour": 7,
+   "enabled": false
   },
   "l2_review": {
    "hour": 7

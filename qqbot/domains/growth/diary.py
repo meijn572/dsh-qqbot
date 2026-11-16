@@ -64,6 +64,10 @@ async def run_once(cfg: dict) -> bool:
 
 
 async def loop(cfg: dict) -> None:
+    if not cfg.get("enabled", True):
+        # 关掉就别静静躺着——不然「今天怎么没写日记」只能靠猜。
+        log.info("日记：已关闭（schedule.diary.enabled = false）")
+        return
     await asyncio.sleep(90)
     while True:
         try:

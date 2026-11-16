@@ -2851,7 +2851,11 @@ async def run() -> None:
     asyncio.create_task(memory_batch_loop())
     asyncio.create_task(core_review_loop())
     asyncio.create_task(observation_archive_loop())
-    asyncio.create_task(growth_diary.loop(CONFIG.get("diary") or {}))
+    # 日记的开关和时刻都在 schedule.diary 里（原来读顶层 CONFIG["diary"]，
+    # 而顶层根本没有这一节，于是 schedule.diary.hour 从来没生效过）。
+    asyncio.create_task(growth_diary.loop(
+        (CONFIG.get("schedule") or {}).get("diary") or CONFIG.get("diary") or {}
+    ))
     asyncio.create_task(group_slang_loop(dsh))
     asyncio.create_task(lexicon_review_loop(dsh))
     asyncio.create_task(report_watch(dsh, onebot))
