@@ -1040,6 +1040,8 @@ function cleanNudge(text) {
   s = s.replace(/（抽到：[\s\S]*）/g, "");
   // 桥接附注（图片路径/表情包/链接提示）不是用户原话
   s = s.replace(/\[\[bridge-note\]\][\s\S]*?\[\[\/bridge-note\]\]/g, "");
+  // 只剩一半的标记：块被截断后常见（turnUser 有 800 字上限）
+  s = s.replace(/\[\[\/?bridge-note\]\]/g, "");
   // 维护/主动/抽取类内部提示，整条都不该进记忆
   if (/^[（(](内部维护|内部记录|系统提醒|没人说话的时候|抽到：)/.test(s)) return "";
   if (s.length < 1200 && /(只输出\s*JSON|只回\s*SKIP|回复\s*DONE)/.test(s)) return "";
@@ -1112,6 +1114,16 @@ function extractText(message) {
       .join("\n")
       .trim();
   }
+  if (!text) return "";
+  // 桥接附注整块先扔掉，再往下走。
+  // 本来只在 cleanNudge 里剥，但 turnUser 有 800 字上限（clip），
+  // 一截断就把开标记切掉、只剩 [[/bridge-note]]，正则匹配不上整块，
+  // 残余的旧对话就当成主人说的话写进了 L0（2221、2123 就是这么来的）。
+  // 在进 turnUser 之前就剥掉，就不会被截断成无法识别的残片。
+  text = text
+    .replace(/\[\[bridge-note\]\][\s\S]*?\[\[\/bridge-note\]\]/g, "")
+    .replace(/\[\[\/?bridge-note\]\]/g, "")   // 只剩一半的标记也清掉
+    .trim();
   if (!text) return "";
   // 清掉通道注入的 XML 包裹（<user_message qq="...">正文</user_message>）
   return text

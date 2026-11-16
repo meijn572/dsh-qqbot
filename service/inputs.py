@@ -163,7 +163,10 @@ def batches(store, tier: str, *, idle_seconds: float = 300, want: int = 2,
         prev = ts
     if cur and len(out) < max(1, int(want)):
         out.append(cur)
-    return list(reversed(out))
+    # rows() 给的是新→旧，所以每批内部也是新→旧；外层同样。
+    # 两头都翻一次才是「按时间从早到晚」。
+    # 之前只翻了外层，于是回灌出来是 22:27、22:26、23:27、23:25 这种乱序。
+    return [list(reversed(batch)) for batch in reversed(out)]
 
 
 def sources(store, items, *, limit: int = 60) -> list[dict]:
