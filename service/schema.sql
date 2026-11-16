@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS memory (
   emotion_valence REAL DEFAULT NULL,
   emotion_arousal REAL DEFAULT NULL,
   ask_him        TEXT DEFAULT '',             -- L1：想问他的
+  asked_at       REAL DEFAULT NULL,           -- L1：这句问出去的时间，非空就不再注入
   lifecycle_reviewed_at REAL DEFAULT NULL,   -- L3：上次生命周期复盘
   status_reason TEXT DEFAULT '',             -- L3：状态变更原因
   merged_into INTEGER DEFAULT NULL,          -- L3：被合并到哪条

@@ -2506,6 +2506,16 @@ class Handler(BaseHTTPRequestHandler):
             )
         self._json(200, {"ok": True, "id": mid})
 
+    def _mark_asked(self) -> None:
+        """把用过的「想问他的」标掉，免得同一句天天出现。"""
+        body = self._body()
+        ids = body.get("ids")
+        if not isinstance(ids, list):
+            ids = [body.get("id")]
+        with _lock:
+            n = store.mark_asked(ids)
+        self._json(200, {"ok": True, "marked": n})
+
     def _mark_activity_shared(self) -> None:
         body = self._body()
         try:

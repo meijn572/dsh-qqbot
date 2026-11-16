@@ -1250,6 +1250,13 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
             if asks:
                 lines = [f"（你自己留着没问的一句：{str(x.get('ask')).strip()[:80]}）" for x in asks[:2]]
                 extras.append("\n".join(lines))
+                # 用过就标掉，否则同一句会跟着之后每一条消息重复好几天
+                try:
+                    await cmem_call("POST", "/ask-him/used", {
+                        "ids": [int(x["id"]) for x in asks[:2] if x.get("id")],
+                    })
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("标记问过失败：%s", exc)
         payload = text
         if extras:
             payload = text + "\n[[bridge-note]]\n" + "\n".join(extras) + "\n[[/bridge-note]]"

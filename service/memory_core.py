@@ -325,6 +325,9 @@ class MemoryStore:
                         ("emotion_arousal", "REAL"),
                         # 这段留下的未完成：想自己弄明白的 / 想问他的
                                     ("ask_him", "TEXT DEFAULT ''"),
+                                    # 这句问出去的时间。非空就不再注入 ——
+                                    # 没有它的时候同一句会在之后每条消息里重复好几天
+                                    ("asked_at", "REAL DEFAULT NULL"),
                                     # insight_kind 的替代：me / us / none
                         ("insight_target", "TEXT DEFAULT ''")]),
             ("diary", [("changes", "TEXT DEFAULT ''"),
@@ -1143,6 +1146,27 @@ class MemoryStore:
         self.conn.commit()
         terms = self.conn.execute("SELECT COUNT(*) FROM term_stat").fetchone()[0]
         return {"reindexed": len(rows), "terms": terms}
+
+    def mark_asked(self, ids) -> int:
+        """把几条 L1 的「想问他的」标成已问过，之后不再注入。
+
+        没有这一步的时候，同一句会出现在之后每一条消息里，
+        直到被更新的问题顶掉 —— 表面上像「她老问同一句」。
+        """
+        clean = []
+        for raw in (ids or []):
+            text = str(raw).strip()
+            if text.lstrip("-").isdigit():
+                clean.append(int(text))
+        if not clean:
+            return 0
+        marks = ",".join("?" for _ in clean)
+        cur = self.conn.execute(
+            f"UPDATE memory SET asked_at=? WHERE id IN ({marks}) AND asked_at IS NULL",
+            [time.time(), *clean],
+        )
+        self.conn.commit()
+        return int(cur.rowcount or 0)
 
     def forget(self, mem_id: int) -> bool:
         self._invalidate_caches()
