@@ -1656,13 +1656,24 @@ def add_l1_event(content: str) -> None:
     log_activity("autonomy", text)
 
 
-def add_l0_message(chat_key: str, text: str, tags_extra: list[str] | None = None) -> None:
-    """把桥接自己发出去的话补进 L0，让 L0 成为完整对话。"""
+def add_l0_message(chat_key: str, text: str, tags_extra: list[str] | None = None,
+                   *, outbound: bool = True) -> None:
+    """把桥接自己写下的内容补进 L0。
+
+    outbound=True（默认）表示「这句是她对主人说的」—— 插件会按这个标签
+    把它们回灌进聊天上下文，写成「（我刚才说的：…）」。所以自主刷那种
+    「不是对谁说的话」必须传 outbound=False：它照样进 L0、照样被 L1 提炼，
+    但不该伪装成聊天里的一句。
+    """
     text = str(text or "").strip()
     if not text:
         return
     sid = str((state_entry(chat_key) or {}).get("sid") or "")
-    tags = ["raw", "outbound"] + ([f"session:{sid}"] if sid else [])
+    tags = ["raw"]
+    if outbound:
+        tags.append("outbound")
+        if sid:
+            tags.append(f"session:{sid}")
     for extra in tags_extra or []:
         tag = str(extra or "").strip()
         if tag and tag not in tags:
@@ -1823,8 +1834,14 @@ def _autonomy_deps(dsh: Dsh, onebot: OneBot) -> autonomy_round.Deps:
         return out
 
     def add_bili_l0(text: str) -> None:
-        """自主刷的每一轮都写进 L0，走和聊天一样的提炼管线。"""
-        add_l0_message(f"private:{users[0] if users else 0}", text, ["bili"])
+        """自主刷的每一轮都写进 L0，走和聊天一样的提炼管线。
+
+        注意 outbound=False：这是她一个人看片时的笔记，不是对主人说的话。
+        带 outbound 标签的话，插件会把它回灌进聊天，写成「（我刚才说的：刷了…）」，
+        下一轮她就以为自己刚跟他聊过这个视频。
+        """
+        add_l0_message(f"private:{users[0] if users else 0}", text, ["bili"],
+                       outbound=False)
 
     return autonomy_round.Deps(
         users=users,

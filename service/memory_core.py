@@ -2189,8 +2189,14 @@ class MemoryStore:
         ]
 
     def outbound_recent(self, scope: str = "", limit: int = 5) -> list[dict]:
-        """最近由桥接主动发出的 L0（带 outbound 标签）。"""
-        sql = "SELECT id,text,ts,scope,tags FROM memory WHERE tier='L0' AND tags LIKE '%outbound%'"
+        """最近由桥接主动发出的 L0（带 outbound 标签）。
+
+        排除 bili：自主刷的轮次以前也带 outbound，于是被插件回灌进聊天、
+        写成「（我刚才说的：刷了…）」，她下一轮就接着聊自己刚看的视频。
+        现在写入那边已经不打这个标签了，这里再挡一道。
+        """
+        sql = ("SELECT id,text,ts,scope,tags FROM memory WHERE tier='L0' "
+               "AND tags LIKE '%outbound%' AND tags NOT LIKE '%\"bili\"%'")
         args: list = []
         if scope:
             sql += " AND (scope=? OR scope='global')"
