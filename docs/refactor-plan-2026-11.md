@@ -168,11 +168,16 @@ L3 的 open 状态会被默认值污染，一次冒进就攒了 19 条
 顺序按复杂度：
 
 ```text
-一、profile    最简单：取素材 → 调模型 → 写 persona          ✅ 已完成
-二、style      加一步：改人格「表现」节
-三、important  加一步：改人格「重要的事」节
-四、review     最复杂：产出提案，等人确认
+一、profile        最简单：取素材 → 调模型 → 写 persona            ✅ 已完成
+二、style          加一步：改人格「表现」节                        ✅ 已完成
+三、relationship   原 important，改成关系复盘：写 relationship 表    ✅ 已完成
+四、review         最复杂：产出提案，等人确认
 ```
+
+第三条不是照抄前两条：important 原本往人格里塞一节「重要的事」，
+和「最近关系 / 我们之间」撞了。所以它改名关系复盘，写的是新拆出来的
+`relationship` 表（recent 整段重写、bond 只追加），人格里不再有这两节。
+桥接的 `important_check_loop` / `important_file_loop` 一并删掉。
 
 **profile 迁完的样子**（后面三个照抄这个形状）：
 
