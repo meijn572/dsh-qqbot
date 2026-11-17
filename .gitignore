@@ -38,6 +38,9 @@
 *.log
 *.err
 *.out
+# 测试自己建的临时目录（dump.jsonl 这类不进 *.db）
+_gating_tmp/
+_transfer_tmp/
 state.json
 health.json
 token*.txt
