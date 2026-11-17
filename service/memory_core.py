@@ -47,6 +47,17 @@ TAG_WEIGHT = 1.5          # 标签词在倒排里的权重（换个说法主要�
 FOCUS_BOOST = 4.0         # 最新用户输入的额外倍数（合计 5 倍）
 BM25_SATURATION = 3.0     # BM25 绝对分 → [0,1) 的饱和常数，不依赖同批最大值
 
+# 召回之后的「回温」：不是回到满，只加一点，而且有天花板。
+# 以前是 last_recalled_at 与 active_until 一起刷到「满新近度」，结果库里有
+# 76% 的条目挤在 0.9 以上，这一项等于常数，排序被它接管。
+# 现在：间隔越久加得越多，但一次最多 +0.35，且不超过 0.85 —— 刚生成的条目
+# 是 1.0，所以「想起了很久以前的事」永远压不过「刚发生的事」。
+RECALL_SPACED_MIN = 12 * 3600   # 半天内重复提起不算一次回忆：anchor/稳定度都不动
+RECALL_WAKE_TAU = 48 * 3600     # wake = 1 - e^(-间隔/TAU)：12h→0.22，3天→0.78，7天→0.97
+RECALL_GAIN_MAX = 0.35          # 单次最多往上加多少
+RECALL_CEIL = 0.85              # 加完的天花板
+RECALL_STABILITY_MAX = 1.8      # 单次稳定度最多乘到几倍
+
 # 层默认半衰期（天）。None = 永不衰减。
 TIER_HALF_LIFE: dict[str, float | None] = {
     "L4": None,    # 核心记忆：忘不掉的事件
@@ -145,6 +156,7 @@ class MemoryInput:
     memorability: float = 0.5
     dominant: str = ""
     last_recalled_at: float | None = None
+    anchor_at: float | None = None
     active_until: float | None = None
     recall_count: int = 0
     stability_days: float | None = None
@@ -326,6 +338,9 @@ class MemoryStore:
                         ("memorability", "REAL DEFAULT 0.5"),
                         ("dominant", "TEXT DEFAULT ''"),
                         ("last_recalled_at", "REAL"),
+                        # 记忆锚点：新近度从它起算。召回时只把它往前挪一点，
+                        # 不重置成「现在」——否则想起了旧事就等于旧事变新。
+                        ("anchor_at", "REAL"),
                         ("active_until", "REAL"),
                         ("recall_count", "INTEGER DEFAULT 0"),
                         ("stability_days", "REAL"),
@@ -527,12 +542,12 @@ class MemoryStore:
                insight_target, behavior_relevant, source_activity_id,
                emotion_label, emotion_valence, emotion_arousal,
                ask_him,
-               memorability, dominant, last_recalled_at, active_until,
+               memorability, dominant, last_recalled_at, anchor_at, active_until,
                recall_count, stability_days,
                confidence, expires_at, l2_status, promoted_to,
                tags, ts, half_life_days,
                vec, vec_dim, vec_model, created_at, updated_at, user_id, scope)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 item.tier,
@@ -558,6 +573,7 @@ class MemoryStore:
                 max(0.0, min(1.0, float(item.memorability if item.memorability is not None else 0.5))),
                 str(item.dominant or "")[:40],
                 item.last_recalled_at,
+                item.anchor_at,
                 item.active_until,
                 int(item.recall_count or 0),
                 item.stability_days if item.stability_days is not None else (
@@ -668,15 +684,25 @@ class MemoryStore:
         self.conn.commit()
 
     def note_recall(self, mem_ids: Sequence[int], now: float | None = None) -> int:
-        """记录一次“被放进上下文”。只在间隔足够久时强化长期稳定度。"""
+        """记录一次「被放进上下文」：把记忆锚点往前挪一点。
+
+        规则（间隔重复那一套）：
+            半天内重复提起       什么都不动 —— 那是同一轮里翻来覆去，不是「又想起」
+            隔得越久             锚点挪得越多（wake 越大）
+            单次最多 +0.35        且不超过 0.85 —— 刚发生的条目是 1.0，压不过它
+            稳定度同时涨          最多 1.8 倍，越用越牢
+
+        以前这里是「last_recalled_at 和 active_until 一起刷到满」，库里 76% 的
+        条目挤在 0.9 以上，新近度这一项就等于常数，排序被它接管了。
+        """
         now = float(now if now is not None else time.time())
         ids = [int(x) for x in dict.fromkeys(mem_ids or []) if int(x or 0) > 0]
         if not ids:
             return 0
         marks = ",".join("?" for _ in ids)
         rows = self.conn.execute(
-            f"SELECT id,tier,half_life_days,last_recalled_at,active_until,recall_count,stability_days "
-            f"FROM memory WHERE id IN ({marks})",
+            f"SELECT id,tier,ts,half_life_days,last_recalled_at,anchor_at,"
+            f"recall_count,stability_days FROM memory WHERE id IN ({marks})",
             ids,
         ).fetchall()
         changed = 0
@@ -684,19 +710,30 @@ class MemoryStore:
             if str(row["tier"]) not in ("L1", "L3"):
                 continue
             last = float(row["last_recalled_at"] or 0)
-            active = float(row["active_until"] or 0)
-            span = float(row["stability_days"] or row["half_life_days"] or 30.0)
-            count = int(row["recall_count"] or 0)
-            if last and now >= active:
-                gap = now - last
-                if gap >= max(12 * 3600, 0.5 * span * 86400):
-                    gain = max(1.2, 1.8 - 0.2 * min(count, 4))
-                    span *= gain
-                    count += 1
+            created = float(row["ts"] or 0)
+            elapsed = now - (last or created)
+            if last and elapsed < RECALL_SPACED_MIN:
+                continue
+            span_days = float(row["stability_days"] or row["half_life_days"] or 30.0)
+            if span_days <= 0:
+                span_days = 30.0
+            anchor_old = max(created, float(row["anchor_at"] or 0))
+            wake = 1.0 - math.exp(-max(0.0, elapsed) / RECALL_WAKE_TAU)
+            age_days = max(0.0, (now - anchor_old) / 86400.0)
+            rec_old = 2.0 ** (-age_days / span_days)
+            # 只加不降：本来就是新的（rec_old 已经高于天花板）就不动
+            target = max(rec_old, min(rec_old + RECALL_GAIN_MAX * wake, RECALL_CEIL))
+            target = min(max(target, 1e-6), 0.999)
+            span_new = min(span_days * (1.0 + 0.8 * wake),
+                           span_days * RECALL_STABILITY_MAX)
+            # 反解 anchor 时用「新」半衰期：否则刚加的稳定度会立刻把新近度再抬一次，
+            # 等于同一件事算两遍（实测 0.12 会直接跳到 0.66，而不是 0.47）。
+            anchor_new = now + span_new * 86400.0 * math.log2(target)
             self.conn.execute(
-                "UPDATE memory SET last_recalled_at=?, active_until=?, recall_count=?, "
+                "UPDATE memory SET last_recalled_at=?, anchor_at=?, recall_count=?, "
                 "stability_days=? WHERE id=?",
-                (now, now + 12 * 3600, count, span, int(row["id"])),
+                (now, anchor_new, int(row["recall_count"] or 0) + 1, span_new,
+                 int(row["id"])),
             )
             changed += 1
         if changed:
@@ -1336,13 +1373,13 @@ class MemoryStore:
             return self._light_cache
         rows = self.conn.execute(
             "SELECT id, ts, half_life_days, tier, scope, stale_at, "
-            "stability_days, last_recalled_at, active_until, merged_into FROM memory"
+            "stability_days, last_recalled_at, active_until, merged_into, anchor_at FROM memory"
         ).fetchall()
         self._light_cache = {
             int(r["id"]): (float(r["ts"]), r["half_life_days"], r["tier"],
                            (r["scope"] or "global"), r["stale_at"],
                            r["stability_days"], r["last_recalled_at"], r["active_until"],
-                           r["merged_into"])
+                           r["merged_into"], r["anchor_at"])
             for r in rows
         }
         return self._light_cache
@@ -1393,6 +1430,7 @@ class MemoryStore:
             last_recalled = meta[6] if len(meta) > 6 else None
             active_until = meta[7] if len(meta) > 7 else None
             merged_into = meta[8] if len(meta) > 8 else None
+            anchor_at = meta[9] if len(meta) > 9 else None
             if merged_into:
                 continue
             if tier_set is not None:
@@ -1411,7 +1449,7 @@ class MemoryStore:
             b_raw = bm25.get(mid, 0.0)
             v_raw = max(0.0, vec.get(mid, 0.0))
             rec = _recency(ts, half, now, stability_days=stability,
-                           last_recalled_at=last_recalled, active_until=active_until)
+                           anchor_at=anchor_at)
             # 饱和映射而不是「除以本批最大值」：后者会让只有一个候选的弱命中
             # 变成满分（实测「量子纠缠」曾以 0.709 命中无关记忆）。
             fused = W_BM25 * _norm_bm25(b_raw) + W_VEC * v_raw + W_RECENCY * rec
@@ -2768,14 +2806,16 @@ def _norm_bm25(score: float) -> float:
 
 def _recency(ts: float, half_life_days: float | None, now: float,
              stability_days: float | None = None,
-             last_recalled_at: float | None = None,
-             active_until: float | None = None) -> float:
-    if active_until is not None and now < float(active_until):
-        return 1.0
+             anchor_at: float | None = None) -> float:
+    """这条记忆现在「多新」。
+
+    只看锚点，不看「上次被召回是什么时候」—— 召回只把锚点往前挪一点
+    （在 note_recall 里算），挪多少由间隔决定，且不越过刚生成的条目。
+    """
     span = float(stability_days) if stability_days and float(stability_days) > 0 else half_life_days
     if span is None or float(span) <= 0:
         return 1.0
-    anchor = max(float(ts or 0), float(last_recalled_at or 0))
+    anchor = max(float(ts or 0), float(anchor_at or 0))
     age_days = max(0.0, (now - anchor) / 86400.0)
     return float(2.0 ** (-age_days / float(span)))
 

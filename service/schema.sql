@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS memory (
   memorability   REAL DEFAULT 0.5,            -- 0–1，模型判断的难忘性
   dominant       TEXT DEFAULT '',             -- 最强维度
   last_recalled_at REAL DEFAULT NULL,
+  -- 记忆锚点：新近度从它起算。召回只把它往前挪一点，不重置成「现在」，
+  -- 否则想起了旧事就等于旧事变新
+  anchor_at      REAL DEFAULT NULL,
   active_until   REAL DEFAULT NULL,
   recall_count   INTEGER DEFAULT 0,
   stability_days REAL DEFAULT NULL,
