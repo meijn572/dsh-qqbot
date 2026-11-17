@@ -385,9 +385,9 @@ def _finish(payload: dict) -> dict:
 
 
 def recipe_review(store, body: dict, embedder=None) -> dict:
+    # 不再带日记。日记停写之后，这一段只会反复读同一批旧内容；
+    # 而且它和 L3 是同一批事件的两种篇幅（11-15 那天 7 段里 6 段能和 L3 对上）。
     payload = _persona_with_evidence(store, body, "review", expand=True)
-    payload["blocks"]["diary"] = render_diary(
-        diary_days(store, days=int(body.get("diary_days") or 7)))
     return _finish(payload)
 
 

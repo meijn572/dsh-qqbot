@@ -109,9 +109,6 @@
    "hour": 7,
    "enabled": false
   },
-  "l2_review": {
-   "hour": 7
-  },
   "l3_review": {
    "days": 7
   },
