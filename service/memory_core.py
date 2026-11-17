@@ -64,13 +64,11 @@ MEMO_UNDECIDED_L1 = 0.2
 #
 # 窗口不会自充能：只有间隔 ≥12h 的召回才算一次「有效回忆」，才会给窗口；
 # 窗口只有 4h，所以窗口期内不可能再拿到一次。
-RECALL_SPACED_MIN = 12 * 3600   # 间隔不足半天不算一次回忆：锚点和窗口都不动
-RECALL_WAKE_TAU = 48 * 3600     # wake = 1 - e^(-间隔/TAU)：12h→0.22，3天→0.78，7天→0.97
-RECALL_GAIN_MAX = 0.15          # 锚点单次最多往前挪多少（永久层）
-RECALL_CEIL = 0.70              # 锚点加成后的天花板（永久层）
+RECALL_SPACED_MIN = 12 * 3600   # 间隔不足半天不算一次回忆：什么都不动
+RECALL_GAIN_K = 1.6             # 加固幅度 = 1 + K×(1-R)：越接近忘记涨得越多
+RECALL_SPAN_MAX_RATIO = 4.0     # 半衰期最多涨到初始值的几倍
 RECALL_WINDOW = 4 * 3600        # 临时高亮持续多久
 RECALL_WINDOW_VALUE = 0.85      # 窗口内的新近度下限
-RECALL_STABILITY_MAX = 1.8      # 单次稳定度最多乘到几倍
 
 # 层默认半衰期（天）。None = 永不衰减。
 TIER_HALF_LIFE: dict[str, float | None] = {
@@ -719,15 +717,18 @@ class MemoryStore:
         self.conn.commit()
 
     def note_recall(self, mem_ids: Sequence[int], now: float | None = None) -> int:
-        """记录一次「被放进上下文」。两层回温：
+        """记录一次「被放进上下文」：按新鲜度加固半衰期。
 
-            永久层   锚点往前挪一点（单次 +0.15，上限 0.70）—— 想起过的东西没那么生
-            临时层   给 4 小时高亮（窗口内新近度至少 0.85）—— 正在聊这件事
-            稳定度   同步涨（最多 1.8 倍），长期衰减更慢
+            闸门   距上次有效回忆 ≥12h 才算一次。只有这一处看时间 ——
+                   新鲜度是我们自己抬上去的，拿它当闸门会自己给自己开门。
+            加固   半衰期 ×= 1 + 1.6×(1-R)。R 越低（越接近忘记）涨得越多；
+                   刚想起过 R≈0.99，涨约 1.00 倍，等于不动。
+            上限   涨到初始半衰期的 4 倍为止；已经超过的不往回缩。
+            高亮   给 4 小时窗口，期间新近度不低于 0.85。
 
-        只有「有效回忆」才给：距上次召回 ≥12h。
-        半天内重复提起什么都不动 —— 否则窗口会被一直续期，等于自充能。
-        窗口（4h）本来就短于间隔（12h），所以窗口期内不可能再拿一次。
+        加固本身就抬高新近度（R = 2^(-年龄/半衰期)，半衰期涨 R 就涨），
+        所以不需要另设「永久层」去挪锚点 —— 那是同一件事做了两遍，
+        而且锚点往前挪会和半衰期增长打架（半衰期越大，要求的锚点越早）。
         """
         now = float(now if now is not None else time.time())
         ids = [int(x) for x in dict.fromkeys(mem_ids or []) if int(x or 0) > 0]
@@ -735,13 +736,14 @@ class MemoryStore:
             return 0
         marks = ",".join("?" for _ in ids)
         rows = self.conn.execute(
-            f"SELECT id,tier,ts,half_life_days,last_recalled_at,anchor_at,"
-            f"recall_count,stability_days FROM memory WHERE id IN ({marks})",
+            f"SELECT id,tier,ts,half_life_days,last_recalled_at,recall_count,"
+            f"stability_days,memorability,thread_status FROM memory WHERE id IN ({marks})",
             ids,
         ).fetchall()
         changed = 0
         for row in rows:
-            if str(row["tier"]) not in ("L1", "L3"):
+            tier = str(row["tier"])
+            if tier not in ("L1", "L3"):
                 continue
             last = float(row["last_recalled_at"] or 0)
             created = float(row["ts"] or 0)
@@ -751,28 +753,19 @@ class MemoryStore:
             span_days = float(row["stability_days"] or row["half_life_days"] or 30.0)
             if span_days <= 0:
                 span_days = 30.0
-            anchor_old = max(created, float(row["anchor_at"] or 0))
-            wake = 1.0 - math.exp(-max(0.0, elapsed) / RECALL_WAKE_TAU)
-            age_days = max(0.0, (now - anchor_old) / 86400.0)
-            rec_old = 2.0 ** (-age_days / span_days)
-            # 只加不降：本来就是新的（rec_old 已经高于天花板）就不动
-            target = max(rec_old, min(rec_old + RECALL_GAIN_MAX * wake, RECALL_CEIL))
-            target = min(max(target, 1e-6), 0.999)
-            span_new = min(span_days * (1.0 + 0.8 * wake),
-                           span_days * RECALL_STABILITY_MAX)
-            # 反解 anchor 时用「新」半衰期：否则刚加的稳定度会立刻把新近度再抬一次，
-            # 等于同一件事算两遍。
-            anchor_new = now + span_new * 86400.0 * math.log2(target)
-            if anchor_new < created and target < 1.0:
-                # 算出来的锚点比创建还早，那是假的：它不能比出生更新。
-                # 这时反过来按「创建时刻」解半衰期，让新近度正好落在 target ——
-                # 否则 clamp 到 created 会让新近度虚高（实测会一路爬到 0.85 以上）。
-                span_new = (now - created) / 86400.0 / (-math.log2(target))
-                anchor_new = created
+            age_days = max(0.0, (now - created) / 86400.0)
+            r_old = 2.0 ** (-age_days / span_days)
+
+            base_span = float(TIER_HALF_LIFE.get(tier) or row["half_life_days"] or 30.0)
+            base_span *= 0.5 + _memo_or_default(tier, row["memorability"])
+            if tier == "L3" and str(row["thread_status"] or "") == "open":
+                base_span *= 2.0
+            span_new = min(span_days * (1.0 + RECALL_GAIN_K * (1.0 - r_old)),
+                           max(span_days, base_span * RECALL_SPAN_MAX_RATIO))
             self.conn.execute(
-                "UPDATE memory SET last_recalled_at=?, anchor_at=?, active_until=?, "
+                "UPDATE memory SET last_recalled_at=?, active_until=?, "
                 "recall_count=?, stability_days=? WHERE id=?",
-                (now, anchor_new, now + RECALL_WINDOW,
+                (now, now + RECALL_WINDOW,
                  int(row["recall_count"] or 0) + 1, span_new, int(row["id"])),
             )
             changed += 1
@@ -1510,7 +1503,6 @@ class MemoryStore:
             last_recalled = meta[6] if len(meta) > 6 else None
             active_until = meta[7] if len(meta) > 7 else None
             merged_into = meta[8] if len(meta) > 8 else None
-            anchor_at = meta[9] if len(meta) > 9 else None
             if merged_into:
                 continue
             if tier_set is not None:
@@ -1529,7 +1521,7 @@ class MemoryStore:
             b_raw = bm25.get(mid, 0.0)
             v_raw = max(0.0, vec.get(mid, 0.0))
             rec = _recency(ts, half, now, stability_days=stability,
-                           anchor_at=anchor_at, active_until=active_until)
+                           active_until=active_until)
             # 饱和映射而不是「除以本批最大值」：后者会让只有一个候选的弱命中
             # 变成满分（实测「量子纠缠」曾以 0.709 命中无关记忆）。
             fused = W_BM25 * _norm_bm25(b_raw) + W_VEC * v_raw + W_RECENCY * rec
@@ -2896,21 +2888,17 @@ def _norm_bm25(score: float) -> float:
 
 def _recency(ts: float, half_life_days: float | None, now: float,
              stability_days: float | None = None,
-             anchor_at: float | None = None,
              active_until: float | None = None) -> float:
     """这条记忆现在「多新」。
 
-    两段：
-        正常值   从锚点按半衰期衰减（锚点会在 note_recall 里被小幅前移）
-        高亮     刚被想起的 4 小时内，至少给到 RECALL_WINDOW_VALUE
-
-    窗口过了就回到正常值 —— 高亮不改变年龄，只是临时的。
+    只看真实年龄和它自己的半衰期：半衰期越长，同样年龄算出来的 R 越高 ——
+    「越用越牢」就是靠这个体现的，不需要再单独挪锚点。
+    窗口内取不低于 RECALL_WINDOW_VALUE，那是「正在聊这件事」的临时高亮。
     """
     span = float(stability_days) if stability_days and float(stability_days) > 0 else half_life_days
     if span is None or float(span) <= 0:
         return 1.0
-    anchor = max(float(ts or 0), float(anchor_at or 0))
-    age_days = max(0.0, (now - anchor) / 86400.0)
+    age_days = max(0.0, (now - float(ts or 0)) / 86400.0)
     rec = float(2.0 ** (-age_days / float(span)))
     if active_until is not None and now < float(active_until):
         rec = max(rec, RECALL_WINDOW_VALUE)
