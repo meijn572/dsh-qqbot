@@ -94,6 +94,8 @@ class Scheduler:
             changed = True
         if self._tick_l3_digest(st, now):
             changed = True
+        if self._tick_profile(st, now):
+            changed = True
 
         if changed:
             self._save_state(st)
@@ -138,6 +140,22 @@ class Scheduler:
         threading.Thread(target=self._post, args=("/l3/digest", {}),
                          name="dsh-l3-digest", daemon=True).start()
         _log("l3: digest poke")
+        return True
+
+    def _tick_profile(self, st: dict, now: float) -> bool:
+        """每小时叫一次 /task/profile，真正的节流在那边（按 meta 里的 last_run + hours）。
+
+        以前这个闹钟在桥接里（profile_refresh_loop 每 30 分钟一次）。
+        画像的执行早就搬到后端了，闹钟留着就意味着桥接还在替一个不归它管的任务计时。
+        空探很便宜：那边读一下 meta 就返回 too-soon，不调模型。
+        """
+        last = float(st.get("profile_poke") or 0)
+        if now - last < 3600:
+            return False
+        st["profile_poke"] = now
+        threading.Thread(target=self._post, args=("/task/profile", {}),
+                         name="dsh-profile", daemon=True).start()
+        _log("profile: poke")
         return True
 
     # ---------- 读配置 ----------

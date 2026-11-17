@@ -82,7 +82,6 @@ from qqbot.domains.media.library import (
 from qqbot.domains.media.meta import apply_record as apply_sticker_meta
 from qqbot.domains.media.meta import lookup_ref as sticker_lookup_ref
 from qqbot.domains.media.stickers import collect_sticker
-from qqbot.domains.growth import profile as growth_profile
 from qqbot.domains.growth import review as growth_review
 from qqbot.domains.growth import style as growth_style
 from qqbot.domains.growth import important as growth_important
@@ -2634,27 +2633,6 @@ async def report_watch(dsh: Dsh, onebot: OneBot) -> None:
             log.warning("report watch err: %s", exc)
 
 
-async def refresh_user_profile(dsh: Dsh) -> bool:
-    """画像刷新现在全在服务端跑，不再占一个 DSH 轮次。"""
-    return await growth_profile.run()
-
-
-async def profile_refresh_loop(dsh: Dsh) -> None:
-    """每半小时叫醒一次后端任务。
-
-    跑不跑、跑多大窗口，全由服务端决定（schedule.profile_refresh.hours
-    + meta 里的 last_run）。这边只当心跳 —— 以前这里也记了一份 last_run，
-    结果两边各记一个时间，还得对账。
-    """
-    await asyncio.sleep(120)
-    while True:
-        try:
-            await refresh_user_profile(dsh)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("画像刷新失败：%s", exc)
-        await asyncio.sleep(1800)
-
-
 STYLE_BEGIN = "<!-- style:begin -->"
 STYLE_END = "<!-- style:end -->"
 STYLE_PROPOSAL_FILE = DSH_HOME / "persona-roles" / "state" / "style-proposal.json"
@@ -2844,7 +2822,8 @@ async def run() -> None:
     asyncio.create_task(group_proactive_loop(dsh, onebot))
     asyncio.create_task(style_review_loop(dsh))
     asyncio.create_task(persona_review_loop(dsh))
-    asyncio.create_task(profile_refresh_loop(dsh))
+    # 画像刷新的闹钟已经搬进服务端 scheduler（_tick_profile），
+    # 这边不再起循环 —— 它本来就不是桥接该管的事。
     asyncio.create_task(qzone_loop(dsh, onebot))
     asyncio.create_task(important_check_loop(dsh))
     asyncio.create_task(important_file_loop(dsh))
