@@ -299,6 +299,7 @@ const soft = (key) => {
         id,
         injectedHashes: new Set(),   // 去重：同一块不重复注入
         outboundSeen: new Set(),     // 已补进上下文的桥接主动消息
+        outboundWatermark: 0,        // 这个会话认过的最大一条 id，只补比它更新的
         turnImages: 0,               // 本轮用户发来的图片数
         turnStickers: 0,             // 其中表情包数
         turnImageRefs: [],           // 图片 attachment id
@@ -379,14 +380,26 @@ const soft = (key) => {
       if (spNow && spNow.qq) stateFor(agent.session).nickname = spNow.nickname;
     } catch { /* 忽略：拿不到昵称不影响对话 */ }
 
-    // 桥接主动发出的消息（主动说话/报告/B 站分享）补成 assistant 消息，
+    // 桥接主动发出的消息（主动说话/报告/B 站分享）补成 user 消息，
     // 放在当前 user 消息之前，避免被误读成主人说的话。
+    //
+    // 只补「比这个会话见过的最新一条还新」的。以前只按 id 去重，窗口一变
+    // （标签改了、新数据挤进前五名）就会把早就说过的一批旧话重新补一遍：
+    // 23:09 那四条 11:16/11:50/13:40/17:21 的查岗，就是这么被复读回来的。
     try {
       const scopeOf = scopeFromSession(agent.session.id);
       if (scopeOf.scope && scopeOf.scope !== "global") {
-        const items = await client.outbound(scopeOf.scope, 5);
+        const items = (await client.outbound(scopeOf.scope, 5)) || [];
         const st = stateFor(agent.session);
-        for (const item of [...(items || [])].reverse()) {
+        const ids = items.map((it) => Number(it?.id || 0)).filter((n) => Number.isFinite(n));
+        const high = ids.length ? Math.max(...ids) : 0;
+        // 第一次见到这个会话：只补最近两条，够「他在接你刚说的话」用了。
+        // 之后只认比水位更新的 —— 旧条目滑进窗口也不会再补。
+        const fresh = st.outboundWatermark > 0
+          ? items.filter((it) => Number(it?.id || 0) > st.outboundWatermark)
+          : items.slice(0, 2);
+        st.outboundWatermark = Math.max(st.outboundWatermark || 0, high);
+        for (const item of [...fresh].reverse()) {
           const id = String(item?.id ?? "");
           if (!id || st.outboundSeen.has(id)) continue;
           const text = String(item?.text || "").replace(/^我：/, "").trim();
