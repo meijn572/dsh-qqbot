@@ -630,6 +630,30 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
     if not items:
         return {"ok": True, "blocks": {"recall": ""}, "text": "", "count": 0, "counts": {}}
 
+    # ---- 跨层去重：同一件事只占一个位置 ----
+    # L3 已经在结果里时，把它讲过的来源便签去掉 —— 否则那条便签会以
+    # 「L3 的摘要」和「L1 的原句」两种身份各出现一次，白占一行上下文。
+    dropped = 0
+    l3_ids = [it["id"] for it in items if it["tier"] == "L3" and it["id"]]
+    if l3_ids:
+        try:
+            marks = ",".join("?" for _ in l3_ids)
+            covered = {
+                int(r[0]) for r in store.conn.execute(
+                    f"SELECT parent_id FROM memory_links WHERE child_id IN ({marks}) "
+                    f"AND relation='derived_from'", l3_ids)
+            }
+        except Exception:  # noqa: BLE001
+            covered = set()
+        if covered:
+            kept = [it for it in items
+                    if not (it["tier"] == "L1" and it["id"] in covered)]
+            dropped = len(items) - len(kept)
+            items = kept
+            if not items:
+                return {"ok": True, "blocks": {"recall": ""}, "text": "",
+                        "count": 0, "counts": {}, "cross_tier_dropped": dropped}
+
     # ---- 排序 ----
     if purpose == "recent":
         items.sort(key=lambda x: float(x["ts"] or 0))
@@ -661,7 +685,7 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
     text = header + "\n" + body_text if body_text else ""
     kept = len([x for x in body_text.splitlines() if x]) if body_text else 0
     return {"ok": True, "blocks": {"recall": text}, "text": text,
-            "count": kept, "counts": counts}
+            "count": kept, "counts": counts, "cross_tier_dropped": dropped}
 
 
 def recipe_recent(store, body: dict, embedder=None) -> dict:
