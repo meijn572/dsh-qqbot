@@ -70,6 +70,10 @@ RECALL_SPAN_MAX_RATIO = 4.0     # 半衰期最多涨到初始值的几倍
 RECALL_WINDOW = 4 * 3600        # 临时高亮持续多久
 RECALL_WINDOW_VALUE = 0.85      # 窗口内的新近度下限
 
+# L1 过期：新近度掉到这里就标 stale。2^-1.5 ≈ 0.354，
+# 也就是「年龄过了自己 1.5 个半衰期」和「新近度低于 0.35」是同一件事。
+L1_STALE_RECENCY = 2.0 ** -1.5
+
 # 层默认半衰期（天）。None = 永不衰减。
 TIER_HALF_LIFE: dict[str, float | None] = {
     "L4": None,    # 核心记忆：忘不掉的事件
@@ -794,7 +798,7 @@ class MemoryStore:
         want = base * (0.5 + memo)
         marks = ",".join("?" for _ in ids)
         rows = self.conn.execute(
-            f"SELECT id,tier,memorability,stability_days,recall_count,anchor_at "
+            f"SELECT id,tier,memorability,stability_days,recall_count "
             f"FROM memory WHERE id IN ({marks})", ids).fetchall()
         changed = 0
         for row in rows:
@@ -817,17 +821,36 @@ class MemoryStore:
     def mark_lifecycle(self, l1_days: float = 30.0, thread_days: float = 7.0) -> dict:
         """只打标记，不删除。
 
-        L1：超过 l1_days 标 stale_at，默认检索不再召回。
+        L1：新近度掉到 2^-1.5（约 0.35）就标 stale_at，默认检索不再召回。
+            也就是年龄过了自己半个半衰期以后再一半 —— 判据和新近度同源，
+            不再按固定 30 天硬切：没被吸收的碎片 21 天半衰期 → 31 天过期，
+            被难忘事件吸收的 36 天 → 54 天，被反复加固的能到 126 天。
+            窗口内的条目新近度是 0.85，天然不会在这一步被误杀。
         L3：open 超过 thread_days 没续写，标 dormant。
         """
         now = time.time()
-        l1_cut = now - max(1.0, float(l1_days)) * 86400
+        stale = 0
+        rows = self.conn.execute(
+            "SELECT id, ts, half_life_days, stability_days, active_until "
+            "FROM memory WHERE tier='L1' AND stale_at IS NULL").fetchall()
+        doomed: list[int] = []
+        for row in rows:
+            span = float(row["stability_days"] or row["half_life_days"]
+                         or l1_days or 30.0)
+            if span <= 0:
+                span = float(l1_days or 30.0)
+            rec = _recency(row["ts"], row["half_life_days"], now,
+                           stability_days=span, active_until=row["active_until"])
+            if rec < L1_STALE_RECENCY:
+                doomed.append(int(row["id"]))
+        if doomed:
+            marks = ",".join("?" for _ in doomed)
+            cur = self.conn.execute(
+                f"UPDATE memory SET stale_at=? WHERE id IN ({marks})",
+                (now, *doomed),
+            )
+            stale = int(cur.rowcount or 0)
         thread_cut = now - max(1.0, float(thread_days)) * 86400
-        cur = self.conn.execute(
-            "UPDATE memory SET stale_at=? WHERE tier='L1' AND stale_at IS NULL AND ts < ?",
-            (now, l1_cut),
-        )
-        stale = int(cur.rowcount or 0)
         cur = self.conn.execute(
             "UPDATE memory SET thread_status='dormant' "
             "WHERE tier='L3' AND thread_status='open' "
