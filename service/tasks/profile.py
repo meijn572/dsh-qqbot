@@ -28,21 +28,48 @@ from session import TaskSession
 META_LAST_RUN = "profile.last_run"
 
 GROUPS = {
-    "stable_facts": "他是谁",
-    "appearance": "他平时什么样子",
-    "preferences": "他的偏好",
-    "values": "他的价值取向",
+    "stable_traits": "稳定特质与气质",
+    "values": "价值观、动机与意义感",
+    "emotion": "情绪模式与调节方式",
+    "cognition": "认知风格与决策方式",
+    "relationship": "关系模式与依恋倾向",
+    "boundary": "边界、敏感点与防御机制",
+    "identity": "身份角色与社会关系图谱",
+    "rhythm": "习惯、仪式与生活节律",
+    "interest": "兴趣、能力与审美偏好",
+    "narrative": "自我叙事、目标与成长阶段",
 }
 
 # 标题认不认得出来，决定这一组能不能被改。认不出的组整块原样保留。
 # 一份画像写过好几种标题，别因为字面不同就把整组丢了。
 ALIASES = {
-    "他是谁": "stable_facts",
-    "他是什么样的人": "stable_facts",
-    "他平时什么样子": "appearance",
-    "他平时什么样": "appearance",
-    "他的偏好": "preferences",
-    "他喜欢什么": "preferences",
+    # 新的十组
+    "稳定特质与气质": "stable_traits",
+    "价值观、动机与意义感": "values",
+    "价值观与动机": "values",
+    "情绪模式与调节方式": "emotion",
+    "情绪模式": "emotion",
+    "认知风格与决策方式": "cognition",
+    "认知风格": "cognition",
+    "关系模式与依恋倾向": "relationship",
+    "关系模式": "relationship",
+    "边界、敏感点与防御机制": "boundary",
+    "边界与敏感点": "boundary",
+    "身份角色与社会关系图谱": "identity",
+    "身份角色": "identity",
+    "习惯、仪式与生活节律": "rhythm",
+    "习惯与生活节律": "rhythm",
+    "兴趣、能力与审美偏好": "interest",
+    "兴趣与审美": "interest",
+    "自我叙事、目标与成长阶段": "narrative",
+    "自我叙事": "narrative",
+    # 老的四组：迁移前写下的画像还认得出
+    "他是谁": "identity",
+    "他是什么样的人": "stable_traits",
+    "他平时什么样子": "rhythm",
+    "他平时什么样": "rhythm",
+    "他的偏好": "interest",
+    "他喜欢什么": "interest",
     "他的价值取向": "values",
     "他看重什么": "values",
 }
