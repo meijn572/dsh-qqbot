@@ -101,6 +101,16 @@ class MockLLM:
             return self._decide(user)
         return None
 
+    # extractor 现在经 TaskSession 调模型，走 messages 版接口。
+    # 两个都要实现 —— 只实现旧的，测试会直接 AttributeError。
+    def chat_json_messages(self, messages, max_tokens=0):
+        import json as _json
+        system = str(messages[0].get("content") or "")
+        user = str(messages[1].get("content") or "")
+        data = self.chat_json(system, user, max_tokens)
+        text = "" if data is None else _json.dumps(data, ensure_ascii=False)
+        return {"text": text, "data": data, "usage": {}, "error": None}
+
 
 def fresh(name):
     p = os.path.join(TMP, name)
@@ -123,10 +133,12 @@ assert store.conn.execute("SELECT COUNT(*) FROM memory").fetchone()[0] == 1
 ok("ADD：新事实入库", f"facts={res['facts']} add={res['applied']['add']}")
 
 # --- 2b. UPDATE -----------------------------------------------------------
+# 目标记忆用 L1：candidates() 只召回 L1/L3，L0/L2/L4 不参与判定，
+# 拿 L2 当目标是召回不到邻居的（那是退役层，只放推测）。
 store = fresh("update.db")
-old_id = store.add(MemoryInput(text="她怕黑。", tier="L2", ts=NOW))
+old_id = store.add(MemoryInput(text="她怕黑。", tier="L1", ts=NOW))
 llm = MockLLM(
-    extract=[{"text": "她怕黑，也怕打雷", "tier": "L2"}],
+    extract=[{"text": "她怕黑，也怕打雷", "tier": "L1"}],
     decide=lambda user: [{"fact_index": 0, "op": "UPDATE", "target_id": old_id,
                           "text": "她怕黑，也怕打雷。", "reason": "更完整的版本"}],
 )
@@ -139,9 +151,9 @@ ok("UPDATE：原地改，不新增", f"id={old_id} text={rows[0]['text']}")
 
 # --- 2c. DELETE -----------------------------------------------------------
 store = fresh("delete.db")
-old_id = store.add(MemoryInput(text="她讨厌猫。", tier="L2", ts=NOW))
+old_id = store.add(MemoryInput(text="她讨厌猫。", tier="L1", ts=NOW))
 llm = MockLLM(
-    extract=[{"text": "她养了一只猫叫豆豆", "tier": "L2"}],
+    extract=[{"text": "她养了一只猫叫豆豆", "tier": "L1"}],
     decide=lambda user: [{"fact_index": 0, "op": "DELETE", "target_id": old_id,
                           "reason": "和新事实矛盾"}],
 )
@@ -175,6 +187,9 @@ class DeadLLM:
 
     def chat_json(self, system, user, max_tokens=0):
         return None
+
+    def chat_json_messages(self, messages, max_tokens=0):
+        return {"text": "", "data": None, "usage": {}, "error": self.last_error}
 
 
 res = Extractor(DeadLLM(), store, ExtractConfig(enabled=True)).process_turn("随便说说", "")
