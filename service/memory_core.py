@@ -47,15 +47,23 @@ TAG_WEIGHT = 1.5          # 标签词在倒排里的权重（换个说法主要�
 FOCUS_BOOST = 4.0         # 最新用户输入的额外倍数（合计 5 倍）
 BM25_SATURATION = 3.0     # BM25 绝对分 → [0,1) 的饱和常数，不依赖同批最大值
 
-# 召回之后的「回温」：不是回到满，只加一点，而且有天花板。
-# 以前是 last_recalled_at 与 active_until 一起刷到「满新近度」，结果库里有
-# 76% 的条目挤在 0.9 以上，这一项等于常数，排序被它接管。
-# 现在：间隔越久加得越多，但一次最多 +0.35，且不超过 0.85 —— 刚生成的条目
-# 是 1.0，所以「想起了很久以前的事」永远压不过「刚发生的事」。
-RECALL_SPACED_MIN = 12 * 3600   # 半天内重复提起不算一次回忆：anchor/稳定度都不动
+# 召回之后的「回温」，两层：
+#
+#   永久层  锚点往前挪一点 —— 想起过的东西没那么生。单次 +0.15，上限 0.70。
+#   临时层  4 小时高亮，窗口内新近度取 max(正常值, 0.85) —— 「正在聊这件事」。
+#
+# 两层必须错开档位：永久上限（0.70）低于窗口值（0.85），低 0.15。
+# 早先两层的上限都是 0.85，结果一条记忆被间隔召回两三次后就永久顶到窗口值，
+# 「正在聊」和「聊过几次」在排序里变得一模一样，窗口等于白给。
+#
+# 窗口不会自充能：只有间隔 ≥12h 的召回才算一次「有效回忆」，才会给窗口；
+# 窗口只有 4h，所以窗口期内不可能再拿到一次。
+RECALL_SPACED_MIN = 12 * 3600   # 间隔不足半天不算一次回忆：锚点和窗口都不动
 RECALL_WAKE_TAU = 48 * 3600     # wake = 1 - e^(-间隔/TAU)：12h→0.22，3天→0.78，7天→0.97
-RECALL_GAIN_MAX = 0.35          # 单次最多往上加多少
-RECALL_CEIL = 0.85              # 加完的天花板
+RECALL_GAIN_MAX = 0.15          # 锚点单次最多往前挪多少（永久层）
+RECALL_CEIL = 0.70              # 锚点加成后的天花板（永久层）
+RECALL_WINDOW = 4 * 3600        # 临时高亮持续多久
+RECALL_WINDOW_VALUE = 0.85      # 窗口内的新近度下限
 RECALL_STABILITY_MAX = 1.8      # 单次稳定度最多乘到几倍
 
 # 层默认半衰期（天）。None = 永不衰减。
@@ -684,16 +692,15 @@ class MemoryStore:
         self.conn.commit()
 
     def note_recall(self, mem_ids: Sequence[int], now: float | None = None) -> int:
-        """记录一次「被放进上下文」：把记忆锚点往前挪一点。
+        """记录一次「被放进上下文」。两层回温：
 
-        规则（间隔重复那一套）：
-            半天内重复提起       什么都不动 —— 那是同一轮里翻来覆去，不是「又想起」
-            隔得越久             锚点挪得越多（wake 越大）
-            单次最多 +0.35        且不超过 0.85 —— 刚发生的条目是 1.0，压不过它
-            稳定度同时涨          最多 1.8 倍，越用越牢
+            永久层   锚点往前挪一点（单次 +0.15，上限 0.70）—— 想起过的东西没那么生
+            临时层   给 4 小时高亮（窗口内新近度至少 0.85）—— 正在聊这件事
+            稳定度   同步涨（最多 1.8 倍），长期衰减更慢
 
-        以前这里是「last_recalled_at 和 active_until 一起刷到满」，库里 76% 的
-        条目挤在 0.9 以上，新近度这一项就等于常数，排序被它接管了。
+        只有「有效回忆」才给：距上次召回 ≥12h。
+        半天内重复提起什么都不动 —— 否则窗口会被一直续期，等于自充能。
+        窗口（4h）本来就短于间隔（12h），所以窗口期内不可能再拿一次。
         """
         now = float(now if now is not None else time.time())
         ids = [int(x) for x in dict.fromkeys(mem_ids or []) if int(x or 0) > 0]
@@ -727,13 +734,19 @@ class MemoryStore:
             span_new = min(span_days * (1.0 + 0.8 * wake),
                            span_days * RECALL_STABILITY_MAX)
             # 反解 anchor 时用「新」半衰期：否则刚加的稳定度会立刻把新近度再抬一次，
-            # 等于同一件事算两遍（实测 0.12 会直接跳到 0.66，而不是 0.47）。
+            # 等于同一件事算两遍。
             anchor_new = now + span_new * 86400.0 * math.log2(target)
+            if anchor_new < created and target < 1.0:
+                # 算出来的锚点比创建还早，那是假的：它不能比出生更新。
+                # 这时反过来按「创建时刻」解半衰期，让新近度正好落在 target ——
+                # 否则 clamp 到 created 会让新近度虚高（实测会一路爬到 0.85 以上）。
+                span_new = (now - created) / 86400.0 / (-math.log2(target))
+                anchor_new = created
             self.conn.execute(
-                "UPDATE memory SET last_recalled_at=?, anchor_at=?, recall_count=?, "
-                "stability_days=? WHERE id=?",
-                (now, anchor_new, int(row["recall_count"] or 0) + 1, span_new,
-                 int(row["id"])),
+                "UPDATE memory SET last_recalled_at=?, anchor_at=?, active_until=?, "
+                "recall_count=?, stability_days=? WHERE id=?",
+                (now, anchor_new, now + RECALL_WINDOW,
+                 int(row["recall_count"] or 0) + 1, span_new, int(row["id"])),
             )
             changed += 1
         if changed:
@@ -1449,7 +1462,7 @@ class MemoryStore:
             b_raw = bm25.get(mid, 0.0)
             v_raw = max(0.0, vec.get(mid, 0.0))
             rec = _recency(ts, half, now, stability_days=stability,
-                           anchor_at=anchor_at)
+                           anchor_at=anchor_at, active_until=active_until)
             # 饱和映射而不是「除以本批最大值」：后者会让只有一个候选的弱命中
             # 变成满分（实测「量子纠缠」曾以 0.709 命中无关记忆）。
             fused = W_BM25 * _norm_bm25(b_raw) + W_VEC * v_raw + W_RECENCY * rec
@@ -2806,18 +2819,25 @@ def _norm_bm25(score: float) -> float:
 
 def _recency(ts: float, half_life_days: float | None, now: float,
              stability_days: float | None = None,
-             anchor_at: float | None = None) -> float:
+             anchor_at: float | None = None,
+             active_until: float | None = None) -> float:
     """这条记忆现在「多新」。
 
-    只看锚点，不看「上次被召回是什么时候」—— 召回只把锚点往前挪一点
-    （在 note_recall 里算），挪多少由间隔决定，且不越过刚生成的条目。
+    两段：
+        正常值   从锚点按半衰期衰减（锚点会在 note_recall 里被小幅前移）
+        高亮     刚被想起的 4 小时内，至少给到 RECALL_WINDOW_VALUE
+
+    窗口过了就回到正常值 —— 高亮不改变年龄，只是临时的。
     """
     span = float(stability_days) if stability_days and float(stability_days) > 0 else half_life_days
     if span is None or float(span) <= 0:
         return 1.0
     anchor = max(float(ts or 0), float(anchor_at or 0))
     age_days = max(0.0, (now - anchor) / 86400.0)
-    return float(2.0 ** (-age_days / float(span)))
+    rec = float(2.0 ** (-age_days / float(span)))
+    if active_until is not None and now < float(active_until):
+        rec = max(rec, RECALL_WINDOW_VALUE)
+    return rec
 
 
 def cos_sim(a: Sequence[float], b: Sequence[float]) -> float:
