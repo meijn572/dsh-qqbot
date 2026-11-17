@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -10,6 +11,19 @@ from memory_core import MemoryInput
 
 _DATA_DIR = Path(os.environ.get("CMEM_DATA_DIR") or ".")
 HOOK_LOG = Path(os.environ.get("CMEM_HOOK_LOG") or (_DATA_DIR.parent / "hook-events.jsonl"))
+
+# 注入块和占位符都从 query 里剥掉：它们不是「话题」。
+# bridge-note 里是表情描述、词库提示、SKIP 规则；占位符是 [表情包] 这种。
+_NOTE_BLOCK = re.compile(r"\[\[bridge-note\]\].*?\[\[/bridge-note\]\]", re.S)
+_PLACEHOLDER = re.compile(r"\[(?:表情包|图片|视频|语音|文件|网页|链接|转发)[^\]]*\]")
+_SPACES = re.compile(r"\s+")
+
+# 清洗完还这么短，就不召回：一个表情、一句「嗯」查不出什么，
+# 但 BM25 会拿「表情包」这种高频词凑满几十条。
+MIN_QUERY_CHARS = 8
+
+# 这两种消息不是「他说的话」：时间快照，以及回灌的「她刚才说过的」。
+_SKIP_SOURCES = {"time-context", "host:bridge-outbound"}
 
 
 def _log(event: dict) -> None:
@@ -21,18 +35,52 @@ def _log(event: dict) -> None:
         pass
 
 
-def _query(messages) -> str:
+def _content_text(content) -> str:
+    """DSH 传的是片段数组（[{"type":"text","text":…}]），不是字符串。"""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for part in content:
+        if isinstance(part, str):
+            parts.append(part)
+        elif isinstance(part, dict) and str(part.get("type") or "text") == "text":
+            parts.append(str(part.get("text") or ""))
+    return "\n".join(p for p in parts if p)
+
+
+def _clean(text: str) -> str:
+    return _SPACES.sub(" ", _PLACEHOLDER.sub(" ", _NOTE_BLOCK.sub(" ", str(text or "")))).strip()
+
+
+def _query(messages, *, max_chars: int = 1000,
+           min_chars: int = MIN_QUERY_CHARS) -> str:
+    """拼召回用的 query：只留「他说的话」和「她回的话」。
+
+    以前这里是 str(content)，而 content 是片段数组，于是 query 变成了
+    Python repr（[{'type': 'text', 'text': …}]），每次检索都掺着
+    type / text / {} / 引号这些噪声，bridge-note 里的表情描述也一起进来了。
+    """
     texts: list[str] = []
     for item in messages or []:
         if isinstance(item, dict):
             role = str(item.get("role") or "")
-            content = str(item.get("content") or "").strip()
+            source = item.get("source")
+            kind = str(source.get("kind") or "") if isinstance(source, dict) else ""
+            if kind in _SKIP_SOURCES:
+                continue
+            content = _content_text(item.get("content"))
         else:
             role = ""
-            content = str(item or "").strip()
-        if role in ("user", "assistant") and content:
-            texts.append(content)
-    return "\n".join(texts[-4:])[-1000:]
+            content = str(item)
+        if role not in ("user", "assistant"):
+            continue
+        cleaned = _clean(content)
+        if cleaned:
+            texts.append(cleaned)
+    text = "\n".join(texts[-4:])[-max_chars:].strip()
+    return text if len(text) >= min_chars else ""
 
 
 def pre_step(store, embedder, body: dict) -> dict:
