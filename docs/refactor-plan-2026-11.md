@@ -171,13 +171,29 @@ L3 的 open 状态会被默认值污染，一次冒进就攒了 19 条
 一、profile        最简单：取素材 → 调模型 → 写 persona            ✅ 已完成
 二、style          加一步：改人格「表现」节                        ✅ 已完成
 三、relationship   原 important，改成关系复盘：写 relationship 表    ✅ 已完成
-四、review         最复杂：产出提案，等人确认
+四、review         最复杂：产出提案，等人确认                       ✅ 已完成
 ```
 
 第三条不是照抄前两条：important 原本往人格里塞一节「重要的事」，
 和「最近关系 / 我们之间」撞了。所以它改名关系复盘，写的是新拆出来的
 `relationship` 表（recent 整段重写、bond 只追加），人格里不再有这两节。
 桥接的 `important_check_loop` / `important_file_loop` 一并删掉。
+
+第四条（review）只产候选，一个字都不写进人格：候选落到
+`persona-roles/state/review-proposals.json`，面板上逐条「应用 / 忽略」。
+应用时按 target 分流 ——
+
+```text
+preference / judgment / weakness   写核心设定对应的那一节
+commitment                         追加到 relationship 的 bond（约定是攒下来的）
+relationship                       不接：最近关系归关系复盘管，这里只报错
+```
+
+「重要的事」那条线整条清掉了：核心设定里的 `<!-- important:begin -->` 段、
+服务端 `_set_important` 与 `/persona/important` 路由、`recipe_important`、
+`budget.important`、插件 `growth/important.py` 和 `tools/important.mjs`。
+两个数据文件里的 7 条，4 条本来就在 bond 里，另外 3 条（讲「我是被谁认下来的」）
+也并进 bond，原文件删掉，备份留在 `persona-roles/state/important-before-removal-*`。
 
 **profile 迁完的样子**（后面三个照抄这个形状）：
 
@@ -396,7 +412,7 @@ DSH 有 MAINT_LOCK 防并发
 | --- | --- |
 | 一 | 有契约文档，每条接口写明调用方和返回结构 |
 | 二 | `/task/profile` 跑通，第二次调用日志里有缓存命中 |
-| 三 | 四个复盘全在后端，桥接只剩调度，产出质量不降 |
+| 三 | 四个复盘全在后端，桥接只剩调度，产出质量不降 ✅ |
 | 五之二 | 刷 B 站走后端触发、结果写进 L0；`autonomy_loop` 和插件 autoPick 都已删 |
 | 四 | 插件 < 800 行，bridge.py < 1500 行 |
 

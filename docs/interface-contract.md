@@ -72,10 +72,10 @@ POST /input/<recipe>
 | --- | --- | --- |
 | `evidence` | L1/L3 + 原话 | 通用 |
 | `diary` | 人格 + 昨天便签 + 相关旧事 + 前几天日记 | 写日记 |
-| `review` | 人格(展开来源) + 5 天窗口 + 日记 | 人格复盘 |
+| `review` | 人格(展开来源) + 5 天窗口 + 关系两节 + 最近候选 | 人格复盘 |
 | `style` | 人格 + 最近 + 证据(带原话) | 风格复盘 |
 | `profile` | 人格 + 最近 + 证据 | 画像刷新 |
-| `important` | 人格 + 证据 + 最近原话 | 重要事件 |
+| `relationship` | 人格 + 证据 + 最近原话（原 `important`） | 关系复盘 |
 | `recall` | 带 query 的多层检索 | 对话、主动说 |
 | `recent` | 最近 L0 | 会话重建 |
 | `batches` | 按空闲切批的 L0 | 会话重建 |
@@ -116,8 +116,8 @@ POST /task/<name>
 | name | 做什么 | 写哪 |
 | --- | --- | --- |
 | `profile` | 画像刷新 | `persona.user_profile` |
-| `style` | 风格复盘 | 人格「表现」节 |
-| `important` | 重要事件检查 | 人格「重要的事」节 |
+| `style` | 风格复盘 | 人格「表现」节（先写提议，人确认） |
+| `relationship` | 关系复盘 | `relationship` 表（recent 重写 / bond 追加） |
 | `review` | 人格复盘 | 产出提案，等人确认 |
 | `diary` | 写昨天的日记 | `diary` 表 |
 

@@ -57,10 +57,6 @@ import inputs
 from surprisal import SurprisalGate
 
 DATA_DIR = os.environ.get("CMEM_DATA_DIR", "/data")
-IMPORTANT_FILE = os.environ.get(
-    "CMEM_IMPORTANT_FILE",
-    os.path.join(os.path.dirname(os.path.abspath(DATA_DIR)), "important", "important.md"),
-)
 DB_PATH = os.path.join(DATA_DIR, "memories.db")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 AUTH_TOKEN = os.environ.get("CMEM_AUTH_TOKEN", "")
@@ -509,7 +505,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, self._persona_payload(store.get_persona()))
 
     def _set_persona(self) -> None:
-        data = set_persona(store, _lock, self._body(), IMPORTANT_FILE)
+        data = set_persona(store, _lock, self._body())
         self._json(200, self._persona_payload(data))
 
     def _set_state(self) -> None:
@@ -546,68 +542,24 @@ class Handler(BaseHTTPRequestHandler):
             data = store.set_state(**kwargs)
         self._json(200, data)
 
-    def _set_important(self) -> None:
-        """AI 写作入口：只能改「非常重要的事」这一段，别处仍然固定。"""
-        import re as _re
+    def _append_relationship(self) -> None:
+        """往关系的一节追加一条。只收 bond —— recent 由关系复盘整段重写。
 
+        这条路径给「约定」用：面板上确认一条约定之后，它该进「我们之间」，
+        那是攒下来的东西，只增不改。以前这里写的是核心设定里的
+        「非常重要的事」段，那段随关系两节一起搬走了。
+        """
         body = self._body()
-        action = str(body.get("action") or "add")
-        begin = "<!-- important:begin -->"
-        end = "<!-- important:end -->"
-        persona = store.get_persona()
-        constitution = str(persona.get("constitution") or "")
-        match = _re.search(_re.escape(begin) + r"(.*?)" + _re.escape(end), constitution, _re.S)
-        if not match:
-            raise ValueError("核心设定里没有「非常重要的事」段")
-        current = [
-            line[2:].strip()
-            for line in match.group(1).splitlines()
-            if line.strip().startswith("- ")
-        ]
-        # 手动文件是这一段的共同入口：AI 写入也落到这里，你改这里也生效
-        if os.path.isfile(IMPORTANT_FILE):
-            try:
-                with open(IMPORTANT_FILE, encoding="utf-8") as handle:
-                    file_items = [
-                        line[2:].strip()
-                        for line in handle.read().splitlines()
-                        if line.strip().startswith("- ")
-                    ]
-                current = file_items
-            except OSError:
-                pass
-        if action == "replace":
-            raw_items = body.get("items") if isinstance(body.get("items"), list) else []
-            new_items = [str(x).strip()[:100] for x in raw_items if str(x).strip()]
-        else:
-            item = str(body.get("item") or "").strip()[:100]
-            if not item:
-                raise ValueError("item is required")
-            new_items = current + [item]
-        merged: list[str] = []
-        for item in new_items:
-            if item not in merged:
-                merged.append(item)
-        merged = merged[-8:]
-        block = "\n".join(f"- {x}" for x in merged)
-        try:
-            folder = os.path.dirname(IMPORTANT_FILE)
-            if folder:
-                os.makedirs(folder, exist_ok=True)
-            with open(IMPORTANT_FILE, "w", encoding="utf-8") as handle:
-                handle.write("# 非常重要的事\n\n" + block + ("\n" if block else ""))
-        except OSError:
-            pass
-        new_constitution = _re.sub(
-            _re.escape(begin) + r".*?" + _re.escape(end),
-            lambda _: begin + "\n" + block + "\n" + end,
-            constitution,
-            count=1,
-            flags=_re.S,
-        )
+        slot = str(body.get("slot") or "bond").strip()
+        text = str(body.get("text") or "").strip()
+        if not text:
+            raise ValueError("text is required")
+        if slot != "bond":
+            raise ValueError("只能追加到 bond；recent 归关系复盘")
         with _lock:
-            data = store.set_persona(constitution=new_constitution)
-        self._json(200, self._persona_payload(data))
+            new_text, added = store.append_relationship(slot, [text[:300]])
+        self._json(200, {"ok": True, "slot": slot, "added": added,
+                         "chars": len(new_text)})
 
     # -- 主动消息配置：页面可改，cron 读它 -------------------------------------
 

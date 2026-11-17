@@ -32,7 +32,7 @@ import { loadRecall } from "./hooks/recall.mjs";
 import { recordTurn } from "./hooks/turn_end.mjs";
 import { renderState } from "./hooks/state.mjs";
 import { renderOtherProfile, renderOwnerProfile, renderPersona, renderSpeakerNote } from "./hooks/persona.mjs";
-import { registerImportantTool as registerImportantToolModule } from "./tools/important.mjs";
+import { registerAgreementTool as registerAgreementToolModule } from "./tools/agreement.mjs";
 import { registerMemeTools as registerMemeToolsModule } from "./tools/memes.mjs";
 import { registerCompanionTools as registerCompanionToolsModule } from "./tools/companion.mjs";
 import { registerActivityTool as registerActivityToolModule } from "./tools/activity.mjs";
@@ -931,7 +931,7 @@ const soft = (key) => {
 
   void registerThreadToolsModule({ registerTool, log, endpoint: config.endpoint });
   void registerActivityToolModule({ registerTool, log, endpoint: config.endpoint });
-  void registerImportantToolModule({ registerTool, log, endpoint: config.endpoint });
+  void registerAgreementToolModule({ registerTool, log, endpoint: config.endpoint });
   void registerCompanionToolsModule({ registerTool, log, endpoint: config.endpoint });
   void registerMemeToolsModule({ registerTool, log, endpoint: config.endpoint, memeDir: config.memeDir });
   // 与 dsh-bili-scroll 的 bili_run 重名，B站工具统一交给 bili-scroll

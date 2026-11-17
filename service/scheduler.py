@@ -100,6 +100,8 @@ class Scheduler:
             changed = True
         if self._tick_relationship(st, now):
             changed = True
+        if self._tick_review(st, now):
+            changed = True
 
         if changed:
             self._save_state(st)
@@ -192,6 +194,21 @@ class Scheduler:
         threading.Thread(target=self._post, args=("/task/relationship", {}),
                          name="dsh-relationship", daemon=True).start()
         _log("relationship: poke")
+        return True
+
+    def _tick_review(self, st: dict, now: float) -> bool:
+        """每 6 小时叫一次 /task/review，节流在那边（meta + persona_review.days）。
+
+        人格复盘 5 天才该跑一次，探测密一点是为了失败能早重试。
+        它只产候选，不写人格 —— 空探就是读个 meta，很便宜。
+        """
+        last = float(st.get("review_poke") or 0)
+        if now - last < 6 * 3600:
+            return False
+        st["review_poke"] = now
+        threading.Thread(target=self._post, args=("/task/review", {}),
+                         name="dsh-review", daemon=True).start()
+        _log("review: poke")
         return True
 
     # ---------- 读配置 ----------

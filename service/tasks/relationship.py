@@ -20,7 +20,7 @@ META_LAST_RUN = "relationship.last_run"
 
 
 def _interval_hours() -> float:
-    """节流读主配置的 schedule.relationship.hours，没有就用 important 那套 hours。"""
+    """节流读主配置的 schedule.relationship.hours，默认 12 小时。"""
     path = os.environ.get("CMEM_MAIN_CONFIG") or ""
     if not path:
         return 24.0
@@ -31,27 +31,9 @@ def _interval_hours() -> float:
         node = sched.get("relationship") or {}
         if node.get("hours"):
             return max(0.0, float(node["hours"]))
-        # 退路：沿用 important_check 的时段配置（一天两次）
         return 12.0
     except Exception:  # noqa: BLE001
         return 24.0
-
-
-def _append_bond(old: str, adds: list[str]) -> str:
-    """把新条目追加到 bond 末尾，已有的原样保留。"""
-    existing = [l for l in str(old or "").splitlines() if l.strip()]
-    seen = {l.strip() for l in existing}
-    out = list(existing)
-    for item in adds:
-        text = str(item or "").strip()
-        if not text:
-            continue
-        line = text if text.startswith("- ") else "- " + text
-        if line.strip() in seen:
-            continue
-        seen.add(line.strip())
-        out.append(line)
-    return "\n".join(out)
 
 
 def run(store, llm, embedder, body: dict) -> dict:
@@ -68,7 +50,7 @@ def run(store, llm, embedder, body: dict) -> dict:
     req_body = dict(body)
     if last_run and "since" not in req_body:
         req_body["since"] = last_run
-    data = inputs.run(store, "important", req_body, embedder)
+    data = inputs.run(store, "relationship", req_body, embedder)
     blocks = data.get("blocks") or {}
 
     user = build_user_message(blocks)
@@ -100,11 +82,11 @@ def run(store, llm, embedder, body: dict) -> dict:
 
     old = store.get_relationships()
     old_recent = str((old.get("recent") or {}).get("text") or "")
-    old_bond = str((old.get("bond") or {}).get("text") or "")
-    bond_new = _append_bond(old_bond, adds)
+    bond_new, bond_added = store.append_relationship(
+        "bond", adds, dry_run=True)
 
     changed_recent = bool(recent_new) and recent_new != old_recent.strip()
-    changed_bond = bond_new != old_bond.strip()
+    changed_bond = bond_added > 0
 
     if not changed_recent and not changed_bond:
         return {"ok": True, "task": "relationship", "changed": False,
@@ -113,7 +95,7 @@ def run(store, llm, embedder, body: dict) -> dict:
 
     if body.get("dry_run"):
         return {"ok": True, "task": "relationship", "dry_run": True, "changed": True,
-                "recent_chars": len(recent_new), "bond_added": len(adds),
+                "recent_chars": len(recent_new), "bond_added": bond_added,
                 "reason": reason, "preview_recent": recent_new,
                 "preview_bond": bond_new, "usage": result.get("usage"),
                 "turns": sess.turns()}
@@ -122,11 +104,11 @@ def run(store, llm, embedder, body: dict) -> dict:
         if changed_recent:
             store.set_relationship_slot("recent", recent_new)
         if changed_bond:
-            store.set_relationship_slot("bond", bond_new)
+            store.append_relationship("bond", adds)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"write-failed: {exc}", "task": "relationship"}
 
     return {"ok": True, "task": "relationship", "changed": True,
-            "recent_chars": len(recent_new), "bond_added": len(adds),
+            "recent_chars": len(recent_new), "bond_added": bond_added,
             "chars_before": len(old_recent), "reason": reason,
             "usage": result.get("usage"), "turns": sess.turns()}

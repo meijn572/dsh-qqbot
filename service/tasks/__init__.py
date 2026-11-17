@@ -22,6 +22,7 @@ TASKS = {
     "profile": "tasks.profile",
     "style": "tasks.style",
     "relationship": "tasks.relationship",
+    "review": "tasks.review",
 }
 
 

@@ -82,7 +82,6 @@ from qqbot.domains.media.library import (
 from qqbot.domains.media.meta import apply_record as apply_sticker_meta
 from qqbot.domains.media.meta import lookup_ref as sticker_lookup_ref
 from qqbot.domains.media.stickers import collect_sticker
-from qqbot.domains.growth import review as growth_review
 from qqbot.domains.growth import diary as growth_diary
 from qqbot.domains.group.slang import (
     GROUP_LOG_DIR,
@@ -2625,34 +2624,8 @@ async def report_watch(dsh: Dsh, onebot: OneBot) -> None:
 
 # 风格那套（STYLE_BEGIN / STYLE_DAYS / style_block / 提议文件路径）跟着 style_review
 # 一起搬到后端了：提示词、取数、节流、写提议都在 service/tasks/style.py。
-REVIEW_HOUR = 7
-
-
-def is_review_hour() -> bool:
-    """只有需要写「昨天」的任务（日记 / L2 复查）才挑这个点。"""
-    return time.localtime().tm_hour == REVIEW_HOUR
-
-
-async def run_persona_review(dsh: Dsh, since: float = 0.0) -> bool:
-    return await growth_review.run(
-        lambda prompt: maintenance_turn(dsh, OWNER_CHAT_KEY, prompt, task="review"),
-        since=since,
-    )
-
-
-async def persona_review_loop(dsh: Dsh) -> None:
-    await asyncio.sleep(420)
-    while True:
-        try:
-            state = growth_review.load_state()
-            last = float(state.get("last_run") or 0)
-            # 5 天一次，每次看全这几天，不按条数截
-            days = max(1, int(review_cfg().get("days", 5)))
-            if time.time() - last >= days * 86400:
-                await run_persona_review(dsh, since=last)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("人格复盘失败：%s", exc)
-        await asyncio.sleep(600)
+# 人格复盘（persona_review_loop）也一样：候选由 service/tasks/review.py 产，
+# 面板上逐条确认。桥接这边不留任何复盘逻辑。
 
 
 INJECT_FILE = DSH_HOME / "qq-inject.jsonl"
@@ -2763,9 +2736,8 @@ async def run() -> None:
     onebot = OneBot()
     asyncio.create_task(inject_watch(dsh, onebot))
     asyncio.create_task(group_proactive_loop(dsh, onebot))
-    asyncio.create_task(persona_review_loop(dsh))
-    # 画像刷新的闹钟已经搬进服务端 scheduler（_tick_profile），
-    # 这边不再起循环 —— 它本来就不是桥接该管的事。
+    # 画像刷新、风格复盘、关系复盘、人格复盘的闹钟都已经在服务端
+    # scheduler 里了，这边不再起任何复盘循环 —— 那本来就不是桥接的事。
     asyncio.create_task(qzone_loop(dsh, onebot))
     asyncio.create_task(memory_batch_loop())
     asyncio.create_task(core_review_loop())

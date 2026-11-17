@@ -1,39 +1,23 @@
-"""人格路由逻辑：读写与重要的事同步。"""
+"""人格路由逻辑：读写。"""
 from __future__ import annotations
-
-import os
-import re
 
 
 def get_persona(store) -> dict:
     return store.get_persona()
 
 
-def set_persona(store, lock, body: dict, important_file: str) -> dict:
-    """设置页保存。两半都能写；没传的字段保持原值。"""
+def set_persona(store, lock, body: dict) -> dict:
+    """设置页保存。两半都能写；没传的字段保持原值。
+
+    关系两节不在这里 —— 它们住在 relationship 表，由关系复盘和
+    /relationship/append 写。
+    """
     constitution = body.get("constitution")
     self_model = body.get("self_model")
     if constitution is None and self_model is None:
         raise ValueError("constitution/self_model both empty")
     with lock:
-        data = store.set_persona(
+        return store.set_persona(
             constitution=None if constitution is None else str(constitution),
             self_model=None if self_model is None else str(self_model),
         )
-    if constitution is not None:
-        match = re.search(r"<!-- important:begin -->(.*?)<!-- important:end -->", str(constitution), re.S)
-        if match:
-            items = [
-                line[2:].strip()
-                for line in match.group(1).splitlines()
-                if line.strip().startswith("- ")
-            ]
-            try:
-                folder = os.path.dirname(important_file)
-                if folder:
-                    os.makedirs(folder, exist_ok=True)
-                with open(important_file, "w", encoding="utf-8") as handle:
-                    handle.write("# 非常重要的事\n\n" + "\n".join(f"- {x}" for x in items) + ("\n" if items else ""))
-            except OSError:
-                pass
-    return data

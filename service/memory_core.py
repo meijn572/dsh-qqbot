@@ -216,6 +216,18 @@ def _title_score(query: str, title: str) -> float:
     return float(difflib.SequenceMatcher(None, q, t).ratio())
 
 
+_BOND_DATE = re.compile(r"^-\s*\d{4}-\d{2}-\d{2}\s+")
+
+
+def _bond_key(line: str) -> str:
+    """去重用的键：剥掉「- 2026-11-17 」这个日期前缀。
+
+    同一条约定隔几天又被提一次，日期不同但说的是同一件事 ——
+    带着日期比就永远比不重，bond 会一条条堆起来。
+    """
+    return _BOND_DATE.sub("- ", str(line or "").strip()).strip()
+
+
 class MemoryStore:
     def __init__(self, db_path: str | Path, schema_path: str | Path | None = None):
         self.path = str(db_path)
@@ -1658,6 +1670,44 @@ class MemoryStore:
         )
         self.conn.commit()
         return {"slot": slot, "text": str(text or ""), "updated_at": now}
+
+    def append_relationship(self, slot: str, lines, *, dry_run: bool = False) -> tuple[str, int]:
+        """往一节末尾追加几行，已有的一个字不动。返回 (新正文, 真加了几条)。
+
+        只给 bond 用：recent 是「会变的」，每次整段重写；bond 是「攒下来的」，
+        只增不改。所以追加这一步必须由代码做 —— 让模型重写整段，
+        它就可能悄悄把旧条目改掉或删掉。
+
+        去重不看日期：同一条约定隔几天又被提一次，日期不同但说的是同一件事，
+        所以比较的是剥掉开头「- 2026-11-17 」之后的内容。
+
+        dry_run 只算不写，给关系复盘的预演用。
+        """
+        slot = str(slot or "").strip()
+        if slot not in self.RELATIONSHIP_SLOTS:
+            raise ValueError(f"未知的关系槽位：{slot}")
+        old = str(self.get_relationship_slot(slot)["text"] or "")
+        existing = [line for line in old.splitlines() if line.strip()]
+        seen = {_bond_key(line) for line in existing}
+        out = list(existing)
+        added = 0
+        for item in lines or []:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            line = text if text.startswith("- ") else "- " + text
+            key = _bond_key(line)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(line)
+            added += 1
+        if not added:
+            return old, 0
+        new_text = "\n".join(out)
+        if not dry_run:
+            self.set_relationship_slot(slot, new_text)
+        return new_text, added
 
     def set_relationship(self, summary: str, evidence_ids: list[int] | None = None) -> dict:
         """写今天那一行的 relationship 列。"""

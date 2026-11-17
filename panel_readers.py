@@ -4,6 +4,7 @@ import json
 import os
 import re
 import socket
+import urllib.error
 import urllib.request
 import sqlite3
 import time
@@ -367,6 +368,13 @@ def cmem_post(path: str, body: dict) -> dict:
                                      headers={"Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(req, timeout=8) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # 服务端的错误原因在响应体里，别只把「HTTP Error 400」抛给面板
+        try:
+            detail = json.loads(exc.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            detail = {}
+        return {"ok": False, "error": str(detail.get("error") or exc)}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
 
@@ -436,19 +444,25 @@ def review_apply(proposal_id: str) -> dict:
         text = str((ops[0] if ops else {}).get("text") or "").strip()
         if not text:
             return {"ok": False, "error": "约定为空"}
-        result = cmem_post("/persona/important", {"action": "add", "item": text})
+        # 约定是「攒下来的」，进「我们之间」那一节，只增不改。
+        # 以前这里写的是核心设定里的「非常重要的事」段，那段已经没了。
+        line = f"{time.strftime('%Y-%m-%d')} {text}"
+        result = cmem_post("/relationship/append", {"slot": "bond", "text": line})
         if not result.get("ok"):
             return {"ok": False, "error": result.get("error") or "写入失败"}
         growth_review.set_status(proposal_id, "applied")
         return {"ok": True, "target": target}
-    if target not in ("preference", "judgment", "relationship", "weakness"):
+    if target == "relationship":
+        # 关系两节归关系复盘（service/tasks/relationship.py）管，
+        # 它每 12 小时整段重写「最近关系」。这里再写一遍就是第二份。
+        return {"ok": False, "error": "「最近关系」归关系复盘管，这条候选请忽略"}
+    if target not in ("preference", "judgment", "weakness"):
         return {"ok": False, "error": "未知目标"}
     persona = cmem_get("/persona")
     constitution = str(persona.get("constitution") or "")
     heading = {
         "preference": "## 偏好",
         "judgment": "## 价值取向",
-        "relationship": "## 最近关系",
         "weakness": "## 弱点",
     }[target]
     try:

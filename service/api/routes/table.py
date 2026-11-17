@@ -13,7 +13,7 @@ POST_ROUTES = {
     "/config": "_set_config",
     "/state": "_set_state",
     "/persona": "_set_persona",
-    "/persona/important": "_set_important",
+    "/relationship/append": "_append_relationship",
     "/extract": "_extract",
     "/memes": "_post_meme",
     "/memes/used": "_post_meme_used",

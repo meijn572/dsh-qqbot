@@ -172,7 +172,7 @@
    "quotes": false,
    "max_chars": 18000
   },
-  "important": {
+  "relationship": {
    "L1": 30,
    "L3": 20,
    "recent": 80,

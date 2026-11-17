@@ -285,7 +285,7 @@ FALLBACK_LIMITS = {
     "review":    {"L1": 300, "L3": 200, "recent": 30, "quotes": False, "max_chars": 24000},
     "style":     {"L1": 30, "L3": 20, "recent": 60, "quotes": True, "max_chars": 12000},
     "profile":   {"L1": 90, "L3": 50, "recent": 20, "quotes": False, "max_chars": 18000},
-    "important": {"L1": 30, "L3": 20, "recent": 80, "quotes": False, "max_chars": 10000},
+    "relationship": {"L1": 30, "L3": 20, "recent": 80, "quotes": False, "max_chars": 10000},
 }
 
 
@@ -491,8 +491,14 @@ def recipe_profile(store, body: dict, embedder=None) -> dict:
     return _finish(_persona_with_evidence(store, body, "profile", expand=False))
 
 
-def recipe_important(store, body: dict, embedder=None) -> dict:
-    return _finish(_persona_with_evidence(store, body, "important", expand=False))
+def recipe_relationship(store, body: dict, embedder=None) -> dict:
+    """关系复盘的素材：人格（含关系两节）+ 这两天的记录 + 原话。
+
+    名字原来是 important —— 那时候它喂的是「重要的事」那条线。
+    那条线改成关系复盘之后，预算键和配方名一起改了，
+    不然 config 里的 budget.relationship 找不到人读。
+    """
+    return _finish(_persona_with_evidence(store, body, "relationship", expand=False))
 
 
 def recipe_diary(store, body: dict, embedder=None) -> dict:
@@ -685,7 +691,7 @@ RECIPES = {
     "review": recipe_review,
     "style": recipe_style,
     "profile": recipe_profile,
-    "important": recipe_important,
+    "relationship": recipe_relationship,
     "evidence": recipe_evidence,
     "recall": recipe_recall,
     "recent": recipe_recent,

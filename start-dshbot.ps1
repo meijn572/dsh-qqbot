@@ -68,6 +68,12 @@ if (-not (Get-NetTCPConnection -LocalPort $cmemPort -State Listen -ErrorAction S
     $env:CMEM_LLM_MODEL = "deepseek-chat"
     $env:CMEM_EXTRACT = "1"
     $env:CMEM_INJECT_PATH = "$dshHome\qq-inject.jsonl"
+    # 任务的节流读 CMEM_MAIN_CONFIG（schedule / budget），
+    # 写提议读 DSH_HOME（persona-roles/state）。两个都不设就会静默退回
+    # 代码里的兜底值 —— 关系复盘按 24 小时跑、风格提议落到数据目录旁边，
+    # 都是「看起来在跑、其实没照配置走」那类问题。
+    $env:DSH_HOME = $dshHome
+    $env:CMEM_MAIN_CONFIG = "$botDir\config.json"
     Start-Process -FilePath $svcPy -ArgumentList "$svcDir\server.py" -WorkingDirectory $svcDir `
         -RedirectStandardOutput "$svcData\cmem.out" `
         -RedirectStandardError "$svcData\cmem.err" -WindowStyle Hidden
