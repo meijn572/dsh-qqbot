@@ -185,8 +185,24 @@ CREATE TABLE IF NOT EXISTS diary (
   text       TEXT NOT NULL DEFAULT '',  -- 今天怎么样了
   changes    TEXT NOT NULL DEFAULT '',  -- 最近在变什么
   open_questions TEXT NOT NULL DEFAULT '', -- 还没想清
-  relationship TEXT NOT NULL DEFAULT '', -- 最近我们是什么样子
+  relationship TEXT NOT NULL DEFAULT '', -- 废弃：关系已挪去 relationship 表
   created_at REAL NOT NULL DEFAULT 0
+);
+
+-- ---------------------------------------------------------------------------
+-- 关系：不人格的一部分，单独存
+--
+--   recent  最近关系    会变的：这段关系现在什么样子，整段重写
+--   bond    我们之间    攒下来的：发生过什么、定下过什么，只增不改
+--
+-- 原来这两节写在 persona.constitution 里，跟着人格段走。
+-- 但它们讲的是「我和他之间」，不是「我是谁」，而且一个天天变、
+-- 一个几乎不变，混在人格里会互相干扰。
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS relationship (
+  slot       TEXT PRIMARY KEY,          -- recent / bond
+  text       TEXT NOT NULL DEFAULT '',
+  updated_at REAL NOT NULL DEFAULT 0
 );
 
 -- ---------------------------------------------------------------------------

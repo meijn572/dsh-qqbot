@@ -448,7 +448,7 @@ def review_apply(proposal_id: str) -> dict:
     heading = {
         "preference": "## 偏好",
         "judgment": "## 价值取向",
-        "relationship": "## 我们怎么对彼此",
+        "relationship": "## 最近关系",
         "weakness": "## 弱点",
     }[target]
     try:
@@ -698,7 +698,9 @@ def _render_links(constitution: str) -> str:
 
 
 SELF_SECTIONS = ("我是谁", "表现", "偏好", "价值取向", "弱点")
-OTHER_SECTIONS = ("我们怎么过", "我们怎么对彼此", "我们之间有什么")
+# 面板按这两节展示「我和他」那半块。顺序：会变的在前，攒下来的在后。
+OTHER_SECTIONS = ("最近关系", "我们之间")   # 已搬去 relationship 表，面板改读那边
+RELATIONSHIP_SLOTS = (("recent", "最近关系"), ("bond", "我们之间"))
 
 
 def _split_constitution(text: str) -> dict[str, str]:
@@ -730,12 +732,15 @@ def persona_payload() -> dict:
     text = display
     # 面板按「我自己 / 我和他」两大块展示，每块里再分小节
     parts = _split_constitution(display)
+    rel_nodes = persona.get("relationship") or {}
     blocks = {
         "self": [{"title": k, "body": parts.get(k, "")}
                  for k in SELF_SECTIONS if parts.get(k)],
+        # 关系两节不在 constitution 里了，从 /persona 的 relationship 字段取
         "other": ([{"title": "我眼中的他", "body": str(persona.get("user_profile") or "")}]
-                  + [{"title": k, "body": parts.get(k, "")}
-                     for k in OTHER_SECTIONS if parts.get(k)]),
+                  + [{"title": label, "body": str((rel_nodes.get(slot) or {}).get("text") or "")}
+                     for slot, label in RELATIONSHIP_SLOTS
+                     if str((rel_nodes.get(slot) or {}).get("text") or "").strip()]),
     }
     try:
         rel = cmem_get("/state") or {}

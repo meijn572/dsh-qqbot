@@ -253,14 +253,24 @@ def expand_persona_links(store, constitution: str) -> str:
 
 
 def persona_block(store, *, expand: bool = False) -> dict[str, str]:
-    """人格三个视图：原文、拼接好的文本、展开来源的版本。"""
+    """人格三个视图：原文、拼接好的文本、展开来源的版本。
+
+    关系两节从 relationship 表单独取，拼在人格后面 —— 它们不算人格，
+    但说话时要看得到。
+    """
     constitution, profile = persona_raw(store)
     expanded = expand_persona_links(store, constitution) if expand else constitution
+    try:
+        relationships = store.get_relationships()
+    except Exception:  # noqa: BLE001
+        relationships = {}
     return {
         "constitution": expanded,
         "profile": profile,
+        "relationship": relationships,
         "persona": render_persona(
-            strip_persona_links(expanded) if not expand else expanded, profile),
+            strip_persona_links(expanded) if not expand else expanded, profile,
+            relationships),
     }
 
 

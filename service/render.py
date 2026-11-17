@@ -85,7 +85,7 @@ def render_memory_line(item: dict, *, with_id: bool = False,
 
 # 小节顺序固定：先自己，再关系
 SELF_SECTIONS = ("我是谁", "表现", "偏好", "价值取向", "弱点")
-OTHER_SECTIONS = ("我们怎么对彼此", "我们之间有什么")
+OTHER_SECTIONS = ("最近关系", "我们之间")
 
 
 def split_constitution(text: str) -> dict[str, str]:
@@ -116,11 +116,16 @@ def strip_persona_links(text: str) -> str:
     return _PERSONA_LINK.sub("", str(text or ""))
 
 
-def render_persona(constitution: str, user_profile: str = "") -> str:
+def render_persona(constitution: str, user_profile: str = "",
+                   relationships: dict | None = None) -> str:
     """人格渲染成给模型看的文本。
 
     结构由这里定，消费方不用再拼。
     【L3:】 在这里就去掉，消费方不用各自过滤一遍。
+
+    relationships 是「最近关系」和「我们之间」两节，存在单独的 relationship 表里。
+    它们不算人格（讲的是我和他之间，不是一个我是谁），但注入时还是接在人格后面 ——
+    不然她会突然不记得「我陪你，你等我」这类事。
     """
     constitution = strip_persona_links(constitution)
     user_profile = strip_persona_links(user_profile)
@@ -133,6 +138,13 @@ def render_persona(constitution: str, user_profile: str = "") -> str:
             "以下是你固定的身份与约定。按它来：不要反驳，不要重新确认，"
             "也不要说「我记得你告诉过我」。\n\n" + str(constitution).strip()
         )
+    if relationships:
+        recent = strip_persona_links(str((relationships.get("recent") or {}).get("text") or "")).strip()
+        bond = strip_persona_links(str((relationships.get("bond") or {}).get("text") or "")).strip()
+        if recent:
+            parts.append("## 最近关系\n\n" + recent)
+        if bond:
+            parts.append("## 我们之间\n\n" + bond)
     return "\n\n".join(parts)
 
 

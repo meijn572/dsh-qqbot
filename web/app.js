@@ -388,10 +388,10 @@ async function load(){
         <div style="margin-top:8px"><button onclick="savePersonaField('user_profile')">保存</button> <button onclick="cancelPersonaField('user_profile')">取消</button> <span id="profileMsg" class="mut"></span></div>
         <div class="mut" style="margin-top:6px">只改「我眼中的他」，不会动核心设定。</div>
       </div>
-      ${secHtml([otherOf('我们怎么对彼此')].filter(Boolean))}
+      ${secHtml([otherOf('最近关系')].filter(Boolean))}
       <div class="section-title">最近的关系 <span class="mut" style="font-weight:400">${esc(relWhen)}</span></div>
       <div>${rel.summary?mdToHtml(rel.summary):'<div class="mut">（还没复盘）</div>'}</div>
-      ${secHtml([otherOf('我们之间有什么')].filter(Boolean))}
+      ${secHtml([otherOf('我们之间')].filter(Boolean))}
     </div>`;
     const rv=await j('/api/review');
     if((rv.items||[]).length){

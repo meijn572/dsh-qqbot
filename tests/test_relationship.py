@@ -1,4 +1,9 @@
-"""关系状态：模型写 stage/summary，L3 只存一句关系影响。"""
+"""关系状态：从人格里拆出来了，存在独立的 relationship 表。
+
+两节：
+    recent  最近关系   会变的，整段重写
+    bond    我们之间   攒下来的，只增不改
+"""
 import os
 import tempfile
 import time
@@ -17,15 +22,31 @@ class RelationshipTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_summary(self):
-        # 关系状态现在存在中间层的日记里，每天一行，不再单独存表
-        self.store.set_relationship("最近更放松了，会主动说自己的状态。", [1, 2])
+        # 关系不再是日记的附列，单独一张表
+        self.store.set_relationship_slot("recent", "最近更放松了，会主动说自己的状态。")
         rel = self.store.get_relationship()
         self.assertIn("更放松", rel["summary"])
-        self.assertTrue(rel["date"], "应该带上日期，说明来自日记")
+        self.assertTrue(rel["date"], "应该带上日期，来自 updated_at")
         row = self.store.conn.execute(
-            "SELECT relationship FROM diary WHERE date=?", (rel["date"],)
+            "SELECT text FROM relationship WHERE slot='recent'"
         ).fetchone()
-        self.assertIn("更放松", row["relationship"])
+        self.assertIn("更放松", row["text"])
+
+    def test_two_slots_independent(self):
+        self.store.set_relationship_slot("recent", "这两天他话少。")
+        self.store.set_relationship_slot("bond", "他说「我陪你，你等我」。")
+        got = self.store.get_relationships()
+        self.assertIn("话少", got["recent"]["text"])
+        self.assertIn("我陪你", got["bond"]["text"])
+        # 各自独立，不互相覆盖
+        self.store.set_relationship_slot("recent", "今天聊得挺开。")
+        got = self.store.get_relationships()
+        self.assertIn("聊得挺开", got["recent"]["text"])
+        self.assertIn("我陪你", got["bond"]["text"])
+
+    def test_unknown_slot_rejected(self):
+        with self.assertRaises(ValueError):
+            self.store.set_relationship_slot("nope", "x")
 
     def test_no_stage_field(self):
         rel = self.store.get_relationship()
@@ -65,3 +86,4 @@ class RelationshipTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

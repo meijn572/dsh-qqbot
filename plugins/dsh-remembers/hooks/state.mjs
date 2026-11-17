@@ -78,16 +78,12 @@ export function renderState(state, prev, proactive, thinkCn) {
     }
   }
 
-  // ---------- 7. 关系状态（变了才加） ----------
-  const rel = state.relationship || {};
-  if (rel.summary) {
-    const stText = rnd.relationship || `最近我们的关系：${rel.summary}`;
-    const stHash = hash(stText);
-    if (hashes.stage !== stHash) {
-      hashes.stage = stHash;
-      blocks.push(stText);
-    }
-  }
+  // ---------- 7. 关系状态 ----------
+  // 撤掉了。关系两节已经从人格挪进 relationship 表，但注入时仍然接在人格段后面
+  // （见 render_persona），所以她已经每轮都看得到。这里再塞一遍就是同一段内容说两次。
+  //
+  // 原来这里走的是 /state 的 relationship.summary —— 那份读的是 diary 表最后一条，
+  // 日记停写后就冻在 11-15，和人格里的那份还可能不一致。
 
   // ---------- 7.5 思考链语言（每轮都提醒） ----------
   // 系统提示词里那条权重不够（实测模型照旧英文推理），所以每轮在消息里再钉一次。
