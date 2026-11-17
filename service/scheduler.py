@@ -98,6 +98,8 @@ class Scheduler:
             changed = True
         if self._tick_style(st, now):
             changed = True
+        if self._tick_relationship(st, now):
+            changed = True
 
         if changed:
             self._save_state(st)
@@ -174,6 +176,22 @@ class Scheduler:
         threading.Thread(target=self._post, args=("/task/style", {}),
                          name="dsh-style", daemon=True).start()
         _log("style: poke")
+        return True
+
+    def _tick_relationship(self, st: dict, now: float) -> bool:
+        """每 2 小时叫一次 /task/relationship，节流在那边（meta + hours）。
+
+        它要重写「最近关系」那节，而那一节决定她此刻用什么姿态接话 ——
+        所以探测频率比 profile/style 密一点，状态旧了能早点换。
+        空探很便宜，只读 meta。
+        """
+        last = float(st.get("relationship_poke") or 0)
+        if now - last < 2 * 3600:
+            return False
+        st["relationship_poke"] = now
+        threading.Thread(target=self._post, args=("/task/relationship", {}),
+                         name="dsh-relationship", daemon=True).start()
+        _log("relationship: poke")
         return True
 
     # ---------- 读配置 ----------

@@ -21,6 +21,7 @@ import time
 TASKS = {
     "profile": "tasks.profile",
     "style": "tasks.style",
+    "relationship": "tasks.relationship",
 }
 
 

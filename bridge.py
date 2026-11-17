@@ -83,7 +83,6 @@ from qqbot.domains.media.meta import apply_record as apply_sticker_meta
 from qqbot.domains.media.meta import lookup_ref as sticker_lookup_ref
 from qqbot.domains.media.stickers import collect_sticker
 from qqbot.domains.growth import review as growth_review
-from qqbot.domains.growth import important as growth_important
 from qqbot.domains.growth import diary as growth_diary
 from qqbot.domains.group.slang import (
     GROUP_LOG_DIR,
@@ -1592,14 +1591,6 @@ async def activity_sid(dsh: Dsh, task: str = "default") -> str:
     return await task_sid(dsh, ACTIVITY_SESSION, "activity", task)
 
 
-IMPORTANT_BEGIN = "<!-- persona-important:begin -->"
-IMPORTANT_END = "<!-- persona-important:end -->"
-IMPORTANT_USER_BEGIN = "<!-- user-important:begin -->"
-IMPORTANT_USER_END = "<!-- user-important:end -->"
-IMPORTANT_STORE = DSH_HOME / "persona-roles" / "state" / "important.json"
-IMPORTANT_MAX = 8
-
-
 def review_cfg() -> dict:
     merged = {"enabled": True}
     merged.update((CONFIG.get("schedule") or {}).get("persona_review") or {})
@@ -2715,17 +2706,6 @@ async def qzone_loop(dsh: Dsh, onebot: OneBot) -> None:
         lambda: [],
     )
 
-async def important_check_loop(dsh: Dsh) -> None:
-    await growth_important.loop(
-        lambda prompt: maintenance_turn(dsh, OWNER_CHAT_KEY, prompt, task="important"),
-        sched("important_check") or {},
-    )
-
-
-async def important_file_loop(dsh: Dsh) -> None:
-    await growth_important.file_loop()
-
-
 async def core_review_loop() -> None:
     """到期就跑；服务端按 schedule.core_review.days 节流。"""
     await asyncio.sleep(120)
@@ -2787,8 +2767,6 @@ async def run() -> None:
     # 画像刷新的闹钟已经搬进服务端 scheduler（_tick_profile），
     # 这边不再起循环 —— 它本来就不是桥接该管的事。
     asyncio.create_task(qzone_loop(dsh, onebot))
-    asyncio.create_task(important_check_loop(dsh))
-    asyncio.create_task(important_file_loop(dsh))
     asyncio.create_task(memory_batch_loop())
     asyncio.create_task(core_review_loop())
     asyncio.create_task(observation_archive_loop())

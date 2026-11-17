@@ -128,13 +128,6 @@
   "persona_review": {
    "days": 5
   },
-  "important_check": {
-   "enabled": true,
-   "hours": [
-    10,
-    22
-   ]
-  },
   "memory_batch": {
    "every_minutes": 5
   },
@@ -145,6 +138,9 @@
    "enabled": false,
    "hour": 22,
    "min_messages": 30
+  },
+  "relationship": {
+   "hours": 12
   }
  },
  "_doc_3b": "一次取多少（直接影响 token 花费）",
