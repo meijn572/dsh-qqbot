@@ -47,6 +47,12 @@ TAG_WEIGHT = 1.5          # 标签词在倒排里的权重（换个说法主要�
 FOCUS_BOOST = 4.0         # 最新用户输入的额外倍数（合计 5 倍）
 BM25_SATURATION = 3.0     # BM25 绝对分 → [0,1) 的饱和常数，不依赖同批最大值
 
+# 难忘度：0–1，换了半衰期。两层的「中性点」不一样：
+#   L3   0.5 = 判了个中等（模型的尺子上 0.5 就是中间）
+#   L1   没判定时是 NULL，按 0.2 算 —— 碎片本来就是最低那档
+# 这样「被某条 L3 吸收」一定比「没人要的碎片」活得久（0.3 的 L3 → 24 天 > 21 天）。
+MEMO_UNDECIDED_L1 = 0.2
+
 # 召回之后的「回温」，两层：
 #
 #   永久层  锚点往前挪一点 —— 想起过的东西没那么生。单次 +0.15，上限 0.70。
@@ -161,7 +167,7 @@ class MemoryInput:
     emotion_arousal: float | None = None
     ask_him: str = ""
     source_activity_id: int | None = None
-    memorability: float = 0.5
+    memorability: float | None = None   # None = 没判定过（L1 按底 0.2 算半衰期）
     dominant: str = ""
     last_recalled_at: float | None = None
     anchor_at: float | None = None
@@ -237,6 +243,27 @@ def _title_score(query: str, title: str) -> float:
 
 
 _BOND_DATE = re.compile(r"^-\s*\d{4}-\d{2}-\d{2}\s+")
+
+
+def _clamp_memo(value) -> float | None:
+    """难忘度：None 就是「没判定过」，不要偷偷变成 0.5。"""
+    if value is None:
+        return None
+    try:
+        return max(0.0, min(1.0, float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _memo_or_default(tier: str, value) -> float:
+    """算半衰期时用的难忘度：没判定时按各层的底算。
+
+    L1 的底是 0.2（碎片），L3 的底是 0.5（它那把尺子的中间）。
+    """
+    memo = _clamp_memo(value)
+    if memo is not None:
+        return memo
+    return MEMO_UNDECIDED_L1 if str(tier).upper() == "L1" else 0.5
 
 
 def _bond_key(line: str) -> str:
@@ -578,7 +605,7 @@ class MemoryStore:
                 item.emotion_valence,
                 item.emotion_arousal,
                 str(item.ask_him or "")[:500],
-                max(0.0, min(1.0, float(item.memorability if item.memorability is not None else 0.5))),
+                _clamp_memo(item.memorability),
                 str(item.dominant or "")[:40],
                 item.last_recalled_at,
                 item.anchor_at,
@@ -586,7 +613,7 @@ class MemoryStore:
                 int(item.recall_count or 0),
                 item.stability_days if item.stability_days is not None else (
                     (TIER_HALF_LIFE.get(item.tier) or 0) *
-                    (0.5 + max(0.0, min(1.0, float(item.memorability if item.memorability is not None else 0.5)))) *
+                    (0.5 + _memo_or_default(item.tier, item.memorability)) *
                     (2.0 if item.tier == "L3" and str(item.thread_status or "") == "open" else 1.0)
                     if item.tier in ("L1", "L3") else None
                 ),
@@ -747,6 +774,46 @@ class MemoryStore:
                 "recall_count=?, stability_days=? WHERE id=?",
                 (now, anchor_new, now + RECALL_WINDOW,
                  int(row["recall_count"] or 0) + 1, span_new, int(row["id"])),
+            )
+            changed += 1
+        if changed:
+            self.conn.commit()
+            self._invalidate_caches()
+        return changed
+
+    def inherit_memorability(self, mem_ids: Sequence[int], memo,
+                             now: float | None = None) -> int:
+        """被 L3 事件吸收的 L1，继承那条事件的难忘度。只升不降。
+
+        为什么是继承而不是自己判：一条便签只看得到一段对话，它判断不了
+        「这件事后来还记不记得住」；L3 是在事件层面判的，那个数才靠谱。
+
+        L1 没判定过（NULL）按 0.2 的底起算，所以哪怕事件只给了 0.3，
+        这条便签也会比「没人要的碎片」活得久一点（24 天 vs 21 天）。
+        """
+        memo = _clamp_memo(memo)
+        if memo is None or not mem_ids:
+            return 0
+        ids = [int(x) for x in dict.fromkeys(mem_ids or []) if int(x or 0) > 0]
+        if not ids:
+            return 0
+        base = float(TIER_HALF_LIFE.get("L1") or 30.0)
+        want = base * (0.5 + memo)
+        marks = ",".join("?" for _ in ids)
+        rows = self.conn.execute(
+            f"SELECT id,tier,memorability,stability_days,recall_count,anchor_at "
+            f"FROM memory WHERE id IN ({marks})", ids).fetchall()
+        changed = 0
+        for row in rows:
+            if str(row["tier"]) != "L1":
+                continue
+            cur = _clamp_memo(row["memorability"])
+            if cur is not None and memo <= cur:
+                continue      # 只升不降：已经被更难忘的事件定过
+            span = max(float(row["stability_days"] or 0.0), want)
+            self.conn.execute(
+                "UPDATE memory SET memorability=?, stability_days=? WHERE id=?",
+                (memo, span, int(row["id"])),
             )
             changed += 1
         if changed:
@@ -2603,6 +2670,10 @@ class MemoryStore:
                 "tags": json.loads(r["tags"] or "[]"),
                 "ts": r["ts"],
                 "half_life_days": r["half_life_days"],
+                # 衰减状态也带走：只搬 text 的话，导回来那一刻所有条目的新近度
+                # 都按默认半衰期重算，排序就不一样了（test_transfer 会挂）。
+                "memorability": r["memorability"],
+                "stability_days": r["stability_days"],
                 "vec_b64": base64.b64encode(r["vec"]).decode("ascii") if r["vec"] else None,
                 "vec_dim": r["vec_dim"],
                 "vec_model": r["vec_model"],
@@ -2695,6 +2766,7 @@ class MemoryStore:
 
             explicit_id = int(rec["id"]) if (mode == "replace" and rec.get("id")) else None
             cols = ("tier, text, summary, source_ids, tags, ts, half_life_days, "
+                    "memorability, stability_days, "
                     "vec, vec_dim, vec_model, created_at, updated_at")
             vals = (
                 str(rec.get("tier") or "L1"),
@@ -2704,6 +2776,9 @@ class MemoryStore:
                 json.dumps(list(tags), ensure_ascii=False),
                 ts,
                 half,
+                _clamp_memo(rec.get("memorability")),
+                (float(rec["stability_days"])
+                 if rec.get("stability_days") is not None else None),
                 vec_blob,
                 vec_dim,
                 rec.get("vec_model"),
@@ -2712,12 +2787,14 @@ class MemoryStore:
             )
             if explicit_id is not None:
                 cur = self.conn.execute(
-                    f"INSERT OR REPLACE INTO memory(id, {cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    f"INSERT OR REPLACE INTO memory(id, {cols}) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (explicit_id, *vals),
                 )
                 mem_id = explicit_id
             else:
-                cur = self.conn.execute(f"INSERT INTO memory({cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", vals)
+                cur = self.conn.execute(
+                    f"INSERT INTO memory({cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
                 mem_id = int(cur.lastrowid)
 
             self._index_terms(mem_id, text, rec.get("summary"), tags)

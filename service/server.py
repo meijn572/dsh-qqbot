@@ -2996,6 +2996,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             for tier, rid in ref_pairs:
                 store.link(int(target["id"]), rid, "derived_from", role_for.get(tier, "fact"))
+            # 被这条事件吸收的便签，继承它的难忘度（只升不降）
+            store.inherit_memorability(
+                [rid for tier, rid in ref_pairs if tier == "L1"], _memo(item))
             stats["updated"] += 1
 
         new_items = plan.get("new") if isinstance(plan.get("new"), list) else []
@@ -3035,6 +3038,8 @@ class Handler(BaseHTTPRequestHandler):
             ))
             for tier, rid in ref_pairs:
                 store.link(mid, rid, "derived_from", role_for.get(tier, "fact"))
+            store.inherit_memorability(
+                [rid for tier, rid in ref_pairs if tier == "L1"], _memo(item))
             stats["new"] += 1
 
         self._meta_set("l3_digest_at", f"{now:.3f}")
