@@ -162,6 +162,43 @@ async def run_round(deps: Deps) -> dict | None:
     with report.open("a", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
 
+    # 记账：这一轮算数了。少了这段，loop 那边的 rounds 永远不涨，
+    # daily_max 也就形同虚设。
+    state = load_aut_state()
+    today = time.strftime("%Y-%m-%d")
+    if state.get("date") != today:
+        state.update({"date": today, "rounds": 0, "shares": 0})
+    state["rounds"] = int(state.get("rounds", 0)) + 1
+    state["last_run"] = int(time.time())
+    recent_topics = list(state.get("recent_topics") or [])
+    recent_topics.append(round_topic)
+    state["recent_topics"] = recent_topics[-6:]
+    save_aut_state(state)
+
+    titles = "、".join(f"《{v.get('title')}》" for v in videos[:3]
+                       if isinstance(v, dict) and v.get("title"))
+    # 活动日志只记「她做了什么」，不顺手写 L3。
+    # B 站内容只走 L0 → L1 → L3 这一条链：L1 是筛子，
+    # 有感悟的那几轮自然会在 L3 批处理里被挑出来。
+    deps.log_activity(
+        "bili", f"刷了「{round_topic}」{titles}", thought,
+        summary=summary,
+    )
+    # 每轮都写 L0：B 站内容走和聊天一样的提炼管线。
+    # 11-13 那次重写把这几行一起删了，于是刷了四天一条 L0 都没有 ——
+    # 报告文件还在写，所以从外面看像是「还在刷但没产出」。
+    l0_bits = [f"刷了「{round_topic}」{titles}"]
+    if links:
+        l0_bits.append("链接：" + " ".join(links[:3]))
+    if summary:
+        l0_bits.append(summary[:600])
+    if thought:
+        l0_bits.append(f"我的反应：{thought[:300]}")
+    try:
+        deps.add_bili_l0("\n".join(l0_bits))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("自主刷写 L0 失败：%s", exc)
+
 
 def _active_block(cfg: dict, hour: int) -> dict | None:
     """当前小时属于哪个时段；blocks 存在时按 blocks 定义，允许中间留空。"""
