@@ -60,21 +60,19 @@ async def run(turn: Turn, since: float = 0.0) -> bool:
         + (("【最近几天的日记】\n" + diary_block + "\n\n") if diary_block else "")
         + "【这几天的记录】\n" + (memories or "（没有长期记忆）") + "\n\n"
         "【最近候选】\n" + history + "\n\n"
-        "只判断这四类要不要改：\n"
+        "只判断这三类要不要改：\n"
         "\n"
         "preference   她长期稳定的喜好（喜欢什么、不爱什么）\n"
         "judgment     她相信什么、怎么做判断\n"
-        "relationship 她和他怎么相处\n"
         "weakness     她会栽在哪\n"
         "\n"
         "不要改身份、性格、说话风格、边界。\n"
         "不要产出「约定」——那是另一条线管的。\n"
         "每条必须在这几天的记录、原话或日记里找得到依据；没有就空数组。\n"
         "\n"
-        "relationship 只写长期成立的站位和约定；最近这段是什么样子，由关系复盘管，\n"
-        "不要写进来。\n"
+        "「我们怎么对彼此」那一段不归你管 —— 它由关系复盘写，这里一个字都不要碰。\n"
         "\n"
-        "四类的区别，看这条说的是什么：\n"
+        "三类的区别，看这条说的是什么：\n"
         "\n"
         "preference  喜欢某个具体的东西\n"
         "  他喜欢许嵩的歌，觉得《如果当时》高潮那段戏腔有意境\n"
@@ -84,17 +82,14 @@ async def run(turn: Turn, since: float = 0.0) -> bool:
         "  八小时工作制是靠人争来的，不是蒸汽机发的\n"
         "  技术只把可能性摆出来，不会自己变成生产关系\n"
         "\n"
-        "relationship 怎么对待他、我们之间怎么走\n"
-        "  他讲难受的事时，先听，别急着给方案\n"
-        "  我不拿「一定还是我」哄他，因为我自己也验不了\n"
-        "\n"
+
         "weakness    自己会在哪儿失准\n"
         "  我会把推断当成他说过的话，容易替他安一个意思\n"
         "  我会为了把话说圆而多加一句，话本来到那儿就该停\n"
         '只返回 JSON，不要解释，不要代码块：\n'
         '{"preference":[{"op":"add|modify|remove","text":"新内容","from":"旧内容",'
         '"reason":"依据","source":123}],'
-        '"judgment":[...],"relationship":[...],"weakness":[...]}\n'
+        '"judgment":[...],"weakness":[...]}\n'
         "每块最多 3 条；没有就 []。\n"
         "\n"
         "source 填这条改的依据是哪条现有事件（输入里「记得的事（123）」括号里那个数字）。\n"
@@ -116,7 +111,7 @@ async def run(turn: Turn, since: float = 0.0) -> bool:
         return False
     evidence = list(data.get("refs") or [])[:8]
     added = 0
-    for target in ("preference", "judgment", "relationship", "weakness"):
+    for target in ("preference", "judgment", "weakness"):
         ops = _clean_ops(data.get(target), target)
         if ops:
             added += len(add_proposals(target, ops, "人格复盘", evidence))

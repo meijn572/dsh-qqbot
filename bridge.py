@@ -83,7 +83,6 @@ from qqbot.domains.media.meta import apply_record as apply_sticker_meta
 from qqbot.domains.media.meta import lookup_ref as sticker_lookup_ref
 from qqbot.domains.media.stickers import collect_sticker
 from qqbot.domains.growth import review as growth_review
-from qqbot.domains.growth import style as growth_style
 from qqbot.domains.growth import important as growth_important
 from qqbot.domains.growth import diary as growth_diary
 from qqbot.domains.group.slang import (
@@ -2633,28 +2632,14 @@ async def report_watch(dsh: Dsh, onebot: OneBot) -> None:
             log.warning("report watch err: %s", exc)
 
 
-STYLE_BEGIN = "<!-- style:begin -->"
-STYLE_END = "<!-- style:end -->"
-STYLE_PROPOSAL_FILE = DSH_HOME / "persona-roles" / "state" / "style-proposal.json"
-STYLE_STATE_FILE = DSH_HOME / "persona-roles" / "state" / "style-review-state.json"
-STYLE_DAYS = int(sched("style_review", "days", 3))
+# 风格那套（STYLE_BEGIN / STYLE_DAYS / style_block / 提议文件路径）跟着 style_review
+# 一起搬到后端了：提示词、取数、节流、写提议都在 service/tasks/style.py。
 REVIEW_HOUR = 7
 
 
 def is_review_hour() -> bool:
     """只有需要写「昨天」的任务（日记 / L2 复查）才挑这个点。"""
     return time.localtime().tm_hour == REVIEW_HOUR
-
-
-def style_block(constitution: str) -> str:
-    match = re.search(re.escape(STYLE_BEGIN) + r"(.*?)" + re.escape(STYLE_END), constitution or "", re.S)
-    return match.group(1).strip() if match else ""
-
-
-async def run_style_review(dsh: Dsh, chat_key: str) -> bool:
-    return await growth_style.run(
-        lambda prompt: maintenance_turn(dsh, chat_key, prompt, task="style"), chat_key
-    )
 
 
 async def run_persona_review(dsh: Dsh, since: float = 0.0) -> bool:
@@ -2676,28 +2661,6 @@ async def persona_review_loop(dsh: Dsh) -> None:
                 await run_persona_review(dsh, since=last)
         except Exception as exc:  # noqa: BLE001
             log.warning("人格复盘失败：%s", exc)
-        await asyncio.sleep(600)
-
-
-async def style_review_loop(dsh: Dsh) -> None:
-    await asyncio.sleep(300)
-    while True:
-        try:
-            if not STYLE_PROPOSAL_FILE.exists():
-                state = {}
-                if STYLE_STATE_FILE.exists():
-                    try:
-                        state = json.loads(STYLE_STATE_FILE.read_text(encoding="utf-8"))
-                    except Exception:  # noqa: BLE001
-                        state = {}
-                last = float(state.get("last_run") or 0)
-                if time.time() - last >= STYLE_DAYS * 86400:
-                    ok = await run_style_review(dsh, OWNER_CHAT_KEY)
-                    if ok:
-                        STYLE_STATE_FILE.write_text(json.dumps(
-                            {"last_run": int(time.time())}, ensure_ascii=False), encoding="utf-8")
-        except Exception as exc:  # noqa: BLE001
-            log.warning("style_review err: %s", exc)
         await asyncio.sleep(600)
 
 
@@ -2820,7 +2783,6 @@ async def run() -> None:
     onebot = OneBot()
     asyncio.create_task(inject_watch(dsh, onebot))
     asyncio.create_task(group_proactive_loop(dsh, onebot))
-    asyncio.create_task(style_review_loop(dsh))
     asyncio.create_task(persona_review_loop(dsh))
     # 画像刷新的闹钟已经搬进服务端 scheduler（_tick_profile），
     # 这边不再起循环 —— 它本来就不是桥接该管的事。

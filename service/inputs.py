@@ -392,9 +392,89 @@ def recipe_review(store, body: dict, embedder=None) -> dict:
 
 
 def recipe_style(store, body: dict, embedder=None) -> dict:
+    """风格复盘的素材。
+
+    不用 L1/L3 当背景 —— 那块 1.2 万字讲的是「发生过什么事」，
+    而判断「她打算怎么说话」要看原话。改成两块：
+
+        窗口      meta.style_review_at 以来（上次复盘的这三天）
+        锚点      这段时间里标了 behavior_relevant 的 L3，链出它的 L0 摘要
+                  放最前面，模型看到就知道去哪几段找，再看全量
+    """
+    import time as _time
+
     payload = _persona_with_evidence(store, body, "style", expand=False)
-    payload["blocks"]["material"] = payload["blocks"].get("evidence", "")
+    blocks = payload["blocks"]
+    # 共享构建器顺手带的 L1/L3 证据块这里用不上（风格看原话，不看提炼过的摘要）。
+    # 留着就是白发一次检索、白占内存，也会让 block 清单骗人 —— 收掉。
+    blocks.pop("evidence", None)
+    blocks.pop("memories", None)
+
+    # 当前风格段（constitution 里 <!-- style:begin --> 到 end 之间）
+    blocks["style"] = _style_block(str(blocks.get("constitution") or ""))
+
+    # 窗口：上次跑到现在。第一次跑（没游标）退 3 天。
+    now = _time.time()
+    since = float(body.get("since") or 0) or store.meta_get_float("style.last_run", 0.0)
+    if not since:
+        since = now - 3 * 86400
+    scope = str(body.get("scope") or "")
+    until = float(body.get("until") or 0) or now
+
+    # 这几天全部原话。三天也就两万来字，花钱有限，采样会漏掉表态。
+    quotes = rows(store, "L0", since=since, until=until, scope=scope,
+                  order="asc", limit=int(body.get("l0_limit") or 400),
+                  exclude_tags=['"bili"'])
+    blocks["recent"] = render_l0_recent(quotes)
+
+    # 锚点：标了 behavior_relevant 的事件，把它链到的 L0 摘句带出来
+    blocks["anchors"] = _behavior_anchors(store, since, until, scope)
     return _finish(payload)
+
+
+def _behavior_anchors(store, since: float, until: float, scope: str) -> str:
+    """这段时间里和「说话方式」有关的事件，每条带几句原话。"""
+    try:
+        hit = store.conn.execute(
+            "SELECT id, thread_title, summary, text FROM memory "
+            "WHERE tier='L3' AND behavior_relevant=1 AND ts>=? AND ts<? "
+            "ORDER BY ts DESC LIMIT 12",
+            (float(since), float(until)),
+        ).fetchall()
+    except Exception:  # noqa: BLE001
+        return ""
+
+    out: list[str] = []
+    for row in hit:
+        title = str(row["thread_title"] or "").strip()
+        body = str(row["summary"] or row["text"] or "").strip()
+        if not title and not body:
+            continue
+        head = f"- 「{title}」" if title else "- "
+        out.append(head + body[:400])
+        # 只摘 2 句原话，多了会把注意力从全量那部分拽回来
+        try:
+            quotes = store.conn.execute(
+                "SELECT m.text FROM memory_links l JOIN memory m ON m.id=l.parent_id "
+                "WHERE l.child_id=? AND m.tier='L0' ORDER BY m.ts ASC LIMIT 2",
+                (int(row["id"]),),
+            ).fetchall()
+        except Exception:  # noqa: BLE001
+            quotes = []
+        for q in quotes:
+            line = str(q["text"] or "").replace("\n", " ").strip()
+            if line:
+                out.append("    原话：" + line[:200])
+    return "\n".join(out)
+
+
+
+def _style_block(constitution: str) -> str:
+    """从核心设定里取出风格段。没有标记就返回空。"""
+    import re
+    match = re.search(r"<!-- style:begin -->(.*?)<!-- style:end -->",
+                      constitution or "", re.S)
+    return match.group(1).strip() if match else ""
 
 
 def recipe_profile(store, body: dict, embedder=None) -> dict:

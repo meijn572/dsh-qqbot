@@ -136,6 +136,7 @@ class MemoryInput:
     stale_at: float | None = None
     relationship_impact: str = ""
     insight_target: str = ""
+    behavior_relevant: int = 0
     emotion_label: str = ""
     emotion_valence: float | None = None
     emotion_arousal: float | None = None
@@ -329,7 +330,8 @@ class MemoryStore:
                                     # 没有它的时候同一句会在之后每条消息里重复好几天
                                     ("asked_at", "REAL DEFAULT NULL"),
                                     # insight_kind 的替代：me / us / none
-                        ("insight_target", "TEXT DEFAULT ''")]),
+                        ("insight_target", "TEXT DEFAULT ''"),
+        ("behavior_relevant", "INTEGER DEFAULT 0")]),
             ("diary", [("changes", "TEXT DEFAULT ''"),
                        ("open_questions", "TEXT DEFAULT ''"),
                        ("tasks", "TEXT DEFAULT ''"),
@@ -401,7 +403,7 @@ class MemoryStore:
         """管理用：列出记忆（按时间倒序），带 tier 过滤和关键词搜索。"""
         sql = ("SELECT id, tier, text, summary, tags, source_ids, source_status, "
                "thread_status, thread_title, thread_aliases, thread_opened_at, thread_last_seen_at, thread_closed_at, "
-               "stale_at, relationship_impact, insight_target, "
+               "stale_at, relationship_impact, insight_target, behavior_relevant, "
                "emotion_label, emotion_valence, emotion_arousal, ask_him, "
                "source_activity_id, "
                "memorability, dominant, last_recalled_at, active_until, recall_count, stability_days, "
@@ -445,6 +447,7 @@ class MemoryStore:
                 "stale_at": float(r["stale_at"]) if r["stale_at"] else None,
                 "relationship_impact": str(r["relationship_impact"] or ""),
                 "insight_target": str(r["insight_target"] or ""),
+            "behavior_relevant": int(r["behavior_relevant"] or 0),
                 "emotion_label": str(r["emotion_label"] or ""),
                 "emotion_valence": float(r["emotion_valence"]) if r["emotion_valence"] is not None else None,
                 "emotion_arousal": float(r["emotion_arousal"]) if r["emotion_arousal"] is not None else None,
@@ -509,7 +512,7 @@ class MemoryStore:
                thread_opened_at, thread_last_seen_at, thread_closed_at,
                stale_at,
                relationship_impact,
-               insight_target, source_activity_id,
+               insight_target, behavior_relevant, source_activity_id,
                emotion_label, emotion_valence, emotion_arousal,
                ask_him,
                memorability, dominant, last_recalled_at, active_until,
@@ -517,7 +520,7 @@ class MemoryStore:
                confidence, expires_at, l2_status, promoted_to,
                tags, ts, half_life_days,
                vec, vec_dim, vec_model, created_at, updated_at, user_id, scope)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 item.tier,
@@ -534,6 +537,7 @@ class MemoryStore:
                 item.stale_at,
                 str(item.relationship_impact or "")[:2000],
                 str(item.insight_target or "")[:20],
+                int(item.behavior_relevant or 0),
                 item.source_activity_id,
                 str(item.emotion_label or "")[:40],
                 item.emotion_valence,
@@ -727,7 +731,7 @@ class MemoryStore:
     def open_threads(self, limit: int = 10) -> list[dict]:
         rows = self.conn.execute(
             "SELECT id,tier,text,summary,thread_title,thread_aliases,thread_status,"
-            "thread_opened_at,thread_last_seen_at,thread_closed_at,source_ids,insight_target "
+            "thread_opened_at,thread_last_seen_at,thread_closed_at,source_ids,insight_target,behavior_relevant "
             "FROM memory WHERE tier='L3' AND thread_status='open' "
             "AND (merged_into IS NULL OR merged_into=0) "
             "ORDER BY thread_last_seen_at DESC, id DESC LIMIT ?",
@@ -769,7 +773,7 @@ class MemoryStore:
                 marks = ",".join("?" for _ in ids)
                 rows = self.conn.execute(
                     f"SELECT id,text,summary,thread_title,thread_aliases,thread_status,"
-                    f"thread_opened_at,thread_last_seen_at,thread_closed_at,source_ids,insight_target "
+                    f"thread_opened_at,thread_last_seen_at,thread_closed_at,source_ids,insight_target,behavior_relevant "
                     f"FROM memory WHERE id IN ({marks}) AND tier='L3' "
                     f"AND (merged_into IS NULL OR merged_into=0)",
                     ids,
@@ -910,7 +914,8 @@ class MemoryStore:
                       dominant: str | None = None,
                       aliases: Sequence[str] | None = None,
                       status_reason: str | None = None,
-                      insight_target: str | None = None) -> bool:
+                      insight_target: str | None = None,
+                      behavior_relevant: int | None = None) -> bool:
         now = time.time()
         row = self.conn.execute(
             "SELECT source_ids,source_status,thread_status,thread_opened_at,thread_aliases,"
@@ -943,12 +948,20 @@ class MemoryStore:
         new_target = str(insight_target or "").strip()
         if new_target:
             current_target = new_target[:20]
+        # behavior_relevant 只有明确传 1/0 才覆盖 —— 没传就保持原值，
+        # 免得一次不带这个字段的更新把已经标好的清掉。
+        if behavior_relevant is None:
+            style_sql = "behavior_relevant=behavior_relevant, "
+            style_args: tuple = ()
+        else:
+            style_sql = "behavior_relevant=?, "
+            style_args = (1 if int(behavior_relevant) else 0,)
         self.conn.execute(
             "UPDATE memory SET summary=?, text=?, source_ids=?, thread_aliases=?, source_status=?, "
             "thread_status=?, thread_last_seen_at=?, thread_closed_at=?, "
             "relationship_impact=COALESCE(?, relationship_impact), "
             "memorability=COALESCE(?, memorability), dominant=COALESCE(?, dominant), "
-            "insight_target=?, "
+            "insight_target=?, " + style_sql +
             "status_reason=COALESCE(?, status_reason), "
             "stability_days=CASE WHEN ? IS NULL THEN stability_days "
             "ELSE (? + 0.5) * COALESCE(half_life_days, 90.0) END, "
@@ -961,6 +974,7 @@ class MemoryStore:
                 relationship_impact,
                 memorability, dominant,
                 current_target,
+                *style_args,
                 status_reason,
                 memorability, memorability,
                 now, int(mem_id),
@@ -1918,6 +1932,7 @@ class MemoryStore:
         return [{
             "id": int(r["id"]), "ts": float(r["ts"]), "text": r["text"],
             "insight_target": str(r["insight_target"] or ""),
+            "behavior_relevant": int(r["behavior_relevant"] or 0),
             "source_activity_id": r["source_activity_id"],
         } for r in rows]
 

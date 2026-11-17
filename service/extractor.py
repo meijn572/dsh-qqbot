@@ -174,6 +174,10 @@ insight_target　这条事件关于谁，可以多选：him / me / us（关于�
 　　　　　　　　都沾不上就留空。一条事件常同时关于他、也关于我们，两个都写。
 memorability　　0–1，一个数，不要逐项打分：日常给低，身份、关系、底线给高。
 dominant　　　　importance / emotion / distinctiveness / self_relevance / relationship，没有就 none。
+behavior_relevant　这件事和你的「表现」有没有关系：1 有 / 0 没有。
+　　　　　　　　有，是指这件事里他说过你的说话方式（夸、嫌、要求），
+　　　　　　　　或者你自己表态过「我要这么说话 / 我不这么说话」。
+　　　　　　　　只是聊得开心、或者他说了你别的方面，都不算。
 
 updates 放输入里列出来、而且这段有新进展的那些：用原来的 thread_id，
 status 按现在的情况给。new 只放确实是新的。这段没提到的候选，别动它。
@@ -185,13 +189,14 @@ status 按现在的情况给。new 只放确实是新的。这段没提到的候
 {
   "updates": [
     {"thread_id": 123, "title": "现有标题", "summary": "重写后的状态",
-     "status": "open|closed", "insight_target": ["him", "us"],
+     "status": "open|closed", "insight_target": ["him", "us"], "behavior_relevant": 0,
      "memorability": 0.0, "dominant": "<见上>",
      "aliases": ["这次用的新叫法"], "source_refs": [1], "evidence": ["来源片段"]}
   ],
   "new": [
     {"title": "新标题", "summary": "摘要", "status": "open|closed|standalone",
-     "insight_target": ["him"], "memorability": 0.0, "dominant": "<见上>",
+     "insight_target": ["him"], "behavior_relevant": 0,
+     "memorability": 0.0, "dominant": "<见上>",
      "aliases": [], "source_refs": [1, 2], "evidence": ["来源片段"]}
   ]
 }

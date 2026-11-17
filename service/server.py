@@ -2990,6 +2990,20 @@ class Handler(BaseHTTPRequestHandler):
                     picked.append(key)
             return ",".join(picked)[:20]
 
+        def _behavior_flag(item) -> int:
+            """这件事和「她怎么说话」有没有关系：1 / 0。
+
+            风格复盘拿它当注意力锚点 —— 命中的事件排前面，
+            再去全量原话里找对应段落。不靠它过滤素材。
+            """
+            value = item.get("behavior_relevant")
+            if isinstance(value, bool):
+                return 1 if value else 0
+            try:
+                return 1 if int(value or 0) else 0
+            except (TypeError, ValueError):
+                return 0
+
         def _target(item):
             try:
                 tid = int(item.get("thread_id") or 0)
@@ -3026,6 +3040,7 @@ class Handler(BaseHTTPRequestHandler):
                 memorability=_memo(item), dominant=_dominant(item),
                 aliases=_aliases(item),
                 insight_target=_insight(item),
+                behavior_relevant=_behavior_flag(item),
             )
             for tier, rid in ref_pairs:
                 store.link(int(target["id"]), rid, "derived_from", role_for.get(tier, "fact"))
@@ -3062,6 +3077,7 @@ class Handler(BaseHTTPRequestHandler):
                 thread_closed_at=now if status == "closed" else None,
                 relationship_impact=_impact(item),
                 insight_target=_insight(item),
+                behavior_relevant=_behavior_flag(item),
                 memorability=_memo(item) if _memo(item) is not None else 0.5,
                 dominant=_dominant(item) or "",
             ))

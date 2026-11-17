@@ -96,6 +96,8 @@ class Scheduler:
             changed = True
         if self._tick_profile(st, now):
             changed = True
+        if self._tick_style(st, now):
+            changed = True
 
         if changed:
             self._save_state(st)
@@ -156,6 +158,22 @@ class Scheduler:
         threading.Thread(target=self._post, args=("/task/profile", {}),
                          name="dsh-profile", daemon=True).start()
         _log("profile: poke")
+        return True
+
+    def _tick_style(self, st: dict, now: float) -> bool:
+        """每 6 小时叫一次 /task/style，节流在那边（meta 里的 last_run + days）。
+
+        和 profile 一样的形状：这边是闹钟，跑不跑由任务自己判。
+        探测频率比 3 天的周期密得多，是为了失败之后能早点重试 ——
+        空探只读一下 meta，不调模型。
+        """
+        last = float(st.get("style_poke") or 0)
+        if now - last < 6 * 3600:
+            return False
+        st["style_poke"] = now
+        threading.Thread(target=self._post, args=("/task/style", {}),
+                         name="dsh-style", daemon=True).start()
+        _log("style: poke")
         return True
 
     # ---------- 读配置 ----------

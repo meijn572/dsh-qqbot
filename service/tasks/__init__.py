@@ -20,6 +20,7 @@ import time
 # 任务名 → 模块路径。模块要导出 run()。
 TASKS = {
     "profile": "tasks.profile",
+    "style": "tasks.style",
 }
 
 
