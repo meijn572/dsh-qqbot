@@ -1130,11 +1130,45 @@ def _matched_slang(items: list[dict], text: str, limit: int = 6) -> list[dict]:
     return hits
 
 
+async def backfill_rebuilt_session(dsh: Dsh, sid: str, chat_key: str) -> None:
+    """新会话是空的：把最近几段对话捞回来喂一遍。
+
+    用 [[bridge-note]] 包住 —— 模型看得到（靠它接上下文），插件会整块剥掉，
+    不会当成主人说的话写进 L0。以前没包，整段回灌被记成一条「主人：…」的 L0。
+
+    以前只在「投影读不出」那条路径上回灌。人格一变（画像/关系/风格一改就会变）
+    走的也是换新会话，但那边没回灌 —— 结果是换完会话她什么都不记得，
+    刚被告知过的事照样再问一遍。
+    """
+    try:
+        prior = await recent_dialogue_batches(chat_key, batches=2)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("取最近对话失败：%s", exc)
+        return
+    if not prior:
+        return
+    try:
+        proj = await dsh.projections(sid)
+        await dsh.prompt(
+            sid,
+            "[[bridge-note]]\n"
+            "（会话重建，前面的对话记录没了。以下是你们刚聊过的原话，"
+            "按时间从早到晚。接着聊就行，不要提「重建」这件事。）\n\n"
+            + prior
+            + "\n[[/bridge-note]]",
+        )
+        await dsh.wait_reply(sid, int(proj.get("asOfSeq") or 0))
+        log.info("会话重建后回灌了最近对话：%s 字", len(prior))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("回灌最近对话失败：%s", exc)
+
+
 async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, chat_key: str, text: str, images: list[str] | None = None) -> str:
     RECENT_TEXT[chat_key] = (text or "")[:500]
     entry = state_entry(chat_key)
     sid = entry["sid"]
     ph = await persona_fingerprint()
+    rebuilt = False
     if sid and ph:
         if not entry.get("ph"):
             # 老状态没有指纹，补一次，不换会话
@@ -1145,11 +1179,16 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
             note_session_event("rebuild", chat_key, sid, "人格变了",
                                old_sid=sid, new_persona=ph[:24])
             sid = ""
+            rebuilt = True
     if not sid:
         sid = await dsh.create_session()
         set_state(chat_key, sid, 0, ph=ph)
         log.info("new dsh session %s for %s", sid, chat_key)
         note_session_event("rebuild", chat_key, sid, "没有会话（新建）")
+        rebuilt = True
+    if rebuilt:
+        # 换完是空会话，得把刚聊过的捞回来，否则她等于失忆
+        await backfill_rebuilt_session(dsh, sid, chat_key)
     try:
         prompt_started = time.time()
         proj = None
@@ -1185,26 +1224,8 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
             proj = await dsh.projections(sid)
             log.info("new dsh session %s for %s (recovered)", sid, chat_key)
             # 新会话是空的，她不该从零开始：把刚聊过的几段捞回来
-            try:
-                prior = await recent_dialogue_batches(chat_key, batches=2)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("取最近对话失败：%s", exc)
-                prior = ""
-            if prior:
-                # 用 [[bridge-note]] 包住：模型看得到（靠它接上下文），
-                # 但插件会整块剥掉，不会当成主人说的话写进 L0。
-                # 之前没包，导致整段回灌被记成一条「主人：…」的 L0。
-                await dsh.prompt(
-                    sid,
-                    "[[bridge-note]]\n"
-                    "（会话重建，前面的对话记录没了。以下是你们刚聊过的原话，"
-                    "按时间从早到晚。接着聊就行，不要提「重建」这件事。）\n\n"
-                    + prior
-                    + "\n[[/bridge-note]]",
-                )
-                await dsh.wait_reply(sid, int(proj.get("asOfSeq") or 0))
-                proj = await dsh.projections(sid)
-                log.info("会话重建后回灌了最近对话：%s 字", len(prior))
+            await backfill_rebuilt_session(dsh, sid, chat_key)
+            proj = await dsh.projections(sid)
         await dsh.ensure_title(sid, f"qqbot:{chat_key}")
         baseline = int(proj.get("asOfSeq") or 0)
         extras: list[str] = []
