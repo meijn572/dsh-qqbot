@@ -2969,6 +2969,27 @@ class Handler(BaseHTTPRequestHandler):
                 return []
             return [str(x).strip()[:60] for x in value if str(x).strip()][:8]
 
+        def _insight(item) -> str:
+            """这条事件关于谁：him / me / us，可以多选，存成逗号串。
+
+            模型可能给数组也可能给字符串；'none' 当没填。
+            多选是因为一条事件常常同时关于他、也关于我们。
+            """
+            value = item.get("insight_target")
+            if isinstance(value, str):
+                raw = value.replace("，", ",").replace("/", ",").split(",")
+            elif isinstance(value, list):
+                raw = value
+            else:
+                raw = []
+            allowed = ("him", "me", "us")
+            picked = []
+            for x in raw:
+                key = str(x).strip().lower()
+                if key in allowed and key not in picked:
+                    picked.append(key)
+            return ",".join(picked)[:20]
+
         def _target(item):
             try:
                 tid = int(item.get("thread_id") or 0)
@@ -3004,7 +3025,7 @@ class Handler(BaseHTTPRequestHandler):
                 relationship_impact=_impact(item),
                 memorability=_memo(item), dominant=_dominant(item),
                 aliases=_aliases(item),
-                insight_target=str(item.get("insight_target") or ""),
+                insight_target=_insight(item),
             )
             for tier, rid in ref_pairs:
                 store.link(int(target["id"]), rid, "derived_from", role_for.get(tier, "fact"))
@@ -3040,7 +3061,7 @@ class Handler(BaseHTTPRequestHandler):
                 thread_last_seen_at=now,
                 thread_closed_at=now if status == "closed" else None,
                 relationship_impact=_impact(item),
-                insight_target=str(item.get("insight_target") or ""),
+                insight_target=_insight(item),
                 memorability=_memo(item) if _memo(item) is not None else 0.5,
                 dominant=_dominant(item) or "",
             ))

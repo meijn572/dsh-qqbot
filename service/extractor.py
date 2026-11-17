@@ -170,7 +170,8 @@ standalone  一件事说完了，没有下文。不是结束，也没有在等�
 
 没把握给 standalone，不要默认 open。
 
-insight_target　me / us / none（说的是我这个人 / 我们之间 / 只是个想法）
+insight_target　这条事件关于谁，可以多选：him / me / us（关于他 / 关于我 / 关于我们）。
+　　　　　　　　都沾不上就留空。一条事件常同时关于他、也关于我们，两个都写。
 memorability　　0–1，一个数，不要逐项打分：日常给低，身份、关系、底线给高。
 dominant　　　　importance / emotion / distinctiveness / self_relevance / relationship，没有就 none。
 
@@ -184,13 +185,13 @@ status 按现在的情况给。new 只放确实是新的。这段没提到的候
 {
   "updates": [
     {"thread_id": 123, "title": "现有标题", "summary": "重写后的状态",
-     "status": "open|closed", "insight_target": "me|us|none|''",
+     "status": "open|closed", "insight_target": ["him", "us"],
      "memorability": 0.0, "dominant": "<见上>",
      "aliases": ["这次用的新叫法"], "source_refs": [1], "evidence": ["来源片段"]}
   ],
   "new": [
     {"title": "新标题", "summary": "摘要", "status": "open|closed|standalone",
-     "insight_target": "me|us|none|''", "memorability": 0.0, "dominant": "<见上>",
+     "insight_target": ["him"], "memorability": 0.0, "dominant": "<见上>",
      "aliases": [], "source_refs": [1, 2], "evidence": ["来源片段"]}
   ]
 }
