@@ -24,8 +24,6 @@ import { readFileSync, appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join as pathJoin } from "node:path";
 
-import { createUserMessage } from "@deepseek-ai/dsh-llm";
-
 import { MemoryClient } from "./client.mjs";
 import { PLUGIN_VERSION, resolveConfig } from "./config.mjs";
 import { loadRecall } from "./hooks/recall.mjs";
@@ -298,8 +296,6 @@ const soft = (key) => {
       state = {
         id,
         injectedHashes: new Set(),   // 去重：同一块不重复注入
-        outboundSeen: new Set(),     // 已补进上下文的桥接主动消息
-        outboundWatermark: 0,        // 这个会话认过的最大一条 id，只补比它更新的
         turnImages: 0,               // 本轮用户发来的图片数
         turnStickers: 0,             // 其中表情包数
         turnImageRefs: [],           // 图片 attachment id
@@ -359,20 +355,11 @@ const soft = (key) => {
     if (decision.kind !== "enter" || signal?.aborted) return decision;
     if (skipped(agent?.session)) return decision;
     const extra = [];
-    const beforeUser = [];
-    const finish = () => {
-      if (!beforeUser.length && !extra.length) return decision;
-      const messages = [...decision.messages];
-      if (beforeUser.length) {
-        let at = messages.length;
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-          if (messages[i]?.role === "user") { at = i; break; }
-        }
-        messages.splice(at, 0, ...beforeUser);
-      }
-      if (extra.length) messages.push(...extra);
-      return { kind: "enter", messages };
-    };
+    const finish = () => (
+      extra.length
+        ? { kind: "enter", messages: [...decision.messages, ...extra] }
+        : decision
+    );
 
     // 记住这一步是谁在说话。turn/end 写记忆时要带昵称，不然 profiles.name 永远是空。
     try {
@@ -380,46 +367,13 @@ const soft = (key) => {
       if (spNow && spNow.qq) stateFor(agent.session).nickname = spNow.nickname;
     } catch { /* 忽略：拿不到昵称不影响对话 */ }
 
-    // 桥接主动发出的消息（主动说话/报告/B 站分享）补成 user 消息，
-    // 放在当前 user 消息之前，避免被误读成主人说的话。
-    //
-    // 只补「比这个会话见过的最新一条还新」的。以前只按 id 去重，窗口一变
-    // （标签改了、新数据挤进前五名）就会把早就说过的一批旧话重新补一遍：
-    // 23:09 那四条 11:16/11:50/13:40/17:21 的查岗，就是这么被复读回来的。
-    try {
-      const scopeOf = scopeFromSession(agent.session.id);
-      if (scopeOf.scope && scopeOf.scope !== "global") {
-        const items = (await client.outbound(scopeOf.scope, 5)) || [];
-        const st = stateFor(agent.session);
-        const ids = items.map((it) => Number(it?.id || 0)).filter((n) => Number.isFinite(n));
-        const high = ids.length ? Math.max(...ids) : 0;
-        // 第一次见到这个会话：只补最近两条，够「他在接你刚说的话」用了。
-        // 之后只认比水位更新的 —— 旧条目滑进窗口也不会再补。
-        const fresh = st.outboundWatermark > 0
-          ? items.filter((it) => Number(it?.id || 0) > st.outboundWatermark)
-          : items.slice(0, 2);
-        st.outboundWatermark = Math.max(st.outboundWatermark || 0, high);
-        for (const item of [...fresh].reverse()) {
-          const id = String(item?.id ?? "");
-          if (!id || st.outboundSeen.has(id)) continue;
-          const text = String(item?.text || "").replace(/^我：/, "").trim();
-          if (!text) continue;
-          st.outboundSeen.add(id);
-          // 必须是 user 角色，不能是 assistant。
-          // 这几条是 pre-step 追加进会话的，DSH 会把它们记成 user/message 事件，
-          // 而 user/message 的 role 只允许 "user"；之前用 createAssistantMessage，
-          // 写进会话日志后整份文件被判 corrupt，重启就再也读不出来
-          //（193 个会话里坏了 50 个，全是这一条）。
-          // 用括号说明「这是我说的」，模型照样看得懂，但 role 合法。
-          beforeUser.push(createUserMessage({
-            content: [{ type: "text", text: `（我刚才说的：${text}）` }],
-            source: { kind: "host:bridge-outbound", plugin: PLUGIN_SOURCE, form: "outbound" },
-          }));
-        }
-      }
-    } catch (error) {
-      log("outbound_error", { error: String(error?.message ?? error) });
-    }
+    // 这里原来会把「桥接最近主动发出的几条」补成 user 消息塞进上下文。
+    // 删掉了：那是给「她主动说完、主人接着回」那一种情形打的补丁，
+    // 桥接那边有更精确的做法（take_last_said：只提醒一次，而且判断的正是
+    // 「他这句在接你上一句」）。而这个补丁是按 outbound 标签取的，
+    // 取的是「最近两条主动消息」，与当前这句是否相关无关 ——
+    // 新会话第一轮只有一个表情包时，它就把她 8 小时前的催问当成了话题。
+    // 新会话需要的是最近几轮对话，那个由桥接 backfill_rebuilt_session 负责。
 
     // ---- 多人画像：只注入「当前这个说话的人」，别人的绝不出现 ----
     try {
