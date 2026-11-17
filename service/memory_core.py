@@ -1154,6 +1154,11 @@ class MemoryStore:
         self.conn.execute("DELETE FROM memory WHERE id=?", (mem_id,))
         self.conn.execute("DELETE FROM doc_term WHERE mem_id=?", (mem_id,))
         self.conn.execute("DELETE FROM doc_len WHERE mem_id=?", (mem_id,))
+        # 依赖边也要删。原来只清了正文和索引，memory_links 留着 ——
+        # 删一条 L3 会留下几条指向已不存在记录的边（实测库里攒了 15 条悬空边）。
+        self.conn.execute(
+            "DELETE FROM memory_links WHERE child_id=? OR parent_id=?", (mem_id, mem_id)
+        )
         for r in rows:  # 递减 df，删到 0 就清掉
             self.conn.execute("UPDATE term_stat SET df = df - 1 WHERE term=?", (r["term"],))
         self.conn.execute("DELETE FROM term_stat WHERE df <= 0")

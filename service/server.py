@@ -2983,7 +2983,10 @@ class Handler(BaseHTTPRequestHandler):
         # 模型给了几条 vs 真写进去几条。只报后者分不清「模型没写」和「写了没落地」
         stats["plan"] = {"updates": len(updates), "new": len(new_items)}
 
-        for item in updates[:8]:
+        # 提示词写的是「一次最多动四条」，这里就该是四条。
+        # 原来 updates 和 new 各自到 8，合起来能写 16 条，和提示词对不上。
+        MAX_ACTIONS = 4
+        for item in updates[:MAX_ACTIONS]:
             if not isinstance(item, dict):
                 continue
             target = _target(item)
@@ -3008,7 +3011,9 @@ class Handler(BaseHTTPRequestHandler):
             stats["updated"] += 1
 
         new_items = plan.get("new") if isinstance(plan.get("new"), list) else []
-        for item in new_items[:8]:
+        # updates 先用掉一部分额度，剩下的才留给 new
+        remaining = max(0, MAX_ACTIONS - int(stats.get("updated") or 0))
+        for item in new_items[:remaining]:
             if not isinstance(item, dict):
                 continue
             title = str(item.get("title") or "").strip()[:120]
