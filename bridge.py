@@ -1308,6 +1308,22 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
                 reply = await dsh.wait_reply(sid, baseline)
             elif code:
                 log.warning("本轮失败 (%s): %s", code, (err or {}).get("message", "")[:160])
+            else:
+                # 模型空转：推理里把要说的都写完了，正文一个字没出来。
+                # 00:23 那次就是这样 —— 她想好了「第一张是DeepSeek拟人吧…
+                # 第二张端着白饭，这个我认」，然后什么都没发。
+                # 不重试的话，用户看到的就是“完全没回复”。
+                log.warning("空回复（无错误码），补问一次 (%s)", chat_key)
+                try:
+                    proj2 = await dsh.projections(sid)
+                    base2 = int(proj2.get("asOfSeq") or 0)
+                    await dsh.prompt(
+                        sid,
+                        "（刚才那句你只在心里想完了，没说出口。现在用一两句话回，别解释刚才为什么没说。）",
+                    )
+                    reply = await dsh.wait_reply(sid, base2)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("补问失败：%s", exc)
         log.info("reply (%s): %s", chat_key, reply[:200])
         first_line = (reply or "").strip().splitlines()[0].strip().upper() if (reply or "").strip() else ""
         if mtype == "private" and (first_line in ("SKIP", "跳过") or first_line.startswith(("SKIP ", "跳过 "))):
