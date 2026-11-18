@@ -174,26 +174,44 @@ def linked_originals(store, items, *, limit: int = 40) -> list[dict]:
 
     为什么不用 source_ids：L1/L3 写入时那张表基本是空的（L3 一直是 None），
     真正的层级关系存在 memory_links 里，derived_from 边。
+
+    取法按「显示的先后」挑，不是按时间挑最早的 —— 原来一句
+    ORDER BY m.ts ASC LIMIT ? 会把最老的几十条原话捡回来，
+    和上面摆着的事件完全对不上。现在的素材一次只能带四五十条，
+    那就该优先带前面那些事件的原话。
     """
     ids: list[int] = []
-    for item in items or []:
+    order: dict[int, int] = {}
+    for idx, item in enumerate(items or []):
         try:
             mid = int(item.get("id") or 0)
         except (TypeError, ValueError):
             mid = 0
-        if mid:
+        if mid and mid not in order:
+            order[mid] = idx
             ids.append(mid)
     if not ids:
         return []
     marks = ",".join("?" for _ in ids)
     try:
-        return _fetch(store,
-                      "SELECT m.* FROM memory_links l JOIN memory m ON m.id = l.parent_id "
-                      f"WHERE l.child_id IN ({marks}) AND m.tier = 'L0' "
-                      "ORDER BY m.ts ASC LIMIT ?",
-                      [*ids, max(1, int(limit))])
+        rows = store.conn.execute(
+            "SELECT DISTINCT l.child_id AS cid, m.* FROM memory_links l "
+            "JOIN memory m ON m.id = l.parent_id "
+            f"WHERE l.child_id IN ({marks}) AND m.tier = 'L0'",
+            ids).fetchall()
     except Exception:  # noqa: BLE001
         return []
+    seen: set[int] = set()
+    picked: list[tuple[int, float, dict]] = []
+    for row in rows:
+        pid = int(row["id"])
+        if pid in seen:
+            continue
+        seen.add(pid)
+        picked.append((order.get(int(row["cid"]), 999), float(row["ts"] or 0),
+                       {k: row[k] for k in row.keys()}))
+    picked.sort(key=lambda x: (x[0], x[1]))
+    return [item for _, _, item in picked[:max(1, int(limit))]]
 
 
 def sources(store, items, *, limit: int = 60) -> list[dict]:
