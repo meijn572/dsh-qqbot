@@ -99,6 +99,19 @@ def build_user_message(blocks: dict) -> str:
         "【我们之间 —— 这一节只往后加，不要改动已有条目】\n" + (bond or "（还是空的）")
     )
 
+    # 事件按「关于谁」分开了（inputs.recipe_relationship）：
+    # 关于我们的一摞、关于他自己的一摞、便签一摞。
+    # 分开是有意的 —— 「我们这两天什么样」和「他这两天什么样」是两种写法，
+    # 混在一起就只能写成「聊了什么事」。
+    for key, title in (
+        ("about_us", "【关于我们的事】"),
+        ("about_him", "【关于他自己的事】"),
+        ("notes", "【这几天的便签】"),
+    ):
+        body = str(blocks.get(key) or "").strip()
+        if body:
+            parts.append(title + "\n" + body)
+
     evidence = str(blocks.get("evidence") or "").strip()
     if evidence:
         parts.append("【这几天的记录】\n" + evidence)
