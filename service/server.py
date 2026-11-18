@@ -2965,13 +2965,6 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return None
 
-        def _dominant(item) -> str | None:
-            value = str(item.get("dominant") or "").strip()
-            if value not in ("importance", "emotion", "distinctiveness",
-                             "self_relevance", "relationship", "none"):
-                return None
-            return value
-
         def _aliases(item) -> list[str]:
             value = item.get("aliases")
             if not isinstance(value, list):
@@ -3046,7 +3039,7 @@ class Handler(BaseHTTPRequestHandler):
             store.update_thread(
                 int(target["id"]), summary, status, source_ids=None, last_seen_at=now,
                 relationship_impact=_impact(item),
-                memorability=_memo(item), dominant=_dominant(item),
+                memorability=_memo(item),
                 aliases=_aliases(item),
                 insight_target=_insight(item),
                 behavior_relevant=_behavior_flag(item),
@@ -3091,7 +3084,6 @@ class Handler(BaseHTTPRequestHandler):
                 insight_target=_insight(item),
                 behavior_relevant=_behavior_flag(item),
                 memorability=_memo(item) if _memo(item) is not None else 0.5,
-                dominant=_dominant(item) or "",
             ))
             for tier, rid in ref_pairs:
                 store.link(mid, rid, "derived_from", role_for.get(tier, "fact"))

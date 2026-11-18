@@ -492,13 +492,49 @@ def recipe_profile(store, body: dict, embedder=None) -> dict:
 
 
 def recipe_relationship(store, body: dict, embedder=None) -> dict:
-    """关系复盘的素材：人格（含关系两节）+ 这两天的记录 + 原话。
+    """关系复盘的素材：人格（含关系两节）+ 按「关于谁」分好的事件 + 便签 + 原话。
 
     名字原来是 important —— 那时候它喂的是「重要的事」那条线。
     那条线改成关系复盘之后，预算键和配方名一起改了，
     不然 config 里的 budget.relationship 找不到人读。
+
+    事件按 insight_target 分成两块：含 us 的写「我们之间」，其余写「他自己」。
+    不分开的话，复盘只能写「聊了什么事」，写不出「他这两天是什么样」。
     """
-    return _finish(_persona_with_evidence(store, body, "relationship", expand=False))
+    payload = _persona_with_evidence(store, body, "relationship", expand=False)
+    limits = _limits("relationship", body)
+    picked = rows_each(
+        store, ["L1", "L3"], limits=limits,
+        scope=str(body.get("scope") or ""),
+        since=body.get("since") or None,
+        until=body.get("until") or None,
+    )
+    events = picked.get("L3") or []
+    notes = picked.get("L1") or []
+    cap = int(limits.get("max_chars") or 10000)
+
+    def _has_us(item) -> bool:
+        raw = str(item.get("insight_target") or "")
+        return "us" in [x.strip() for x in raw.replace("，", ",").split(",")]
+
+    us = [it for it in events if _has_us(it)]
+    him = [it for it in events if not _has_us(it)]
+
+    # 重排：人格 → 我们之间 → 他自己 → 便签 → 原话
+    blocks: dict = {}
+    old_blocks = payload.get("blocks") or {}
+    if old_blocks.get("persona"):
+        blocks["persona"] = old_blocks["persona"]
+    if us:
+        blocks["about_us"] = render_evidence(us, None, max_chars=cap)
+    if him:
+        blocks["about_him"] = render_evidence(him, None, max_chars=cap)
+    if notes:
+        blocks["notes"] = render_evidence(notes, None, max_chars=cap)
+    if old_blocks.get("recent"):
+        blocks["recent"] = old_blocks["recent"]
+    payload["blocks"] = blocks
+    return _finish(payload)
 
 
 def recipe_diary(store, body: dict, embedder=None) -> dict:
