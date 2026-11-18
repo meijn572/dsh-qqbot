@@ -621,9 +621,19 @@ async def persona_fingerprint() -> str:
         return ""
     if not isinstance(data, dict):
         return ""
+    # 关系两节也进 system prompt（render_persona 拼在人格后面），
+    # 所以它们变了也必须换会话，否则「最近关系」要等到别的原因为止才生效。
+    rel = data.get("relationship") or {}
+    rel_text = {}
+    if isinstance(rel, dict):
+        for slot in ("recent", "bond"):
+            node = rel.get(slot)
+            if isinstance(node, dict):
+                rel_text[slot] = str(node.get("text") or "")
     raw = json.dumps({
         "constitution": str(data.get("constitution") or ""),
         "user_profile": str(data.get("user_profile") or ""),
+        "relationship": rel_text,
     }, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
