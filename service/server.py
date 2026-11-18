@@ -2956,9 +2956,6 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, stats)
             return
 
-        def _impact(item) -> str:
-            return str(item.get("relationship_impact") or "").strip()[:1000]
-
         def _memo(item) -> float | None:
             try:
                 return max(0.0, min(1.0, float(item.get("memorability"))))
@@ -3038,7 +3035,6 @@ class Handler(BaseHTTPRequestHandler):
                 ref_pairs = [("L1", x) for x in [r["id"] for r in ref_rows][:3]]
             store.update_thread(
                 int(target["id"]), summary, status, source_ids=None, last_seen_at=now,
-                relationship_impact=_impact(item),
                 memorability=_memo(item),
                 aliases=_aliases(item),
                 insight_target=_insight(item),
@@ -3080,7 +3076,6 @@ class Handler(BaseHTTPRequestHandler):
                 thread_opened_at=now,
                 thread_last_seen_at=now,
                 thread_closed_at=now if status == "closed" else None,
-                relationship_impact=_impact(item),
                 insight_target=_insight(item),
                 behavior_relevant=_behavior_flag(item),
                 memorability=_memo(item) if _memo(item) is not None else 0.5,
