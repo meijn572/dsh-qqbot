@@ -169,6 +169,33 @@ def batches(store, tier: str, *, idle_seconds: float = 300, want: int = 2,
     return [list(reversed(batch)) for batch in reversed(out)]
 
 
+def linked_originals(store, items, *, limit: int = 40) -> list[dict]:
+    """顺着 memory_links 把这些行的来源 L0 取回来。
+
+    为什么不用 source_ids：L1/L3 写入时那张表基本是空的（L3 一直是 None），
+    真正的层级关系存在 memory_links 里，derived_from 边。
+    """
+    ids: list[int] = []
+    for item in items or []:
+        try:
+            mid = int(item.get("id") or 0)
+        except (TypeError, ValueError):
+            mid = 0
+        if mid:
+            ids.append(mid)
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    try:
+        return _fetch(store,
+                      "SELECT m.* FROM memory_links l JOIN memory m ON m.id = l.parent_id "
+                      f"WHERE l.child_id IN ({marks}) AND m.tier = 'L0' "
+                      "ORDER BY m.ts ASC LIMIT ?",
+                      [*ids, max(1, int(limit))])
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def sources(store, items, *, limit: int = 60) -> list[dict]:
     """这些行引用了哪些来源。给 L3 就能取回它的 L1/L0。
 
@@ -346,8 +373,13 @@ def _evidence_blocks(store, body: dict, limits: dict) -> tuple[str, list[str]]:
     for tier in ("L3", "L1"):
         items.extend(picked.get(tier) or [])
     quotes = bool(limits.get("quotes"))
-    sources_rows = (sources(store, picked.get("L3") or [],
-                            limit=int(limits.get("L0") or 50)) if quotes else [])
+    # 便签现在是索引（「聊了体测，他没真动」），事件是叙事；
+    # 两者都顺着 source_ids 把当时的原话拉出来 —— 复盘要看真话，不看转述。
+    sources_rows = []
+    if quotes:
+        sources_rows = linked_originals(
+            store, (picked.get("L3") or []) + (picked.get("L1") or []),
+            limit=int(limits.get("L0") or 50))
     refs = [f"{r['tier']}:{r['id']}" for r in items][:8]
     refs += [f"L0:{r['id']}" for r in sources_rows][:4]
     return render_evidence(items, sources_rows or None,

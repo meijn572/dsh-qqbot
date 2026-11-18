@@ -338,10 +338,12 @@ def render_evidence(items, sources=None, *, l1_chars: int = 240,
     blocks: list[str] = []
     if l3_lines:
         blocks.append("【长期记忆】\n" + "\n".join(l3_lines))
-    if l1_lines:
-        blocks.append("【最近的便签】\n" + "\n".join(l1_lines))
+    # 原话紧跟事件：预算不够时 cut_lines 从后面砍，
+    # 便签只是索引，砍掉损失最小，所以放最后。
     if l0_lines:
         blocks.append("【对应原话】\n" + "\n".join(f"- {x}" for x in l0_lines))
+    if l1_lines:
+        blocks.append("【最近的便签】\n" + "\n".join(l1_lines))
     return cut_lines(blocks, max_chars, truncate_last=True)
 
 
