@@ -372,6 +372,25 @@ def _evidence_blocks(store, body: dict, limits: dict) -> tuple[str, list[str]]:
     items: list[dict] = []
     for tier in ("L3", "L1"):
         items.extend(picked.get(tier) or [])
+
+    # 被这次选中的 L3 吸收过的便签：索引行不重复显示，
+    # 但原话照样从它身上取（L3 只链到便签，不直接链原话）。
+    display_items = items
+    l3_ids = [int(it["id"]) for it in items
+              if str(it.get("tier")) == "L3" and it.get("id")]
+    if l3_ids:
+        try:
+            marks = ",".join("?" for _ in l3_ids)
+            covered = {int(r[0]) for r in store.conn.execute(
+                f"SELECT parent_id FROM memory_links WHERE child_id IN ({marks}) "
+                f"AND relation='derived_from'", l3_ids)}
+        except Exception:  # noqa: BLE001
+            covered = set()
+        if covered:
+            display_items = [
+                it for it in items
+                if not (str(it.get("tier")) == "L1" and int(it.get("id") or 0) in covered)
+            ]
     quotes = bool(limits.get("quotes"))
     # 便签现在是索引（「聊了体测，他没真动」），事件是叙事；
     # 两者都顺着 source_ids 把当时的原话拉出来 —— 复盘要看真话，不看转述。
@@ -382,7 +401,7 @@ def _evidence_blocks(store, body: dict, limits: dict) -> tuple[str, list[str]]:
             limit=int(limits.get("L0") or 50))
     refs = [f"{r['tier']}:{r['id']}" for r in items][:8]
     refs += [f"L0:{r['id']}" for r in sources_rows][:4]
-    return render_evidence(items, sources_rows or None,
+    return render_evidence(display_items, sources_rows or None,
                            max_chars=int(limits.get("max_chars") or 16000)), refs[:8]
 
 
