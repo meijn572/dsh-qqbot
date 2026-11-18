@@ -20,7 +20,12 @@ META_LAST_RUN = "relationship.last_run"
 
 
 def _interval_hours() -> float:
-    """节流读主配置的 schedule.relationship.hours，默认 12 小时。"""
+    """节流读主配置的 schedule.relationship.hours，默认 24 小时。
+
+    默认跟画像刷新（profile_refresh.hours）对齐：关系两节在 system prompt 里，
+    而 system 只在建会话时写一次，所以关系更新要等下一次换会话才生效。
+    两边都是 24 小时，这个延迟就自然被画像那一次重建吸收掉了。
+    """
     path = os.environ.get("CMEM_MAIN_CONFIG") or ""
     if not path:
         return 24.0
@@ -31,7 +36,7 @@ def _interval_hours() -> float:
         node = sched.get("relationship") or {}
         if node.get("hours"):
             return max(0.0, float(node["hours"]))
-        return 12.0
+        return 24.0
     except Exception:  # noqa: BLE001
         return 24.0
 
