@@ -1,4 +1,4 @@
-# 启动 DSH 版 QQ 机器人：记忆服务 + DSH qqbot2 + 桥接 + 面板
+﻿# 启动 DSH 版 QQ 机器人：记忆服务 + DSH qqbot2 + 桥接 + 面板
 $ErrorActionPreference = "Continue"
 
 $botDir = $PSScriptRoot

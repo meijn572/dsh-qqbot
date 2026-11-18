@@ -504,6 +504,7 @@ const soft = (key) => {
     if (isSynthetic(message)) return;   // 别的插件注入的块、time-context 都不要
 
     const text = extractText(message);
+    const withNotes = rawText(message);
     const imageCount = message.role === "assistant" ? 0 : (Array.isArray(message.content)
       ? message.content.filter((part) => part?.type === "image").length
       : 0);
@@ -514,7 +515,7 @@ const soft = (key) => {
         if (ref) state.turnImageRefs.push(ref);
       }
     }
-    for (const match of String(text || "").matchAll(/\[表情包[：:]([^\]]+)\](?:\s*（库里已有：([^）]*)）)?/g)) {
+    for (const match of String(withNotes || "").matchAll(/\[表情包[：:]([^\]]+)\](?:\s*（库里已有：([^）]*)）)?/g)) {
       const path = String(match[1] || "").replace(/\\/g, "/");
       const parts = path.split("/").filter(Boolean);
       const kind = parts.length >= 2 ? parts[parts.length - 2] : "sticker";
@@ -523,7 +524,7 @@ const soft = (key) => {
       if (label) state.turnStickerLabels.push(label);
     }
     const stickerCount = message.role === "assistant" ? 0
-      : (String(text || "").match(/\[(?:表情包|表情)[：:]/g) || []).length;
+      : (String(withNotes || "").match(/\[(?:表情包|表情)[：:]/g) || []).length;
     if (stickerCount) state.turnStickers += stickerCount;
     // 纯图片轮没有文字，但这一轮确实发生过 —— 之前这里一律 return，
     // 于是「他发来一张图」这类对话在记忆里根本不存在。
@@ -1068,19 +1069,21 @@ function scopeFromSession(sessionId) {
   return { userId: "", scope: "global" };
 }
 
-function extractText(message) {
+function rawText(message) {
+  // 连 bridge-note 一起返回。表情包的路径和库里已有的 label 只在这块附注里，
+  // 抓完再剥；用剥过的文本去抓永远是空的。
   const content = message?.content;
-  let text = "";
-  if (typeof content === "string") {
-    text = content.trim();
-  }
-  else if (Array.isArray(content)) {
-    text = content
-      .filter((part) => part?.type === "text" && typeof part.text === "string")
-      .map((part) => part.text)
-      .join("\n")
-      .trim();
-  }
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((part) => part?.type === "text" && typeof part.text === "string")
+    .map((part) => part.text)
+    .join("\n")
+    .trim();
+}
+
+function extractText(message) {
+  let text = rawText(message);
   if (!text) return "";
   // 桥接附注整块先扔掉，再往下走。
   // 本来只在 cleanNudge 里剥，但 turnUser 有 800 字上限（clip），
