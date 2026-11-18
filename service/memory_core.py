@@ -1194,14 +1194,18 @@ class MemoryStore:
         return True
 
     def link(self, child_id: int, parent_id: int, relation: str = "derived_from",
-             role: str = "") -> None:
+             role: str = "", force: bool = False) -> None:
         """记录一条直接依赖边。
 
         写入时做传递约简：如果已经有一条路径能到 parent，这条边就是多余的，
         不写。实测能省掉约四分之一的边。
+
+        force=True 跳过约简。只有「事件直连它引用的原话」这种场合用：
+        那条边在图上确实多余（事件→便签→原话走得通），但下游要一次取到
+        原话，走两跳既慢、又得把中间那些便签一并留着才拿得到。
         """
         try:
-            if relation != "core" and self._reaches(child_id, int(parent_id)):
+            if not force and relation != "core" and self._reaches(child_id, int(parent_id)):
                 return
             self.conn.execute(
                 "INSERT OR IGNORE INTO memory_links(child_id, parent_id, relation, role, created_at) "

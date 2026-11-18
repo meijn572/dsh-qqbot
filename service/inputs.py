@@ -392,13 +392,13 @@ def _evidence_blocks(store, body: dict, limits: dict) -> tuple[str, list[str]]:
                 if not (str(it.get("tier")) == "L1" and int(it.get("id") or 0) in covered)
             ]
     quotes = bool(limits.get("quotes"))
-    # 便签现在是索引（「聊了体测，他没真动」），事件是叙事；
-    # 两者都顺着 source_ids 把当时的原话拉出来 —— 复盘要看真话，不看转述。
+    # 原话从「要显示的那些行」顺着边取：事件已经直连它的原话（role=quote），
+    # 没被事件收走的便签自己也有原话边。被收走的便签不再参与 ——
+    # 它们的原话已经在那条事件下面了，再取一遍只是重复。
     sources_rows = []
     if quotes:
         sources_rows = linked_originals(
-            store, (picked.get("L3") or []) + (picked.get("L1") or []),
-            limit=int(limits.get("L0") or 50))
+            store, display_items, limit=int(limits.get("L0") or 50))
     refs = [f"{r['tier']}:{r['id']}" for r in items][:8]
     refs += [f"L0:{r['id']}" for r in sources_rows][:4]
     return render_evidence(display_items, sources_rows or None,

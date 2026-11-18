@@ -3042,6 +3042,8 @@ class Handler(BaseHTTPRequestHandler):
             )
             for tier, rid in ref_pairs:
                 store.link(int(target["id"]), rid, "derived_from", role_for.get(tier, "fact"))
+            _link_quotes(store, int(target["id"]),
+                         [rid for tier, rid in ref_pairs if tier == "L1"])
             # 被这条事件吸收的便签，继承它的难忘度（只升不降）
             store.inherit_memorability(
                 [rid for tier, rid in ref_pairs if tier == "L1"], _memo(item))
@@ -3082,6 +3084,7 @@ class Handler(BaseHTTPRequestHandler):
             ))
             for tier, rid in ref_pairs:
                 store.link(mid, rid, "derived_from", role_for.get(tier, "fact"))
+            _link_quotes(store, mid, [rid for tier, rid in ref_pairs if tier == "L1"])
             store.inherit_memorability(
                 [rid for tier, rid in ref_pairs if tier == "L1"], _memo(item))
             stats["new"] += 1
@@ -3226,3 +3229,24 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+def _link_quotes(store, l3_id: int, l1_ids) -> None:
+    """事件直接连到它引用的原话。
+
+    link() 默认做传递约简，事件→便签→原话已经走得通，这条边会被判多余。
+    但下游（复盘素材、召回）想一次取到原话：走两跳既慢，还得把中间那些
+    便签一起留着才拿得到。所以这里 force 写进去。
+    """
+    ids = [int(x) for x in (l1_ids or []) if int(x or 0) > 0]
+    if not ids:
+        return
+    marks = ",".join("?" for _ in ids)
+    try:
+        rows = store.conn.execute(
+            "SELECT DISTINCT l.parent_id AS pid FROM memory_links l "
+            "JOIN memory m ON m.id = l.parent_id "
+            f"WHERE l.child_id IN ({marks}) AND m.tier = 'L0'", ids).fetchall()
+    except Exception:  # noqa: BLE001
+        return
+    for row in rows:
+        store.link(int(l3_id), int(row[0]), "derived_from", "quote", force=True)
