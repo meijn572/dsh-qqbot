@@ -1050,24 +1050,63 @@ class Handler(BaseHTTPRequestHandler):
             return self._load_proactive()
 
     def _qq_admin_users(self) -> set:
-        """读 cordis.patch.yml 的 dsh-onebot.adminUsers，返回管理员 QQ 集合。"""
+        """谁是主人：返回 QQ 号字符串集合。
+
+        三级兜底（2026-11-18 改）：
+          1. env CMEM_OWNER_QQ
+          2. 主配置 config.json 的 allowed_users —— 桥接就是按它放行的
+          3. 扫 $HOME/profiles/*/cordis.patch.yml 里 dsh-onebot.adminUsers
+
+        以前只认第 3 条，而且目录名写死成 qq2。这台机器 profile 叫 qqbot2，
+        文件里也没有 dsh-onebot 段，于是永远返回空集 —— /profiles 里 is_owner
+        全是 false，插件就把主人当「私聊别人」：系统提示词写「他不是主人」，
+        并且不再用服务端渲染的人格文本，关系两节整个丢了。
+        """
+        import glob as _glob
         import os as _os
-        import yaml
-        HOME = _os.environ.get("HOME", "/home/ubuntu")
-        if HOME.rstrip("/") == "/home/ubuntu":
-            cfg_path = "/home/ubuntu/.dsh/profiles/web/cordis.patch.yml"
-        else:
-            cfg_path = _os.path.join(HOME, "profiles/qq2/cordis.patch.yml")
+
+        out: set = set()
+        env = (_os.environ.get("CMEM_OWNER_QQ") or "").strip()
+        for token in re.split(r"[,，\s]+", env):
+            if token.isdigit() and len(token) >= 5:
+                out.add(token)
+        if out:
+            return out
+
+        cfg_path = (_os.environ.get("CMEM_MAIN_CONFIG") or "").strip()
+        if cfg_path and _os.path.isfile(cfg_path):
+            try:
+                cfg = json.load(open(cfg_path, encoding="utf-8"))
+                for uid in (cfg.get("allowed_users") or []):
+                    s = str(uid).strip()
+                    if s.isdigit() and len(s) >= 5:
+                        out.add(s)
+            except Exception:
+                pass
+        if out:
+            return out
+
+        home = _os.environ.get("HOME", "/home/ubuntu")
+        patterns = ["/home/ubuntu/.dsh/profiles/web/cordis.patch.yml"]
+        if home.rstrip("/") != "/home/ubuntu":
+            patterns = [_os.path.join(home, "profiles", "*", "cordis.patch.yml")]
         try:
-            data = yaml.safe_load(open(cfg_path, encoding="utf-8"))
+            import yaml
+        except Exception:
+            return out
+        for path in [p for pat in patterns for p in _glob.glob(pat)]:
+            try:
+                data = yaml.safe_load(open(path, encoding="utf-8"))
+            except Exception:
+                continue
             for item in data or []:
                 if isinstance(item, dict) and item.get("id") == "dsh-onebot":
-                    cfg = item.get("config") or {}
-                    users = cfg.get("adminUsers") or []
-                    return {str(x).strip() for x in users if str(x).strip()}
-        except Exception:
-            pass
-        return set()
+                    users = ((item.get("config") or {}).get("adminUsers") or [])
+                    for u in users:
+                        s = str(u).strip()
+                        if s.isdigit() and len(s) >= 5:
+                            out.add(s)
+        return out
 
     def _set_profile(self) -> None:
         """手动改/删某个人的画像。{user_id, name?, profile?, avatar?} 或 {user_id, delete:true}"""
