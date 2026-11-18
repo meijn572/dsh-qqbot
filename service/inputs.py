@@ -661,6 +661,28 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
         items.sort(key=lambda x: (TIER_ORDER.get(x["tier"], 9), -float(x["ts"] or 0)))
 
     # ---- 渲染 ----
+    # L1 现在是索引（「聊了体测，他没真动」），命中时把它下面的 1–2 句原话带上。
+    # 不然她只知道聊过什么，不知道当时说了什么 —— 索引本身不是内容。
+    quotes_by: dict[int, list[str]] = {}
+    l1_hit = [int(it["id"]) for it in items
+              if it.get("tier") == "L1" and it.get("id")]
+    if l1_hit:
+        try:
+            marks = ",".join("?" for _ in l1_hit)
+            for q in store.conn.execute(
+                f"SELECT l.child_id AS l1_id, m.text AS text "
+                f"FROM memory_links l JOIN memory m ON m.id = l.parent_id "
+                f"WHERE l.child_id IN ({marks}) AND m.tier = 'L0' "
+                f"ORDER BY l.child_id, m.ts", l1_hit):
+                bucket = quotes_by.setdefault(int(q["l1_id"]), [])
+                if len(bucket) >= 2:
+                    continue
+                one = " ".join(str(q["text"] or "").split())
+                if one:
+                    bucket.append(one[:120])
+        except Exception:  # noqa: BLE001
+            quotes_by = {}
+
     lines: list[str] = []
     counts: dict[str, int] = {}
     recalled: list[int] = []
@@ -673,6 +695,12 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
         if tier in ("L1", "L2", "L3") and item.get("id"):
             recalled.append(int(item["id"]))
         lines.append(render_memory_line({**item, "text": text}, collapse=False))
+        # 只有「短索引」才补原话。老的便签本身就是一段转述（六七十字往上），
+        # 再补一遍原话等于同一条内容出现两次。
+        if tier == "L1" and len(text) <= 60:
+            got = quotes_by.get(int(item.get("id") or 0)) or []
+            if got:
+                lines.append("    当时：" + " ／ ".join(got))
 
     if recalled:
         try:

@@ -79,7 +79,7 @@ TIER_HALF_LIFE: dict[str, float | None] = {
     "L4": None,    # 核心记忆：忘不掉的事件
     "L3": 90.0,    # 普通经历
     "L2": None,    # 退役：不再写新数据
-    "L1": 30.0,    # 会话段总结：30 天后标 stale，不删除
+    "L1": 10.0,    # 短期记忆：索引只活十天，久了靠 L3
     "L0": None,    # 原话（不参与衰减，主表只做检索源）
 }
 
@@ -165,6 +165,7 @@ class MemoryInput:
     insight_target: str = ""
     behavior_relevant: int = 0
     emotion_label: str = ""
+    keywords: Sequence[str] | None = None   # L1 索引的名词/专名，进倒排权重 1.5
     emotion_valence: float | None = None
     emotion_arousal: float | None = None
     ask_him: str = ""
@@ -378,6 +379,7 @@ class MemoryStore:
                         # 记忆锚点：新近度从它起算。召回时只把它往前挪一点，
                         # 不重置成「现在」——否则想起了旧事就等于旧事变新。
                         ("anchor_at", "REAL"),
+        ("keywords", "TEXT DEFAULT '[]'"),
                         ("active_until", "REAL"),
                         ("recall_count", "INTEGER DEFAULT 0"),
                         ("stability_days", "REAL"),
@@ -577,14 +579,14 @@ class MemoryStore:
                stale_at,
                relationship_impact,
                insight_target, behavior_relevant, source_activity_id,
-               emotion_label, emotion_valence, emotion_arousal,
+               emotion_label, keywords, emotion_valence, emotion_arousal,
                ask_him,
                memorability, dominant, last_recalled_at, anchor_at, active_until,
                recall_count, stability_days,
                confidence, expires_at, l2_status, promoted_to,
                tags, ts, half_life_days,
                vec, vec_dim, vec_model, created_at, updated_at, user_id, scope)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 item.tier,
@@ -604,6 +606,7 @@ class MemoryStore:
                 int(item.behavior_relevant or 0),
                 item.source_activity_id,
                 str(item.emotion_label or "")[:40],
+                json.dumps(list(item.keywords or []), ensure_ascii=False),
                 item.emotion_valence,
                 item.emotion_arousal,
                 str(item.ask_him or "")[:500],
@@ -636,7 +639,7 @@ class MemoryStore:
             ),
         )
         mem_id = int(cur.lastrowid)
-        self._index_terms(mem_id, item.text, item.summary, item.tags)
+        self._index_terms(mem_id, item.text, item.summary, item.tags, item.keywords)
         self.conn.commit()
 
         # ---- 系统来源（唤醒/自我反省）的 user_id 是 0，不该占一个人的位置 ----
@@ -829,12 +832,21 @@ class MemoryStore:
         L3：open 超过 thread_days 没续写，标 dormant。
         """
         now = time.time()
+        # 归并游标：便签要被 L3 归并过才允许过期。
+        # 某天归并失败（模型超时、输出截断）时游标不动，那天的便签就留着，
+        # 不会出现「还没进长期记忆就被忘掉」。游标为 0（从没跑过）则一条都不标。
+        try:
+            cursor = float(self.meta_get_float("l3_digest_at", 0.0))
+        except Exception:  # noqa: BLE001
+            cursor = 0.0
         stale = 0
         rows = self.conn.execute(
             "SELECT id, ts, half_life_days, stability_days, active_until "
             "FROM memory WHERE tier='L1' AND stale_at IS NULL").fetchall()
         doomed: list[int] = []
         for row in rows:
+            if cursor and float(row["ts"] or 0) > cursor:
+                continue      # 归并还没扫到它，先留着
             span = float(row["stability_days"] or row["half_life_days"]
                          or l1_days or 30.0)
             if span <= 0:
@@ -1239,14 +1251,16 @@ class MemoryStore:
 
     def update_text(self, mem_id: int, text: str, summary: str | None = None,
                     source_ids: Sequence[int] | None = None,
-                    source_status: str | None = None) -> bool:
+                    source_status: str | None = None,
+                    keywords: Sequence[str] | None = None) -> bool:
         """改一条记忆的正文，并重建它的倒排索引。
 
         UPDATE 操作走这里：保留 id 和 created_at，只换内容和索引。
         """
         self._invalidate_caches()
         row = self.conn.execute(
-            "SELECT text, summary, tags, source_ids, source_status FROM memory WHERE id=?", (mem_id,)
+            "SELECT text, summary, tags, keywords, source_ids, source_status "
+            "FROM memory WHERE id=?", (mem_id,)
         ).fetchone()
         if row is None:
             return False
@@ -1276,16 +1290,24 @@ class MemoryStore:
         self.conn.execute("DELETE FROM term_stat WHERE df <= 0")
 
         effective_summary = summary if summary is not None else row["summary"]
+        # keywords：新事实带了就换掉（索引重写后旧的关键词已经不适用），
+        # 没带就保留原来的
+        stored_keywords = row["keywords"] or "[]"
+        if keywords is not None:
+            stored_keywords = json.dumps(list(keywords)[:8], ensure_ascii=False)
         self.conn.execute(
-            "UPDATE memory SET text=?, summary=?, source_ids=?, source_status=?, updated_at=? WHERE id=?",
+            "UPDATE memory SET text=?, summary=?, source_ids=?, source_status=?, "
+            "keywords=?, updated_at=? WHERE id=?",
             (
                 text, effective_summary,
                 json.dumps(new_sources, ensure_ascii=False),
                 new_status,
+                stored_keywords,
                 time.time(), mem_id,
             ),
         )
-        self._index_terms(mem_id, text, effective_summary, json.loads(row["tags"] or "[]"))
+        self._index_terms(mem_id, text, effective_summary, json.loads(row["tags"] or "[]"),
+                           json.loads(stored_keywords))
         self.conn.commit()
         return True
 
@@ -1301,7 +1323,8 @@ class MemoryStore:
         self.conn.execute("DELETE FROM doc_len")
         rows = self.conn.execute("SELECT id, text, summary, tags FROM memory").fetchall()
         for r in rows:
-            self._index_terms(int(r["id"]), r["text"], r["summary"], json.loads(r["tags"] or "[]"))
+            self._index_terms(int(r["id"]), r["text"], r["summary"], json.loads(r["tags"] or "[]"),
+                           json.loads(r["keywords"] or "[]"))
         self.conn.commit()
         terms = self.conn.execute("SELECT COUNT(*) FROM term_stat").fetchone()[0]
         return {"reindexed": len(rows), "terms": terms}
@@ -1325,7 +1348,8 @@ class MemoryStore:
         return True
 
     def _index_terms(self, mem_id: int, text: str, summary: str | None,
-                     tags: Sequence[str] | None = None) -> None:
+                     tags: Sequence[str] | None = None,
+                     keywords: Sequence[str] | None = None) -> None:
         # 摘要命中按半权计入，避免摘要词压过原话
         tokens = tokenize(text) + [(t, w * 0.5) for t, w in tokenize(summary or "")]
         # 标签也进倒排。权重 1.5 而不是 0.8：实测「家里谁生病了」对一条
@@ -1333,6 +1357,10 @@ class MemoryStore:
         # 换个说法的检索主要靠这些 tag，「宁可让标签重一点」。
         if tags:
             tokens += [(t, w * TAG_WEIGHT) for t, w in tokenize(" ".join(str(x) for x in tags))]
+        # 索引里的关键字：和标签一样不该被正文长度稀释，同档权重
+        if keywords:
+            tokens += [(t, w * TAG_WEIGHT)
+                       for t, w in tokenize(" ".join(str(x) for x in keywords))]
         tf = _tf_map(tokens)
         length = sum(tf.values()) or 1.0
         self.conn.execute("DELETE FROM doc_term WHERE mem_id=?", (mem_id,))
@@ -2688,6 +2716,7 @@ class MemoryStore:
                 # 衰减状态也带走：只搬 text 的话，导回来那一刻所有条目的新近度
                 # 都按默认半衰期重算，排序就不一样了（test_transfer 会挂）。
                 "memorability": r["memorability"],
+                "keywords": json.loads(r["keywords"] or "[]"),
                 "stability_days": r["stability_days"],
                 "vec_b64": base64.b64encode(r["vec"]).decode("ascii") if r["vec"] else None,
                 "vec_dim": r["vec_dim"],
@@ -2781,7 +2810,7 @@ class MemoryStore:
 
             explicit_id = int(rec["id"]) if (mode == "replace" and rec.get("id")) else None
             cols = ("tier, text, summary, source_ids, tags, ts, half_life_days, "
-                    "memorability, stability_days, "
+                    "memorability, stability_days, keywords, "
                     "vec, vec_dim, vec_model, created_at, updated_at")
             vals = (
                 str(rec.get("tier") or "L1"),
@@ -2794,6 +2823,7 @@ class MemoryStore:
                 _clamp_memo(rec.get("memorability")),
                 (float(rec["stability_days"])
                  if rec.get("stability_days") is not None else None),
+                json.dumps(list(rec.get("keywords") or []), ensure_ascii=False),
                 vec_blob,
                 vec_dim,
                 rec.get("vec_model"),
@@ -2803,16 +2833,17 @@ class MemoryStore:
             if explicit_id is not None:
                 cur = self.conn.execute(
                     f"INSERT OR REPLACE INTO memory(id, {cols}) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (explicit_id, *vals),
                 )
                 mem_id = explicit_id
             else:
                 cur = self.conn.execute(
-                    f"INSERT INTO memory({cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
+                    f"INSERT INTO memory({cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
                 mem_id = int(cur.lastrowid)
 
-            self._index_terms(mem_id, text, rec.get("summary"), tags)
+            self._index_terms(mem_id, text, rec.get("summary"), tags,
+                           rec.get("keywords") or [])
             imported += 1
 
         self.conn.commit()

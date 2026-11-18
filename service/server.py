@@ -2896,9 +2896,27 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "skipped": "no-material", "since": int(since)})
             return
 
+        # 便签现在只是索引（「聊了体测，他没真动」），真正的话在 L0 里。
+        # 把每条索引的来源原话一起取出来挂在下面 —— 复盘任务一直是这么做的：
+        # 拿索引去找原话，而不是拿转述去转述。
+        l1_ids = [int(r["id"]) for r in rows]
+        quotes: dict[int, list[str]] = {}
+        if l1_ids:
+            marks = ",".join("?" for _ in l1_ids)
+            for q in store.conn.execute(
+                f"SELECT l.child_id AS l1_id, m.text AS text, m.ts AS ts "
+                f"FROM memory_links l JOIN memory m ON m.id = l.parent_id "
+                f"WHERE l.child_id IN ({marks}) AND m.tier = 'L0' "
+                f"ORDER BY l.child_id, m.ts", l1_ids):
+                bucket = quotes.setdefault(int(q["l1_id"]), [])
+                if len(bucket) >= 3:
+                    continue
+                stamp = time.strftime("%m-%d %H:%M",
+                                      time.localtime(float(q["ts"] or 0)))
+                bucket.append(f"{stamp} {str(q['text'] or '').strip()[:300]}")
         ref_rows = [
             {"id": int(r["id"]), "tier": "L1", "text": str(r["text"]),
-             "ts": float(r["ts"] or 0)}
+             "ts": float(r["ts"] or 0), "quotes": quotes.get(int(r["id"]), [])}
             for r in rows
         ]
         text = "\n".join(str(r["text"]) for r in ref_rows)[:4000]

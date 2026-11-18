@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS memory (
   insight_target TEXT DEFAULT '',             -- me / us / none
   source_activity_id INTEGER DEFAULT NULL,    -- L3：来源 activity
   emotion_label  TEXT DEFAULT '',             -- L1：这段当时的情绪
+  keywords       TEXT DEFAULT '[]',           -- L1 索引：名词/专名，进倒排（关键词检索靠它）
   emotion_valence REAL DEFAULT NULL,
   emotion_arousal REAL DEFAULT NULL,
   ask_him        TEXT DEFAULT '',             -- L1：想问他的

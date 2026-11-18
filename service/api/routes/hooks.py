@@ -97,9 +97,11 @@ def pre_step(store, embedder, body: dict) -> dict:
         got = inputs.run(store, "recall", {
             "query": query,
             "tiers": ["L1", "L3"],
-            "limits": {"L1": 25, "L3": 15},
+            # L1 现在是索引（一条 30 字），命中时还会带 1–2 句原话；
+            # L3 是事件。两者信息密度差不多，所以配额对半。
+            "limits": {"L1": 10, "L3": 10},
             "scope": body.get("scope") or "",
-            "max_chars": 6000,
+            "max_chars": 3000,
         }, embedder)
         recall = str(got.get("text") or "")
     _log({
