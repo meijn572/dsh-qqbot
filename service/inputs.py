@@ -372,6 +372,9 @@ def _limits(name: str, body: dict) -> dict:
                 merged[key] = bool(v)
             elif key == "max_chars":
                 merged[key] = int(v)
+            elif key == "target":
+                # 不是数字：him / me / us，按事件主体筛
+                merged[key] = str(v or "").strip().lower()
             else:
                 merged[key.upper() if len(key) <= 2 else key] = int(v)
     for key in ("quotes", "max_chars"):
@@ -409,6 +412,18 @@ def _evidence_blocks(store, body: dict, limits: dict) -> tuple[str, list[str]]:
                 it for it in items
                 if not (str(it.get("tier")) == "L1" and int(it.get("id") or 0) in covered)
             ]
+    # 按「这件事关于谁」筛：画像只要 him、人格复盘只要 me、关系复盘只要 us。
+    # 判据是事件的主体，标签靠 insight_target（归并时由模型打）。
+    target = str(limits.get("target") or "").strip().lower()
+    if target:
+        def _is_target(item) -> bool:
+            raw = str(item.get("insight_target") or "")
+            keys = {x.strip() for x in raw.replace("，", ",").split(",") if x.strip()}
+            return target in keys
+
+        display_items = [it for it in display_items
+                         if str(it.get("tier")) != "L3" or _is_target(it)]
+
     quotes = bool(limits.get("quotes"))
     # 原话从「要显示的那些行」顺着边取：事件已经直连它的原话（role=quote），
     # 没被事件收走的便签自己也有原话边。被收走的便签不再参与 ——
@@ -571,37 +586,12 @@ def recipe_relationship(store, body: dict, embedder=None) -> dict:
     不分开的话，复盘只能写「聊了什么事」，写不出「他这两天是什么样」。
     """
     payload = _persona_with_evidence(store, body, "relationship", expand=False)
-    limits = _limits("relationship", body)
-    picked = rows_each(
-        store, ["L1", "L3"], limits=limits,
-        scope=str(body.get("scope") or ""),
-        since=body.get("since") or None,
-        until=body.get("until") or None,
-    )
-    events = picked.get("L3") or []
-    notes = picked.get("L1") or []
-    cap = int(limits.get("max_chars") or 10000)
-
-    def _has_us(item) -> bool:
-        raw = str(item.get("insight_target") or "")
-        return "us" in [x.strip() for x in raw.replace("，", ",").split(",")]
-
-    us = [it for it in events if _has_us(it)]
-    him = [it for it in events if not _has_us(it)]
-
-    # 重排：人格 → 我们之间 → 他自己 → 便签 → 原话
-    blocks: dict = {}
-    old_blocks = payload.get("blocks") or {}
-    if old_blocks.get("persona"):
-        blocks["persona"] = old_blocks["persona"]
-    if us:
-        blocks["about_us"] = render_evidence(us, None, max_chars=cap)
-    if him:
-        blocks["about_him"] = render_evidence(him, None, max_chars=cap)
-    if notes:
-        blocks["notes"] = render_evidence(notes, None, max_chars=cap)
-    if old_blocks.get("recent"):
-        blocks["recent"] = old_blocks["recent"]
+    blocks = payload.get("blocks") or {}
+    evidence = str(blocks.pop("evidence", "") or "").strip()
+    blocks.pop("memories", None)
+    # 上游已经按 target=us 筛过事件，这里不用再分「关于他」和「关于我们」。
+    if evidence:
+        blocks["about_us"] = evidence
     payload["blocks"] = blocks
     return _finish(payload)
 
