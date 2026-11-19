@@ -16,9 +16,11 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
   registerTool(defineTool({
     name: "search_events",
     description:
-      "按关键词搜已经记下的事件（L3）。用来判断「这件事是不是记过了」。"
-      + "换几个不同的词多搜几次，比一次搜一大串准确。"
-      + "返回 id、标题、状态、正文。",
+      "按意思搜已经记下的事件（L3），用来判断「这件事是不是记过了」。"
+      + "支持自然语言，不要求和原话一字不差：问「两点催睡」也能召回「凌晨两点提醒睡觉」。"
+      + "返回按相关性排序的结果，带 score（0–1，越高越相关）和标题、状态、正文。"
+      + "没有足够相关的结果时返回空数组 —— 空数组是有用信息，说明这件事没记过。"
+      + "返回了几条不代表它们都属于同一件事，看正文判断。",
     parameters: {
       query: { type: "string", required: true, description: "关键词，例如「体测」「论文」" },
       limit: { type: "number", description: "最多几条，默认 6" },
@@ -29,16 +31,17 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
       if (!q) return { ok: false, error: "query is required" };
       const limit = Math.max(1, Math.min(12, Number(args.limit) || 6));
       try {
-        const url = endpoint + "/memories?tier=L3&limit=" + limit + "&q=" + encodeURIComponent(q);
+        const url = endpoint + "/search?top_k=" + limit + "&q=" + encodeURIComponent(q);
         const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
         const data = await resp.json();
-        const items = (data.items || data || []).slice(0, limit).map((r) => ({
+        const items = (data.items || []).slice(0, limit).map((r) => ({
           id: r.id,
-          title: r.thread_title || "",
-          status: r.thread_status || "",
+          title: r.title || "",
+          status: r.status || "",
+          score: r.score,
           text: String(r.text || "").slice(0, 400),
         }));
-        return { ok: true, count: items.length, items };
+        return { ok: true, query: q, count: items.length, items };
       } catch (error) {
         return { ok: false, error: String(error?.message ?? error) };
       }

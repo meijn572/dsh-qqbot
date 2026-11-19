@@ -39,6 +39,34 @@ def simple_get(path: str, query: dict, store):
         limit = int((query.get("limit") or ["100"])[0])
         offset = int((query.get("offset") or ["0"])[0])
         return store.list_memories(tier=tier, q=q, limit=limit, offset=offset)
+    if path == "/search":
+        # 工具和面板都能用：按语义相关性召回某一层的记忆。
+        # 不用 LIKE —— 中文整串匹配召回率只有 12%，BM25 是 95%。
+        q = str((query.get("q") or [""])[0]).strip()
+        tier = str((query.get("tier") or ["L3"])[0]).upper()
+        top_k = int((query.get("top_k") or ["5"])[0])
+        min_fused = float((query.get("min_fused") or ["0.25"])[0])
+        if not q:
+            return {"ok": False, "error": "q is required", "items": []}
+        try:
+            import inputs
+            hits = inputs.search(store, tier, q, top_k=top_k,
+                                 min_fused=min_fused)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc), "items": []}
+        items = []
+        for h in hits or []:
+            items.append({
+                "id": int(h.get("id") or 0),
+                "tier": str(h.get("tier") or tier),
+                "title": str(h.get("thread_title") or ""),
+                "status": str(h.get("thread_status") or ""),
+                "text": str(h.get("text") or ""),
+                "ts": float(h.get("ts") or 0),
+                "score": round(float(h.get("score") or 0.0), 3),
+            })
+        return {"ok": True, "query": q, "tier": tier, "count": len(items),
+                "items": items}
     if path == "/window":
         # 按时间范围读原话和便签。给「影子归并」那个一次性 dsh 会话用：
         # 它自己决定读哪段，而不是等我们把材料塞进提示词。
