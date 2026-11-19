@@ -3208,6 +3208,28 @@ def _weather_loop() -> None:
         time.sleep(1800)
 
 
+def _link_quotes(store, l3_id: int, l1_ids) -> None:
+    """事件直接连到它引用的原话。
+
+    link() 默认做传递约简，事件→便签→原话已经走得通，这条边会被判多余。
+    但下游（复盘素材、召回）想一次取到原话：走两跳既慢，还得把中间那些
+    便签一起留着才拿得到。所以这里 force 写进去。
+    """
+    ids = [int(x) for x in (l1_ids or []) if int(x or 0) > 0]
+    if not ids:
+        return
+    marks = ",".join("?" for _ in ids)
+    try:
+        rows = store.conn.execute(
+            "SELECT DISTINCT l.parent_id AS pid FROM memory_links l "
+            "JOIN memory m ON m.id = l.parent_id "
+            f"WHERE l.child_id IN ({marks}) AND m.tier = 'L0'", ids).fetchall()
+    except Exception:  # noqa: BLE001
+        return
+    for row in rows:
+        store.link(int(l3_id), int(row[0]), "derived_from", "quote", force=True)
+
+
 def main() -> None:
     _init()
     threading.Thread(target=_weather_loop, name="cmem-weather", daemon=True).start()
@@ -3229,24 +3251,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
-def _link_quotes(store, l3_id: int, l1_ids) -> None:
-    """事件直接连到它引用的原话。
-
-    link() 默认做传递约简，事件→便签→原话已经走得通，这条边会被判多余。
-    但下游（复盘素材、召回）想一次取到原话：走两跳既慢，还得把中间那些
-    便签一起留着才拿得到。所以这里 force 写进去。
-    """
-    ids = [int(x) for x in (l1_ids or []) if int(x or 0) > 0]
-    if not ids:
-        return
-    marks = ",".join("?" for _ in ids)
-    try:
-        rows = store.conn.execute(
-            "SELECT DISTINCT l.parent_id AS pid FROM memory_links l "
-            "JOIN memory m ON m.id = l.parent_id "
-            f"WHERE l.child_id IN ({marks}) AND m.tier = 'L0'", ids).fetchall()
-    except Exception:  # noqa: BLE001
-        return
-    for row in rows:
-        store.link(int(l3_id), int(row[0]), "derived_from", "quote", force=True)
