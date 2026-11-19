@@ -35,9 +35,13 @@ import { registerMemeTools as registerMemeToolsModule } from "./tools/memes.mjs"
 import { registerCompanionTools as registerCompanionToolsModule } from "./tools/companion.mjs";
 import { registerActivityTool as registerActivityToolModule } from "./tools/activity.mjs";
 import { registerThreadTools as registerThreadToolsModule } from "./tools/threads.mjs";
+import { registerMemoryReadTools as registerMemoryReadToolsModule } from "./tools/memory_read.mjs";
 
 export const name = "dsh-remembers";
-export const inject = ["agents", "sessions"];
+// tools / systemPrompt 是软依赖：别的插件（dsh-conversation / bili-scroll）
+// 都把它们写进 inject，不写的话 ctx.get() 拿不到 —— 表现是 registerTool
+// 永远是 null，所有工具静默不注册（2026-11-20 影子归并时查出来的）。
+export const inject = ["agents", "sessions", "tools", "systemPrompt"];
 
 const PLUGIN_SOURCE = "dsh-remembers";
 const PLUGIN_KIND = `plugin:${PLUGIN_SOURCE}`;
@@ -211,6 +215,7 @@ const soft = (key) => {
   );
   const registerSection = methodOf(systemPrompt, "section");
   const registerTool = methodOf(tools, "register");
+  console.log("[dsh-remembers] tools bound=" + String(!!registerTool) + " hasTools=" + String(!!tools));
 
   // -------------------------------------------------------------------------
   // 0. 人格设定：宪法区（只有设置页能写）+ 自我认知区（AI 能写）
@@ -898,6 +903,7 @@ const soft = (key) => {
   }
 
   void registerThreadToolsModule({ registerTool, log, endpoint: config.endpoint });
+  void registerMemoryReadToolsModule({ registerTool, log, endpoint: config.endpoint });
   void registerActivityToolModule({ registerTool, log, endpoint: config.endpoint });
   void registerAgreementToolModule({ registerTool, log, endpoint: config.endpoint });
   void registerCompanionToolsModule({ registerTool, log, endpoint: config.endpoint });

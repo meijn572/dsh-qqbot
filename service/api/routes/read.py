@@ -39,6 +39,26 @@ def simple_get(path: str, query: dict, store):
         limit = int((query.get("limit") or ["100"])[0])
         offset = int((query.get("offset") or ["0"])[0])
         return store.list_memories(tier=tier, q=q, limit=limit, offset=offset)
+    if path == "/window":
+        # 按时间范围读原话和便签。给「影子归并」那个一次性 dsh 会话用：
+        # 它自己决定读哪段，而不是等我们把材料塞进提示词。
+        since = float((query.get("since") or ["0"])[0] or 0)
+        until = float((query.get("until") or [str(time.time())])[0] or time.time())
+        tiers = [t.strip().upper() for t in
+                 str((query.get("tiers") or ["L0,L1"])[0]).split(",") if t.strip()]
+        limit = int((query.get("limit") or ["400"])[0])
+        rows = []
+        for tier in tiers:
+            if tier not in ("L0", "L1", "L3"):
+                continue
+            for r in store.conn.execute(
+                    "SELECT id, tier, ts, text FROM memory WHERE tier=? AND ts>=? AND ts<? "
+                    "ORDER BY ts ASC LIMIT ?", (tier, since, until, limit)):
+                rows.append({"id": int(r["id"]), "tier": str(r["tier"]),
+                             "ts": float(r["ts"]), "text": str(r["text"] or "")})
+        rows.sort(key=lambda x: x["ts"])
+        return {"ok": True, "since": since, "until": until,
+                "count": len(rows), "rows": rows}
     if path == "/browse":
         return store.browsed_list()
     if path == "/tasks":
