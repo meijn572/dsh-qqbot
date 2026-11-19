@@ -91,6 +91,8 @@ D 想明白  我自己想清楚的一个结论（不是「刷到了什么」，�
 {
   "events": [
     {
+      "op": "create | update",
+      "thread_id": 2257,
       "kind": "A|B|C|D",
       "title": "五六个字",
       "text": "事件正文（含一句原话）",
@@ -98,12 +100,31 @@ D 想明白  我自己想清楚的一个结论（不是「刷到了什么」，�
       "insight_target": ["him"],
       "memorability": 0.6,
       "why": "一句话：为什么它值得留",
-      "refs": [123, 124]
+      "seen": [2521],
+      "refs": [2509, 2510]
     }
   ]
 }
 ```
 
-`refs` 填你读到的便签 id（`read_window` 返回里的 `id`）。
+三个字段的规矩：
+
+```text
+op         create  这是一件新的事
+           update  这是已有事件的发展 —— 这时 thread_id 必填
+
+thread_id  op=update 时填已有事件的 id，必须是 search_events 真返回过的
+           op=create 时留空
+
+seen       写这条时参考过哪些已有事件（id），必须来自 search_events 的返回
+           查了但都对不上，就给空数组 —— 空数组是在说「我看过了，没有」
+
+refs       这条依据的便签 id，来自 read_window 返回里的 id
+```
+
+**查重没对上必须能说清。** 如果所有结果都是 `create` 且 `seen` 全空，
+那要么真的都是新事，要么你没在看搜索结果 —— 自己在 `why` 里交代一句。
+
+不要为了显得查过重就硬塞 `update`：合并错了比漏合并更贵。
 
 没有值得留的，输出 `{"events": []}`。

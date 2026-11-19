@@ -98,9 +98,63 @@ def main() -> int:
     print(f"[shadow] 事件 {len(events)} 条 → {out_path.name}")
     for ev in events:
         text = str(ev.get("text") or "")
-        print(f"  [{ev.get('kind')}] {ev.get('title')}  {len(text)} 字")
+        op = str(ev.get("op") or "create")
+        tid = ev.get("thread_id")
+        tag = f"{op}#{tid}" if tid else op
+        print(f"  [{ev.get('kind')}|{tag}] {ev.get('title')}  {len(text)} 字")
         print(f"      {text[:100]}")
+        if ev.get("seen"):
+            print(f"      seen={ev.get('seen')}")
+    audit(events)
     return 0
+
+
+def _event_exists(event_id: int) -> bool:
+    try:
+        import urllib.request
+        url = f"http://127.0.0.1:8081/memories?tier=L3&limit=1&q=&offset=0"
+        # 直接查 /threads/get 更准，但它按标题查；这里用 /memories 全量翻太贵，
+        # 改成查一次 /search 的空查询不可靠 —— 用 sqlite 直连最省事。
+        import sqlite3
+        conn = sqlite3.connect(r"C:\Users\12152\.dsh-qqbot\remembers-data\memories.db")
+        row = conn.execute(
+            "SELECT 1 FROM memory WHERE id=? AND tier='L3'", (event_id,)).fetchone()
+        conn.close()
+        return bool(row)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def audit(events: list[dict]) -> None:
+    """三件事：op/thread_id 配套、thread_id 存在、seen 是不是真事件。"""
+    problems = []
+    updates = creates = 0
+    for ev in events:
+        op = str(ev.get("op") or "create").strip().lower()
+        tid = ev.get("thread_id")
+        title = str(ev.get("title") or "?")
+        if op == "update":
+            updates += 1
+            if not tid:
+                problems.append(f"{title}: op=update 但没给 thread_id")
+            elif not _event_exists(int(tid)):
+                problems.append(f"{title}: thread_id {tid} 在库里不存在")
+        else:
+            creates += 1
+            if tid:
+                problems.append(f"{title}: op=create 却给了 thread_id {tid}")
+        for sid in (ev.get("seen") or []):
+            if not _event_exists(int(sid)):
+                problems.append(f"{title}: seen 里的 {sid} 不是真实事件")
+    total = len(events)
+    print(f"\n[audit] 共 {total} 条：create {creates} ／ update {updates}"
+          f" ／ 带 seen 的 {sum(1 for e in events if e.get('seen'))} 条")
+    if problems:
+        print("[audit] 发现问题：")
+        for p in problems:
+            print("   · " + p)
+    else:
+        print("[audit] 三项校验都通过")
 
 
 if __name__ == "__main__":
