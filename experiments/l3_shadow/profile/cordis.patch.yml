@@ -1,0 +1,53 @@
+# 「影子归并」专用 profile —— 2026-11-20
+#
+# 目的：起一个一次性的 headless 会话，让它自己读昨天的对话、判断值不值得记、
+# 写出事件。**只演练，不落库。**
+#
+# 组成 = dsh-base + dsh-headless + dsh-remembers + 这一层 patch。
+# 和 bili-duty 同一个套路：只给记忆服务那两个读工具，别的全关掉。
+
+# ── 模型：走 API key（deepseek-official）────────────────────────────
+# 不用 deepseek-account —— 那个要交互登录，headless 里直接
+# ACCOUNT_SIGN_IN_REQUIRED（2026-11-20 第一次跑就是栽在这）。
+- id: credentials
+  disabled: true
+- id: authorization
+  disabled: true
+- id: deepseek-account
+  disabled: true
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+
+# ── 文件系统 / 命令 / 联网 / 委派：一个都不留 ───────────────────────
+- id: tool-bash
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: jobs
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: skill
+  disabled: true
+- id: tool-subagent
+  disabled: true
+
+# ── 记忆服务：只挂工具，不要人格、不要钩子 ─────────────────────────
+# personaEnabled: false —— 不把大肥鱼那一整套人格塞进 system prompt，
+#   否则它会用「我」去讲故事，还可能开始跟主人说话。
+# hooks: false —— 不注入召回、不写 L0。这一轮是只读演练。
+- id: dsh-remembers
+  config:
+    enabled: true
+    endpoint: http://127.0.0.1:8081
+    personaEnabled: false
+    extract: false
+    hooks: false
