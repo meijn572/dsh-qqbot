@@ -3,8 +3,39 @@
  * 给「影子归并」那类一次性会话用 —— 让它自己决定查什么，
  * 而不是等调用方把材料塞进提示词。
  */
-export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
+export async function registerMemoryReadTools({ registerTool, log, endpoint, toolBudget }) {
   if (!registerTool) return;
+
+  // 工具预算：0 = 不限。跑太长就逼它收尾 ——
+  // 2026-11-20 有一轮反复自我核对（算时间戳、核对 id 类型），
+  // 工具调了 13 次还没输出，整轮白跑。
+  const budget = Math.max(0, Number(toolBudget) || 0);
+  const softAt = budget ? Math.max(1, Math.floor(budget * 0.6)) : 0;
+  let used = 0;
+
+  /** 每次工具调用先过这里。返回 null 表示放行，否则返回要直接抛给模型的回应。 */
+  const spend = () => {
+    if (!budget) return null;
+    used += 1;
+    if (used > budget) {
+      return {
+        ok: false,
+        error: "tool_budget_exhausted",
+        used,
+        budget,
+        hint: "工具预算已经用完。不要再查了 —— 用已经读到的证据立刻输出最终 JSON。"
+          + "证据不够的候选直接舍弃，不要编引用。",
+      };
+    }
+    return null;
+  };
+
+  /** 预算快用完时附一句提醒。 */
+  const note = (payload) => {
+    if (!budget || used < softAt) return payload;
+    if (!payload || typeof payload !== "object") return payload;
+    return { ...payload, _budget: { used, budget, hint: "还剩不多，优先把已有候选写完，别再扩展搜索。" } };
+  };
   let defineTool;
   try {
     ({ defineTool } = await import("@deepseek-ai/dsh-tools"));
@@ -27,6 +58,8 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
     },
     output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
     execute: async (args) => {
+      const over = spend();
+      if (over) return over;
       const q = String(args.query || "").trim();
       if (!q) return { ok: false, error: "query is required" };
       const limit = Math.max(1, Math.min(12, Number(args.limit) || 6));
@@ -41,7 +74,7 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
           score: r.score,
           text: String(r.text || "").slice(0, 400),
         }));
-        return { ok: true, query: q, count: items.length, items };
+        return note({ ok: true, query: q, count: items.length, items });
       } catch (error) {
         return { ok: false, error: String(error?.message ?? error) };
       }
@@ -63,13 +96,15 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
     },
     output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
     execute: async (args) => {
+      const over = spend();
+      if (over) return over;
       const q = String(args.query || "").trim();
       if (!q) return { ok: false, error: "query is required" };
       const limit = Math.max(1, Math.min(4, Number(args.limit) || 2));
       const url = endpoint + "/segments?limit=" + limit + "&q=" + encodeURIComponent(q);
       try {
         const resp = await fetch(url, { signal: AbortSignal.timeout(15000) });
-        return await resp.json();
+        return note(await resp.json());
       } catch (error) {
         return { ok: false, error: String(error?.message ?? error) };
       }
@@ -92,6 +127,8 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
     },
     output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
     execute: async (args) => {
+      const over = spend();
+      if (over) return over;
       const q = String(args.query || "").trim();
       if (!q) return { ok: false, error: "query is required" };
       const limit = Math.max(1, Math.min(12, Number(args.limit) || 6));
@@ -109,7 +146,7 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
           score: r.score,
           text: String(r.text || "").slice(0, 500),
         }));
-        return { ok: true, query: q, count: items.length, items };
+        return note({ ok: true, query: q, count: items.length, items });
       } catch (error) {
         return { ok: false, error: String(error?.message ?? error) };
       }
@@ -129,6 +166,8 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
     },
     output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
     execute: async (args) => {
+      const over = spend();
+      if (over) return over;
       const hours = Math.max(1, Math.min(72, Number(args.hours) || 24));
       const withL0 = args.with_l0 === undefined ? true : Boolean(args.with_l0);
       const until = Number(args.until) > 0 ? Number(args.until) : Date.now() / 1000;
@@ -139,7 +178,7 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
           + "&until=" + Math.floor(until) + "&tiers=" + tiers + "&limit=400";
         const resp = await fetch(url, { signal: AbortSignal.timeout(15000) });
         const data = await resp.json();
-        return { ok: true, hours, count: data.count, rows: data.rows || [] };
+        return note({ ok: true, hours, count: data.count, rows: data.rows || [] });
       } catch (error) {
         return { ok: false, error: String(error?.message ?? error) };
       }

@@ -30,6 +30,8 @@ const ENV = {
   episodeMaxMinutes: ["CMEM_EPISODE_MINUTES"],
   memeDir: ["CMEM_MEME_DIR"],
   hooks: ["CMEM_HOOKS"],
+  // 影子归并那类一次性会话的工具预算：0 = 不限（聊天会话永远用 0）
+  toolBudget: ["CMEM_TOOL_BUDGET"],
 };
 
 function pick(env, names) {
@@ -77,6 +79,10 @@ export function resolveConfig(input = {}, env = process.env) {
     logRequests: toBool(value("logRequests"), false),
     // Phase 8：召回/写入走 /hook/*，插件只做 DSH 适配
     hooks: toBool(value("hooks"), false),
+    // 一次会话里最多调多少次记忆读工具。0 表示不限。
+    // 超过之后工具直接拒绝，只让模型输出结果 —— 2026-11-20 有一轮
+    // 因为反复自我核对把预算耗光，最后什么都没输出。
+    toolBudget: toInt(value("toolBudget"), 0, 0, 200),
 
     // 人格设定：走 systemPrompt 独立段，每轮必带
     personaEnabled: toBool(value("personaEnabled"), true),

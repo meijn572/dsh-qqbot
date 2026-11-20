@@ -556,6 +556,9 @@ class MemoryStore:
             "UPDATE memory SET summary=?, text=?, updated_at=? WHERE id=?",
             (body[:4000], body[:4000], time.time(), int(mem_id)),
         )
+        # 正文改了倒排就得重建 —— 不重建的话这条从此按词搜不到（2026-11-20 查到
+        # 60 条 L3 索引落后于正文，全是重写后没重建造成的）
+        self._reindex(int(mem_id))
         self.conn.commit()
         self._invalidate_caches()
         return {"ok": True, "id": int(mem_id), "text": body[:4000]}
@@ -1141,6 +1144,7 @@ class MemoryStore:
                 now, int(mem_id),
             ),
         )
+        self._reindex(int(mem_id))
         self.conn.commit()
         return True
 
@@ -1193,6 +1197,8 @@ class MemoryStore:
                  json.dumps(aliases, ensure_ascii=False), status_reason[:200],
                  time.time(), int(primary_id)),
             )
+        if summary:
+            self._reindex(int(primary_id))
         self.conn.commit()
         self._invalidate_caches()
         return True
@@ -1354,6 +1360,30 @@ class MemoryStore:
         self.conn.execute("DELETE FROM term_stat WHERE df <= 0")
         self.conn.commit()
         return True
+
+    def _reindex(self, mem_id: int) -> None:
+        """按库里当前的 text / summary / tags / keywords 重建这一条的倒排。
+
+        写入路径统一走它 —— 只要正文变了就调一次，别指望调用方记得。
+        """
+        row = self.conn.execute(
+            "SELECT text, summary, tags, keywords FROM memory WHERE id=?",
+            (int(mem_id),)).fetchone()
+        if row is None:
+            return
+        try:
+            tags = json.loads(row["tags"] or "[]")
+        except Exception:  # noqa: BLE001
+            tags = []
+        try:
+            keywords = json.loads(row["keywords"] or "[]")
+        except Exception:  # noqa: BLE001
+            keywords = []
+        try:
+            self._index_terms(int(mem_id), str(row["text"] or ""),
+                              str(row["summary"] or ""), tags, keywords)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _index_terms(self, mem_id: int, text: str, summary: str | None,
                      tags: Sequence[str] | None = None,

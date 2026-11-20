@@ -51,3 +51,5 @@
     personaEnabled: false
     extract: false
     hooks: false
+    # 工具预算：一次运行最多调 16 次记忆读工具，超了工具直接拒绝
+    toolBudget: 16

@@ -101,12 +101,26 @@ def main() -> int:
 
     data = extract_json(proc.stdout or "")
     if not data:
-        print("[shadow] 没挖到 JSON —— 见 raw 日志")
-        return 3
+        # 跑崩了不等于「今天没有值得记的」。别把两者混成一个空结果。
+        failed = {
+            "run_status": "failed",
+            "termination_reason": f"no_json_exit_{proc.returncode}",
+            "events": [],
+            "raw_tail": (proc.stdout or "")[-600:],
+        }
+        fail_path = OUT_DIR / f"FAILED-{stamp}{tag}.json"
+        fail_path.write_text(json.dumps(failed, ensure_ascii=False, indent=2),
+                             encoding="utf-8")
+        print(f"[shadow] 没挖到 JSON —— 记为 failed（不是「没有记忆」）→ {fail_path.name}")
+        return 4
 
     out_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     events = data.get("events") or []
-    print(f"[shadow] 事件 {len(events)} 条 → {out_path.name}")
+    status = str(data.get("run_status") or "complete")
+    reason = str(data.get("incomplete_reason") or "")
+    print(f"[shadow] {status}"
+          + (f"（{reason}）" if reason else "")
+          + f"，事件 {len(events)} 条 → {out_path.name}")
     for ev in events:
         text = str(ev.get("text") or "")
         op = str(ev.get("op") or "create")

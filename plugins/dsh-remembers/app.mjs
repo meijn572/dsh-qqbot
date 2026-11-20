@@ -903,7 +903,7 @@ const soft = (key) => {
   }
 
   void registerThreadToolsModule({ registerTool, log, endpoint: config.endpoint });
-  void registerMemoryReadToolsModule({ registerTool, log, endpoint: config.endpoint });
+  void registerMemoryReadToolsModule({ registerTool, log, endpoint: config.endpoint, toolBudget: config.toolBudget });
   void registerActivityToolModule({ registerTool, log, endpoint: config.endpoint });
   void registerAgreementToolModule({ registerTool, log, endpoint: config.endpoint });
   void registerCompanionToolsModule({ registerTool, log, endpoint: config.endpoint });
