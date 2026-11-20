@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -52,10 +53,20 @@ def main() -> int:
     ap.add_argument("--hours", type=int, default=24)
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--until", type=float, default=0.0,
+                    help="窗口截止的 unix 秒；默认现在")
     args = ap.parse_args()
 
     prompt = PROMPT_FILE.read_text(encoding="utf-8")
-    prompt += f"\n\n（本次窗口：最近 {args.hours} 小时。用 read_window(hours={args.hours}) 读。）"
+    until = float(args.until or 0) or time.time()
+    when = time.strftime("%m-%d %H:%M", time.localtime(until))
+    read_args = f"hours={args.hours}"
+    if args.until:
+        read_args += f", until={int(until)}"
+    prompt += (f"\n\n（本次窗口：截止到 {when}，往回 {args.hours} 小时。"
+               f"用 read_window({read_args}) 读。）")
+
+    set_run_window(until - args.hours * 3600, until)
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -101,11 +112,22 @@ def main() -> int:
         op = str(ev.get("op") or "create")
         tid = ev.get("thread_id")
         tag = f"{op}#{tid}" if tid else op
-        print(f"  [{ev.get('kind')}|{tag}] {ev.get('title')}  {len(text)} 字")
+        kinds = derived_kinds(ev)
+        print(f"  [{'+'.join(kinds) or '?'}|{tag}] {ev.get('title')}  {len(text)} 字")
         print(f"      {text[:100]}")
         if ev.get("seen"):
             print(f"      seen={ev.get('seen')}")
-    audit(events)
+    skipped = data.get("skipped") or []
+    if skipped:
+        print(f"[shadow] 没写的 {len(skipped)} 条：")
+        for it in skipped:
+            reason = str(it.get("reason") or "?")
+            tid = it.get("thread_id")
+            refs = it.get("refs")
+            tag = f"{reason}#{tid}" if tid else reason
+            extra = f" refs={refs}" if refs else ""
+            print(f"  ({tag}) {str(it.get('what') or '')[:66]}{extra}")
+    audit(events, skipped)
     return 0
 
 
@@ -125,8 +147,136 @@ def _event_exists(event_id: int) -> bool:
         return False
 
 
-def audit(events: list[dict]) -> None:
-    """三件事：op/thread_id 配套、thread_id 存在、seen 是不是真事件。"""
+OBLIGATIONS = {
+    "change": "A",
+    "anchor": "B",
+    "impact": "C",
+    "conclusion": "D",
+}
+
+
+_TS_CACHE: dict[int, float] = {}
+MIN_CHANGE_GAP = 12 * 3600
+
+
+def memory_ts(mem_id: int) -> float:
+    """按 id 反查时间。模型报的时间不能信，来源 id 是真的就行。"""
+    if mem_id in _TS_CACHE:
+        return _TS_CACHE[mem_id]
+    try:
+        import sqlite3
+        conn = sqlite3.connect(r"C:\\Users\\12152\\.dsh-qqbot\\remembers-data\\memories.db")
+        row = conn.execute("SELECT ts FROM memory WHERE id=?", (int(mem_id),)).fetchone()
+        conn.close()
+        ts = float(row[0]) if row else 0.0
+    except Exception:  # noqa: BLE001
+        ts = 0.0
+    _TS_CACHE[int(mem_id)] = ts
+    return ts
+
+
+def _side(node) -> tuple[str, int]:
+    """before / after 解成 (事实, 来源 id)。兼容老格式（纯字符串）。"""
+    if isinstance(node, dict):
+        return str(node.get("fact") or "").strip(), int(node.get("source_ref") or 0)
+    return str(node or "").strip(), 0
+
+
+def check_change(ev: dict) -> tuple[bool, list[str]]:
+    """A 类到底成不成立。返回（通过与否, 问题列表）。"""
+    ob = ev.get("obligations") or {}
+    ch = ob.get("change")
+    if not ch:
+        return False, []
+    if not isinstance(ch, dict):
+        return False, ["change 不是对象"]
+    issues: list[str] = []
+    subject = str(ch.get("subject") or "").strip().lower()
+    if subject not in ("user", "us"):
+        issues.append(f"subject={subject or '空'}（只能是 user / us，agent 不算）")
+    dim = str(ch.get("dimension") or "").strip()
+    if not dim:
+        issues.append("没写 dimension")
+    before_fact, b_ref = _side(ch.get("before"))
+    after_fact, a_ref = _side(ch.get("after"))
+    if not before_fact or not after_fact:
+        issues.append("before/after 有一边是空的")
+    if not b_ref or not a_ref:
+        issues.append("before/after 缺 source_ref")
+    else:
+        b_ts, a_ts = memory_ts(b_ref), memory_ts(a_ref)
+        if not b_ts:
+            issues.append(f"before 来源 {b_ref} 不存在")
+        if not a_ts:
+            issues.append(f"after 来源 {a_ref} 不存在")
+        if b_ts and a_ts:
+            if a_ts <= b_ts:
+                issues.append(f"after({a_ref}) 不晚于 before({b_ref})")
+            elif a_ts - b_ts < MIN_CHANGE_GAP:
+                gap_h = (a_ts - b_ts) / 3600
+                issues.append(f"两条来源只隔 {gap_h:.1f} 小时（要 ≥12）")
+    return (not issues), issues
+
+
+def derived_kinds(ev: dict) -> list[str]:
+    """类型由「哪些义务真的站得住」算出来，不由模型选。
+
+    A 要用完整校验，不是「填了两句话」就算。
+    """
+    ob = ev.get("obligations") or {}
+    kinds: list[str] = []
+    if check_change(ev)[0]:
+        kinds.append("A")
+    for key, code in (("anchor", "B"), ("impact", "C"), ("conclusion", "D")):
+        if str(ob.get(key) or "").strip():
+            kinds.append(code)
+    return kinds
+
+
+_NOISE = re.compile(r"[\s，。、；：！？,.;:!?\"'“”‘’「」『』（）()《》\-…—]+")
+
+
+def _squash(text: str) -> str:
+    """去掉空白和标点再比 —— 原话里常有换行，模型抄的时候会补个逗号。"""
+    return _NOISE.sub("", str(text or ""))
+
+
+_WINDOW_TEXT: str | None = None
+_RUN_WINDOW: tuple[float, float] = (0.0, 0.0)
+
+
+def set_run_window(since: float, until: float) -> None:
+    """记住这一轮用的是哪段窗口 —— 复跑固定窗口时不能用「现在」去算。"""
+    global _RUN_WINDOW, _WINDOW_TEXT
+    _RUN_WINDOW = (float(since), float(until))
+    _WINDOW_TEXT = None
+
+
+def window_text() -> str:
+    """窗口里 L0/L1 的全文，用来核对 anchor 是不是真的说过。"""
+    global _WINDOW_TEXT
+    if _WINDOW_TEXT is not None:
+        return _WINDOW_TEXT
+    try:
+        import sqlite3
+        import time
+        since, until = _RUN_WINDOW
+        if not until:
+            since, until = time.time() - 24 * 3600, time.time()
+        conn = sqlite3.connect(r"C:\Users\12152\.dsh-qqbot\remembers-data\memories.db")
+        rows = conn.execute(
+            "SELECT text FROM memory WHERE tier IN ('L0','L1') AND ts>=? AND ts<?",
+            (since, until)).fetchall()
+        conn.close()
+        _WINDOW_TEXT = "\n".join(str(r[0] or "") for r in rows)
+    except Exception:  # noqa: BLE001
+        _WINDOW_TEXT = ""
+    return _WINDOW_TEXT
+
+
+def audit(events: list[dict], skipped: list[dict] | None = None) -> None:
+    """校验：op/thread_id 配套、thread_id 存在、seen 是真事件、skipped 分类对。"""
+    skipped = skipped or []
     problems = []
     updates = creates = 0
     for ev in events:
@@ -146,15 +296,72 @@ def audit(events: list[dict]) -> None:
         for sid in (ev.get("seen") or []):
             if not _event_exists(int(sid)):
                 problems.append(f"{title}: seen 里的 {sid} 不是真实事件")
+
+        # 义务：至少交一样；change 要两个都在；anchor 要真说过
+        kinds = derived_kinds(ev)
+        if not kinds:
+            problems.append(f"{title}: 四种义务一样都没交，不该成为事件")
+        ch = (ev.get("obligations") or {}).get("change")
+        if ch:
+            ok, issues = check_change(ev)
+            for issue in issues:
+                problems.append(f"{title}: change — {issue}")
+        anchor = str((ev.get("obligations") or {}).get("anchor") or "").strip()
+        if anchor:
+            probe = _squash(anchor)
+            if probe and probe not in _squash(window_text()):
+                problems.append(f"{title}: anchor 在窗口材料里找不到 —— 「{probe[:26]}」")
+    covered = eligible_fail = beyond = 0
+    for it in skipped:
+        reason = str(it.get("reason") or "").strip().lower()
+        tid = it.get("thread_id")
+        what = str(it.get("what") or "?")
+        if reason == "covered_by":
+            covered += 1
+            if not tid:
+                problems.append(f"skipped「{what}」: covered_by 但没给 thread_id")
+            elif not _event_exists(int(tid)):
+                problems.append(f"skipped「{what}」: thread_id {tid} 不存在")
+        elif reason == "not_eligible":
+            eligible_fail += 1
+            if tid:
+                problems.append(f"skipped「{what}」: not_eligible 却给了 thread_id {tid}")
+        elif reason == "beyond_abcd":
+            beyond += 1
+            if not it.get("refs"):
+                problems.append(f"skipped「{what}」: beyond_abcd 必须给 refs")
+        else:
+            problems.append(
+                f"skipped「{what}」: reason 只能是 covered_by / not_eligible / beyond_abcd")
+
     total = len(events)
-    print(f"\n[audit] 共 {total} 条：create {creates} ／ update {updates}"
+    print(f"\n[audit] 写了 {total} 条：create {creates} ／ update {updates}"
           f" ／ 带 seen 的 {sum(1 for e in events if e.get('seen'))} 条")
+    print(f"[audit] 没写 {len(skipped)} 条：covered_by {covered}"
+          f" ／ not_eligible {eligible_fail} ／ beyond_abcd {beyond}")
+
+    # 义务分布：哪一类在干活
+    tally = {c: 0 for c in "ABCD"}
+    multi = 0
+    for ev in events:
+        ks = derived_kinds(ev)
+        for k in ks:
+            tally[k] += 1
+        if len(ks) > 1:
+            multi += 1
+    a = len(events) or 1
+    print("[audit] 义务分布：" + "  ".join(f"{k} {v}" for k, v in tally.items())
+          + f" ／ 多义务 {multi}/{a} ({multi / a:.0%})")
+    claimed_a = sum(1 for ev in events if (ev.get("obligations") or {}).get("change"))
+    passed_a = sum(1 for ev in events if check_change(ev)[0])
+    print(f"[audit] A 类：声称 {claimed_a} 条，通过校验 {passed_a} 条"
+          + (f"（{passed_a}/{claimed_a} = {passed_a / claimed_a:.0%}）" if claimed_a else ""))
     if problems:
         print("[audit] 发现问题：")
         for p in problems:
             print("   · " + p)
     else:
-        print("[audit] 三项校验都通过")
+        print("[audit] 校验通过")
 
 
 if __name__ == "__main__":

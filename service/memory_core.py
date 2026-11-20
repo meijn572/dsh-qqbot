@@ -380,6 +380,10 @@ class MemoryStore:
                         # 不重置成「现在」——否则想起了旧事就等于旧事变新。
                         ("anchor_at", "REAL"),
         ("keywords", "TEXT DEFAULT '[]'"),
+                        # 这条便签对应的整批原话（提取时那一批的全部 L0 id）。
+                        # source_ids 只记模型引用过的；这个记整段，
+                        # 目的是让「同一场里没被引用的那几句」也找得回来。
+                        ("segment_ids", "TEXT DEFAULT '[]'"),
                         ("active_until", "REAL"),
                         ("recall_count", "INTEGER DEFAULT 0"),
                         ("stability_days", "REAL"),

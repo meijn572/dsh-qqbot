@@ -49,6 +49,74 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
   }));
 
   registerTool(defineTool({
+    name: "search_segments",
+    description:
+      "按话题搜一段过去的对话：返回几条便签，每条带它对应的整段原话。"
+      + "判断「他变了没有」时优先用这个 —— 只有整段才能看出前后差别，"
+      + "搜单句容易只捞到一半。"
+      + "便签上有关键词，所以问法可以很随意，不要求和原话一致。"
+      + "返回每段的时间、便签正文、以及整段原话（按时间顺序，标了说话人）。"
+      + "说话人很重要：判断「他变了」只能用主人的话。",
+    parameters: {
+      query: { type: "string", required: true, description: "找哪段经历，几个关键词就行" },
+      limit: { type: "number", description: "返回几段，默认 2，最多 4" },
+    },
+    output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
+    execute: async (args) => {
+      const q = String(args.query || "").trim();
+      if (!q) return { ok: false, error: "query is required" };
+      const limit = Math.max(1, Math.min(4, Number(args.limit) || 2));
+      const url = endpoint + "/segments?limit=" + limit + "&q=" + encodeURIComponent(q);
+      try {
+        const resp = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        return await resp.json();
+      } catch (error) {
+        return { ok: false, error: String(error?.message ?? error) };
+      }
+    },
+  }));
+
+  registerTool(defineTool({
+    name: "search_quotes",
+    description:
+      "搜历史原话（他和我说过的原句）。用来找「当时那句话」，比如判断某件事是不是变了、"
+      + "以前是怎么说的。和 search_events 不同：那个搜的是整理过的事件，这个搜的是原句。"
+      + "原话从入库起一直留着，不会过期。"
+      + "返回 id、时间、说话人（主人 / 我）、原句、score。"
+      + "说话人很重要：判断「他变了」只能用主人的话，不能拿我说过的话当证据。",
+    parameters: {
+      query: { type: "string", required: true, description: "要找什么样的说法，例如「负罪感」「愿意不愿意」" },
+      days: { type: "number", description: "往回看多少天，默认 30" },
+      speaker: { type: "string", description: "只要谁说的：主人 / 我；不填就是都有" },
+      limit: { type: "number", description: "最多几条，默认 6" },
+    },
+    output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
+    execute: async (args) => {
+      const q = String(args.query || "").trim();
+      if (!q) return { ok: false, error: "query is required" };
+      const limit = Math.max(1, Math.min(12, Number(args.limit) || 6));
+      const days = Math.max(1, Math.min(180, Number(args.days) || 30));
+      let url = endpoint + "/quotes?top_k=" + limit + "&days=" + days
+        + "&q=" + encodeURIComponent(q);
+      if (args.speaker) url += "&speaker=" + encodeURIComponent(String(args.speaker));
+      try {
+        const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        const data = await resp.json();
+        const items = (data.items || []).slice(0, limit).map((r) => ({
+          id: r.id,
+          ts: r.ts,
+          speaker: r.speaker || "",
+          score: r.score,
+          text: String(r.text || "").slice(0, 500),
+        }));
+        return { ok: true, query: q, count: items.length, items };
+      } catch (error) {
+        return { ok: false, error: String(error?.message ?? error) };
+      }
+    },
+  }));
+
+  registerTool(defineTool({
     name: "read_window",
     description:
       "读某段时间里的便签（L1）和原话（L0），按时间正序返回。"
@@ -56,13 +124,14 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint }) {
       + "原话可能很长，一次别读太多。",
     parameters: {
       hours: { type: "number", description: "往回读多少小时，默认 24" },
+      until: { type: "number", description: "截止时间（unix 秒），不填就是现在" },
       with_l0: { type: "boolean", description: "要不要带原话 L0，默认带" },
     },
     output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
     execute: async (args) => {
       const hours = Math.max(1, Math.min(72, Number(args.hours) || 24));
       const withL0 = args.with_l0 === undefined ? true : Boolean(args.with_l0);
-      const until = Date.now() / 1000;
+      const until = Number(args.until) > 0 ? Number(args.until) : Date.now() / 1000;
       const since = until - hours * 3600;
       const tiers = withL0 ? "L1,L0" : "L1";
       try {

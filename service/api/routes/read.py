@@ -1,6 +1,7 @@
 """只读路由：简单查询直接返回 payload。"""
 from __future__ import annotations
 
+import json
 import time
 
 
@@ -39,6 +40,93 @@ def simple_get(path: str, query: dict, store):
         limit = int((query.get("limit") or ["100"])[0])
         offset = int((query.get("offset") or ["0"])[0])
         return store.list_memories(tier=tier, q=q, limit=limit, offset=offset)
+    if path == "/segments":
+        # 搜便签 → 返回它对应的整段原话。判断「变了没有」要的就是这一段。
+        q = str((query.get("q") or [""])[0]).strip()
+        limit = int((query.get("limit") or ["2"])[0])
+        if not q:
+            return {"ok": False, "error": "q is required", "items": []}
+        limit = max(1, min(4, limit))
+        try:
+            import inputs
+            notes = inputs.search(store, "L1", q, top_k=limit, min_fused=0.2)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc), "items": []}
+        items = []
+        for note in notes:
+            nid = int(note.get("id") or 0)
+            row = store.conn.execute(
+                "SELECT segment_ids, source_ids, ts FROM memory WHERE id=?",
+                (nid,)).fetchone()
+            ids: list[int] = []
+            if row:
+                for col in ("segment_ids", "source_ids"):
+                    try:
+                        ids = [int(x) for x in json.loads(row[col] or "[]")]
+                    except Exception:  # noqa: BLE001
+                        ids = []
+                    if ids:
+                        break
+            quotes = []
+            if ids:
+                marks = ",".join("?" for _ in ids)
+                for q_row in store.conn.execute(
+                        f"SELECT id, ts, text FROM memory WHERE id IN ({marks}) "
+                        f"AND tier='L0' ORDER BY ts", ids):
+                    text = str(q_row["text"] or "")
+                    who = ""
+                    first = text.splitlines()[0] if text else ""
+                    if first.startswith("主人："):
+                        who = "主人"
+                    elif first.startswith("我："):
+                        who = "我"
+                    quotes.append({"id": int(q_row["id"]), "ts": float(q_row["ts"]),
+                                   "speaker": who, "text": text})
+            items.append({
+                "id": nid,
+                "score": round(float(note.get("score") or 0), 3),
+                "text": str(note.get("text") or ""),
+                "when": float(row["ts"]) if row else 0.0,
+                "quote_count": len(quotes),
+                "quotes": quotes,
+            })
+        return {"ok": True, "query": q, "count": len(items), "items": items}
+    if path == "/quotes":
+        # 搜原话。search_events 找事件，这个找「当时那句话」。
+        # L0 从不删除，所以天数只用来限定考察范围，不是保留期。
+        q = str((query.get("q") or [""])[0]).strip()
+        days = float((query.get("days") or ["30"])[0] or 30)
+        top_k = int((query.get("top_k") or ["6"])[0])
+        speaker = str((query.get("speaker") or [""])[0]).strip()
+        if not q:
+            return {"ok": False, "error": "q is required", "items": []}
+        since = time.time() - days * 86400
+        try:
+            import inputs
+            hits = inputs.search(store, "L0", q, top_k=max(top_k * 3, 12),
+                                 min_fused=0.2, before_ts=None)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc), "items": []}
+        items = []
+        for h in hits or []:
+            ts = float(h.get("ts") or 0)
+            if ts < since:
+                continue
+            text = str(h.get("text") or "")
+            who = ""
+            first = text.splitlines()[0] if text else ""
+            if first.startswith("主人："):
+                who = "主人"
+            elif first.startswith("我："):
+                who = "我"
+            if speaker and who != speaker:
+                continue
+            items.append({"id": int(h.get("id") or 0), "ts": ts, "speaker": who,
+                          "text": text, "score": round(float(h.get("score") or 0), 3)})
+            if len(items) >= top_k:
+                break
+        return {"ok": True, "query": q, "days": days, "count": len(items),
+                "items": items}
     if path == "/search":
         # 工具和面板都能用：按语义相关性召回某一层的记忆。
         # 不用 LIKE —— 中文整串匹配召回率只有 12%，BM25 是 95%。
