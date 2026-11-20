@@ -5,6 +5,24 @@ import json
 import time
 
 
+def _frozen(store, as_of: float):
+    """返回一个 (ids -> 可见子集) 的过滤器；as_of<=0 表示不定格。"""
+    if not as_of:
+        return lambda rows: rows
+
+    def visible(ids):
+        ids = [int(x) for x in ids]
+        if not ids:
+            return set()
+        marks = ",".join("?" for _ in ids)
+        rows = store.conn.execute(
+            f"SELECT id FROM memory WHERE id IN ({marks}) "
+            f"AND created_at <= ? AND updated_at <= ?", (*ids, as_of, as_of)).fetchall()
+        return {int(r[0]) for r in rows}
+
+    return visible
+
+
 def simple_get(path: str, query: dict, store):
     if path == "/stats":
         return {"ok": True, "stats": store.stats()}
@@ -42,6 +60,7 @@ def simple_get(path: str, query: dict, store):
         return store.list_memories(tier=tier, q=q, limit=limit, offset=offset)
     if path == "/segments":
         # 搜便签 → 返回它对应的整段原话。判断「变了没有」要的就是这一段。
+        as_of = float((query.get("as_of") or ["0"])[0] or 0)
         q = str((query.get("q") or [""])[0]).strip()
         limit = int((query.get("limit") or ["2"])[0])
         if not q:
@@ -52,9 +71,12 @@ def simple_get(path: str, query: dict, store):
             notes = inputs.search(store, "L1", q, top_k=limit, min_fused=0.2)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc), "items": []}
+        vis = _frozen(store, as_of)
         items = []
         for note in notes:
             nid = int(note.get("id") or 0)
+            if as_of and nid not in vis([nid]):
+                continue
             row = store.conn.execute(
                 "SELECT segment_ids, source_ids, ts FROM memory WHERE id=?",
                 (nid,)).fetchone()
@@ -94,6 +116,7 @@ def simple_get(path: str, query: dict, store):
     if path == "/quotes":
         # 搜原话。search_events 找事件，这个找「当时那句话」。
         # L0 从不删除，所以天数只用来限定考察范围，不是保留期。
+        as_of = float((query.get("as_of") or ["0"])[0] or 0)
         q = str((query.get("q") or [""])[0]).strip()
         days = float((query.get("days") or ["30"])[0] or 30)
         top_k = int((query.get("top_k") or ["6"])[0])
@@ -107,8 +130,12 @@ def simple_get(path: str, query: dict, store):
                                  min_fused=0.2, before_ts=None)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc), "items": []}
+        vis = _frozen(store, as_of)
+        keep_q = vis([h.get("id") for h in (hits or [])]) if as_of else set()
         items = []
         for h in hits or []:
+            if as_of and int(h.get("id") or 0) not in keep_q:
+                continue
             ts = float(h.get("ts") or 0)
             if ts < since:
                 continue
@@ -130,6 +157,7 @@ def simple_get(path: str, query: dict, store):
     if path == "/search":
         # 工具和面板都能用：按语义相关性召回某一层的记忆。
         # 不用 LIKE —— 中文整串匹配召回率只有 12%，BM25 是 95%。
+        as_of = float((query.get("as_of") or ["0"])[0] or 0)
         q = str((query.get("q") or [""])[0]).strip()
         tier = str((query.get("tier") or ["L3"])[0]).upper()
         top_k = int((query.get("top_k") or ["5"])[0])
@@ -142,8 +170,12 @@ def simple_get(path: str, query: dict, store):
                                  min_fused=min_fused)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc), "items": []}
+        vis = _frozen(store, as_of)
+        keep = vis([h.get("id") for h in (hits or [])]) if as_of else set()
         items = []
         for h in hits or []:
+            if as_of and int(h.get("id") or 0) not in keep:
+                continue
             items.append({
                 "id": int(h.get("id") or 0),
                 "tier": str(h.get("tier") or tier),
@@ -158,6 +190,7 @@ def simple_get(path: str, query: dict, store):
     if path == "/window":
         # 按时间范围读原话和便签。给「影子归并」那个一次性 dsh 会话用：
         # 它自己决定读哪段，而不是等我们把材料塞进提示词。
+        as_of = float((query.get("as_of") or ["0"])[0] or 0)
         since = float((query.get("since") or ["0"])[0] or 0)
         until = float((query.get("until") or [str(time.time())])[0] or time.time())
         tiers = [t.strip().upper() for t in
@@ -167,9 +200,12 @@ def simple_get(path: str, query: dict, store):
         for tier in tiers:
             if tier not in ("L0", "L1", "L3"):
                 continue
-            for r in store.conn.execute(
-                    "SELECT id, tier, ts, text FROM memory WHERE tier=? AND ts>=? AND ts<? "
-                    "ORDER BY ts ASC LIMIT ?", (tier, since, until, limit)):
+            sql = ("SELECT id, tier, ts, text FROM memory WHERE tier=? AND ts>=? AND ts<? "
+                   + ("AND created_at <= ? AND updated_at <= ? " if as_of else "")
+                   + "ORDER BY ts ASC LIMIT ?")
+            args = ((tier, since, until, as_of, as_of, limit) if as_of
+                    else (tier, since, until, limit))
+            for r in store.conn.execute(sql, args):
                 rows.append({"id": int(r["id"]), "tier": str(r["tier"]),
                              "ts": float(r["ts"]), "text": str(r["text"] or "")})
         rows.sort(key=lambda x: x["ts"])

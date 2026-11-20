@@ -76,6 +76,9 @@ def main() -> int:
 
     env = dict(os.environ)
     env["DSH_HOME"] = DSH_HOME
+    # 定格：让服务端只返回「窗口结束前就存在、且没被之后改过」的记忆。
+    # 不加这个的话，模型会看到窗口之后才写出来的事件 —— 等于拿答案对答案。
+    env["CMEM_AS_OF"] = str(int(until))
     env["ELECTRON_RUN_AS_NODE"] = "1"
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"

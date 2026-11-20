@@ -3,13 +3,16 @@
  * 给「影子归并」那类一次性会话用 —— 让它自己决定查什么，
  * 而不是等调用方把材料塞进提示词。
  */
-export async function registerMemoryReadTools({ registerTool, log, endpoint, toolBudget }) {
+export async function registerMemoryReadTools({ registerTool, log, endpoint, toolBudget, asOf }) {
   if (!registerTool) return;
 
   // 工具预算：0 = 不限。跑太长就逼它收尾 ——
   // 2026-11-20 有一轮反复自我核对（算时间戳、核对 id 类型），
   // 工具调了 13 次还没输出，整轮白跑。
   const budget = Math.max(0, Number(toolBudget) || 0);
+  // 定格：注入到每个请求上，模型不需要知道这件事
+  const frozen = Math.max(0, Number(asOf) || 0);
+  const asOfQuery = frozen ? "&as_of=" + frozen : "";
   const softAt = budget ? Math.max(1, Math.floor(budget * 0.6)) : 0;
   let used = 0;
 
@@ -64,7 +67,8 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
       if (!q) return { ok: false, error: "query is required" };
       const limit = Math.max(1, Math.min(12, Number(args.limit) || 6));
       try {
-        const url = endpoint + "/search?top_k=" + limit + "&q=" + encodeURIComponent(q);
+        const url = endpoint + "/search?top_k=" + limit + asOfQuery
+        + "&q=" + encodeURIComponent(q);
         const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
         const data = await resp.json();
         const items = (data.items || []).slice(0, limit).map((r) => ({
@@ -101,7 +105,8 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
       const q = String(args.query || "").trim();
       if (!q) return { ok: false, error: "query is required" };
       const limit = Math.max(1, Math.min(4, Number(args.limit) || 2));
-      const url = endpoint + "/segments?limit=" + limit + "&q=" + encodeURIComponent(q);
+      const url = endpoint + "/segments?limit=" + limit + asOfQuery
+        + "&q=" + encodeURIComponent(q);
       try {
         const resp = await fetch(url, { signal: AbortSignal.timeout(15000) });
         return note(await resp.json());
@@ -175,7 +180,8 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
       const tiers = withL0 ? "L1,L0" : "L1";
       try {
         const url = endpoint + "/window?since=" + Math.floor(since)
-          + "&until=" + Math.floor(until) + "&tiers=" + tiers + "&limit=400";
+          + "&until=" + Math.floor(until) + "&tiers=" + tiers + "&limit=400"
+          + asOfQuery;
         const resp = await fetch(url, { signal: AbortSignal.timeout(15000) });
         const data = await resp.json();
         return note({ ok: true, hours, count: data.count, rows: data.rows || [] });
