@@ -3090,6 +3090,14 @@ class Handler(BaseHTTPRequestHandler):
             stats["new"] += 1
 
         self._meta_set("l3_digest_at", f"{now:.3f}")
+        _keep_digest_trace({
+            "at": now,
+            "since": since,
+            "l1_rows": len(ref_rows),
+            "plan": {"updates": len(updates), "new": len(new_items)},
+            "written": {"updates": stats.get("updated", 0), "new": stats.get("new", 0)},
+            "raw": str(getattr(extractor, "last_raw", "") or "")[:20000],
+        })
         self._json(200, stats)
 
     def _update_memory_text(self) -> None:
@@ -3206,6 +3214,25 @@ def _weather_loop() -> None:
         except Exception:
             pass
         time.sleep(1800)
+
+
+def _keep_digest_trace(record: dict) -> None:
+    """把这次归并的原始输出追加到 runtime/l3-digest/<日期>.jsonl。
+
+    task_session 每个任务只保留最后一次，所以不单独留底的话，
+    第二天就看不清「昨天它为什么这么判断」了。
+    写失败不影响主流程 —— 这是观测材料，不是记忆本身。
+    """
+    try:
+        home = os.environ.get("DSH_HOME") or os.path.expanduser("~")
+        out_dir = os.path.join(home, "runtime", "l3-digest")
+        os.makedirs(out_dir, exist_ok=True)
+        day = time.strftime("%Y-%m-%d", time.localtime())
+        path = os.path.join(out_dir, f"{day}.jsonl")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _link_quotes(store, l3_id: int, l1_ids) -> None:

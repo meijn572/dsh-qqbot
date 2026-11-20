@@ -100,6 +100,8 @@ class Scheduler:
             changed = True
         if self._tick_relationship(st, now):
             changed = True
+        if self._tick_backup(st, now):
+            changed = True
         if self._tick_review(st, now):
             changed = True
 
@@ -195,6 +197,55 @@ class Scheduler:
                          name="dsh-relationship", daemon=True).start()
         _log("relationship: poke")
         return True
+
+    def _tick_backup(self, st: dict, now: float) -> bool:
+        """每天备份一次记忆库，只留最近 7 份。
+
+        为什么要有：11-20 想找一条事件在之前某天的正文，翻遍备份、
+        task_session、日志都没有 —— 备份停在 11-06，中间的全丢了。
+        有了每日备份，至少能回答「三天前这条事件长什么样」。
+        """
+        hour = int(self._schedule_cfg("backup", "hour", 3) or 3)
+        last = float(st.get("backup_at") or 0)
+        if time.localtime(now).tm_hour < hour:
+            return False
+        if last and (now - last) < 20 * 3600:
+            return False
+        threading.Thread(target=self._do_backup, name="dsh-backup",
+                         daemon=True).start()
+        st["backup_at"] = now
+        return True
+
+    def _do_backup(self) -> None:
+        try:
+            import glob as _glob
+            import sqlite3 as _sqlite3
+            data_dir = os.environ.get("CMEM_DATA_DIR") or ""
+            if not data_dir:
+                _log("backup: 没有 CMEM_DATA_DIR，跳过")
+                return
+            src = os.path.join(data_dir, "memories.db")
+            if not os.path.exists(src):
+                _log("backup: 找不到 memories.db")
+                return
+            out_dir = os.path.join(data_dir, "backups")
+            os.makedirs(out_dir, exist_ok=True)
+            dst = os.path.join(out_dir, time.strftime("memories-%Y%m%d.db"))
+            if os.path.exists(dst):
+                _log(f"backup: 今天已经备过 {os.path.basename(dst)}")
+                return
+            # 用 sqlite 自己的 backup API，别直接 copy（写到一半的库会不一致）
+            with _sqlite3.connect(src) as a, _sqlite3.connect(dst) as b:
+                a.backup(b)
+            keep = sorted(_glob.glob(os.path.join(out_dir, "memories-*.db")))
+            for old_path in keep[:-7]:
+                try:
+                    os.remove(old_path)
+                except Exception:  # noqa: BLE001
+                    pass
+            _log(f"backup: {os.path.basename(dst)}（留最近 7 份）")
+        except Exception as exc:  # noqa: BLE001
+            _log(f"backup 失败：{exc}")
 
     def _tick_review(self, st: dict, now: float) -> bool:
         """每 6 小时叫一次 /task/review，节流在那边（meta + persona_review.days）。
