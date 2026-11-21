@@ -117,6 +117,10 @@ def main() -> int:
         print(f"[shadow] 没挖到 JSON —— 记为 failed（不是「没有记忆」）→ {fail_path.name}")
         return 4
 
+    # 窗口写进 JSON：服务端读它来校验 anchor。
+    # 不能用文件名里的时间 —— 那是起跑时刻，不是窗口末端。
+    data["_window"] = {"since": int(until - args.hours * 3600),
+                       "until": int(until), "hours": args.hours}
     out_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     events = data.get("events") or []
     status = str(data.get("run_status") or "complete")

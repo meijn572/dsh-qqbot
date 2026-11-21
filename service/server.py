@@ -2744,15 +2744,20 @@ class Handler(BaseHTTPRequestHandler):
                 status = "open"
                 closed_at = None
             elif action == "keep_open":
-                status = "open"
-                closed_at = None
+                # 结论是「不动」，那就一个字节都别动 ——
+                # 以前这里照样 UPDATE，把 20 条候选的 updated_at 全刷到当下，
+                # 于是「正文没改」和「改过」再也分不出来（as_of 定格、
+                # 备份比对、window-mismatch 都被骗过）。
+                stats["skipped"] += 1
+                continue
             else:
                 stats["skipped"] += 1
                 continue
+            # 只写状态和复查时间。updated_at 留给「正文真的改了」。
             store.conn.execute(
                 "UPDATE memory SET thread_status=?, thread_closed_at=?, status_reason=?, "
-                "lifecycle_reviewed_at=?, updated_at=? WHERE id=? AND tier='L3'",
-                (status, closed_at, reason, now, now, tid),
+                "lifecycle_reviewed_at=? WHERE id=? AND tier='L3'",
+                (status, closed_at, reason, now, tid),
             )
             stats["updated"] += 1
         store.conn.commit()
@@ -2852,6 +2857,175 @@ class Handler(BaseHTTPRequestHandler):
         # L2 停生成（猜测那一层不再用）；L3 也不在这里做 —— 它按时间窗走 /l3/digest
         self._json(200, stats)
 
+    def _l3_digest_shadow(self, since: float, now: float,
+                          ref_rows: list[dict], stats: dict) -> dict | None:
+        """读计划任务 05:40 跑出来的影子 JSON，校验后由这里写库。
+
+        不自己起 dsh —— 服务进程起不起来（EPERM 写不了 profile 的 cordis.yml）。
+        找不到新鲜的 JSON 就返回 None，调用方退回 legacy。
+        """
+        tried = []
+        out_dir = ""
+        for cand in (
+            os.environ.get("CMEM_SHADOW_DIR") or "",
+            (os.path.join(os.environ["DSH_HOME"], "runtime", "l3-shadow")
+             if os.environ.get("DSH_HOME") else ""),
+            os.path.join(os.path.expanduser("~"), ".dsh-qqbot", "runtime", "l3-shadow"),
+        ):
+            if not cand:
+                continue
+            tried.append(cand)
+            if os.path.isdir(cand):
+                out_dir = cand
+                break
+        if not out_dir:
+            stats["shadow"] = {"ok": False, "error": "no-dir", "tried": tried}
+            return None
+
+        import glob as _glob
+        cands = []
+        for path in _glob.glob(os.path.join(out_dir, "events-*-daily.json")):
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            if mtime + 60 < since:      # 比上一轮归并还老的不要
+                continue
+            cands.append((mtime, path))
+        if not cands:
+            stats["shadow"] = {"ok": False, "error": "no-fresh-json",
+                               "dir": out_dir}
+            return None
+        cands.sort(reverse=True)
+        mtime, path = cands[0]
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as exc:  # noqa: BLE001
+            stats["shadow"] = {"ok": False, "error": f"bad-json:{exc}"}
+            return None
+        if not isinstance(data, dict) or "events" not in data:
+            stats["shadow"] = {"ok": False, "error": "bad-shape"}
+            return None
+
+        events0 = data.get("events") or []
+        win = data.get("_window") if isinstance(data.get("_window"), dict) else {}
+        try:
+            w_since = float(win.get("since") or 0)
+            w_until = float(win.get("until") or 0)
+        except (TypeError, ValueError):
+            w_since = w_until = 0.0
+        if w_until and abs(w_until - now) > 6 * 3600:
+            # 它答的不是这一题（窗口差太多），别硬套
+            stats["shadow"] = {"ok": False, "error": "window-mismatch",
+                               "json_until": int(w_until), "expect_until": int(now)}
+            return None
+        stats["shadow"] = {
+            "ok": True,
+            "source": os.path.basename(path),
+            "age_min": round((time.time() - mtime) / 60),
+            "events": len(events0),
+            "run_status": str(data.get("run_status") or ""),
+            "window": {"since": int(w_since), "until": int(w_until)} if w_until else None,
+        }
+
+        events = events0
+
+        # ---- 校验 + 写库（复用现有写库路径）----
+        by_id = {int(r["id"]): str(r["tier"]) for r in ref_rows}
+        l0_map: dict[int, str] = {}
+        for r in store.conn.execute(
+                "SELECT id FROM memory WHERE tier='L0'"):
+            l0_map[int(r["id"])] = "L0"
+        role_for = {"L0": "evidence", "L1": "fact"}
+        # anchor 用「影子当时看的窗口」里的材料来核对 ——
+        # 用本次归并的窗口会误杀（两边差几小时，anchor 就找不到）
+        window_text = "\n".join(str(r.get("text") or "") for r in ref_rows)
+        if w_since and w_until:
+            try:
+                extra = store.conn.execute(
+                    "SELECT id, tier, text FROM memory "
+                    "WHERE tier IN ('L0','L1') AND ts>=? AND ts<?",
+                    (w_since, w_until)).fetchall()
+                if extra:
+                    window_text = "\n".join(str(r["text"] or "") for r in extra)
+            except Exception:  # noqa: BLE001
+                pass
+
+        applied = {"create": 0, "update": 0, "skipped_anchor": 0, "skipped_ref": 0}
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            text = str(ev.get("text") or "").strip()
+            title = str(ev.get("title") or "").strip()[:80]
+            if not text:
+                continue
+            targets = ev.get("insight_target") or []
+            if isinstance(targets, str):
+                targets = [x.strip() for x in targets.replace("，", ",").split(",")]
+            tgt = ",".join([str(x).strip().lower() for x in targets
+                            if str(x).strip().lower() in ("him", "me", "us")])
+            status = str(ev.get("status") or "standalone").lower()
+            if status not in ("open", "closed", "standalone"):
+                status = "standalone"
+            try:
+                memo = float(ev.get("memorability"))
+            except (TypeError, ValueError):
+                memo = 0.5
+            memo = max(0.0, min(1.0, memo))
+
+            # 校验 anchor：必须在窗口材料里逐字找到（去空白标点再比）
+            anchor_text = str((ev.get("obligations") or {}).get("anchor") or "")
+            if anchor_text:
+                strip = lambda x: "".join(ch for ch in str(x)
+                                          if ch not in " \n，。、；：！？,.;:!?\""
+                                          "\"'“”‘’「」『』（）()《》-…—")
+                if strip(anchor_text) not in strip(window_text):
+                    applied["skipped_anchor"] += 1
+                    continue
+
+            refs = [int(x) for x in (ev.get("refs") or []) if int(x or 0) > 0]
+            pairs = [(by_id[i], i) for i in refs if i in by_id]
+            pairs += [("L0", i) for i in refs if i in l0_map and i not in by_id]
+            if not pairs:
+                # 没有一条有效来源就不写 —— 宁可漏，也不要凭空造
+                applied["skipped_ref"] += 1
+                continue
+
+            op = str(ev.get("op") or "create").lower()
+            tid = int(ev.get("thread_id") or 0)
+            if op == "update" and tid:
+                ok = store.update_thread(
+                    tid, text, status, source_ids=None, last_seen_at=now,
+                    memorability=memo, insight_target=tgt,
+                )
+                if ok:
+                    for tier, rid in pairs:
+                        store.link(tid, rid, "derived_from", role_for.get(tier, "fact"))
+                    _link_quotes(store, tid, [rid for tier, rid in pairs if tier == "L1"])
+                    applied["update"] += 1
+                    continue
+                # 更新失败（thread 不存在）就退成新建
+            mid = store.add(MemoryInput(
+                text=text, tier="L3", summary=text,
+                tags=["thread", "episode"], source_ids=None,
+                source_status="unverified", thread_status=status,
+                thread_title=title, thread_opened_at=now,
+                thread_last_seen_at=now,
+                thread_closed_at=now if status == "closed" else None,
+                insight_target=tgt, memorability=memo,
+            ))
+            for tier, rid in pairs:
+                store.link(mid, rid, "derived_from", role_for.get(tier, "fact"))
+            _link_quotes(store, mid, [rid for tier, rid in pairs if tier == "L1"])
+            store.inherit_memorability(
+                [rid for tier, rid in pairs if tier == "L1"], memo)
+            applied["create"] += 1
+
+        stats.update({"new": applied["create"], "updated": applied["update"]})
+        stats["shadow_applied"] = applied
+        return data
+
     def _l3_digest(self) -> None:
         """按时间窗把这几天的 L1 便签归并成 L3 事件。
 
@@ -2866,6 +3040,9 @@ class Handler(BaseHTTPRequestHandler):
         cfg = ((_load_config().get("schedule") or {}).get("l3_digest") or {})
         days = float(cfg.get("days", 1) or 1)
         hour = int(cfg.get("hour", 4) or 4)
+        mode = str(cfg.get("mode") or "legacy").strip().lower()
+        if body.get("mode"):
+            mode = str(body["mode"]).strip().lower()
         force = bool(body.get("force"))
 
         now = time.time()
@@ -2929,6 +3106,21 @@ class Handler(BaseHTTPRequestHandler):
                 stats["lifecycle"] = self._lifecycle_review(force=True)
             except Exception as exc:  # noqa: BLE001
                 stats["lifecycle_error"] = str(exc)
+
+        if mode == "shadow":
+            got = self._l3_digest_shadow(since, now, ref_rows, stats)
+            if got is not None:
+                self._meta_set("l3_digest_at", f"{now:.3f}")
+                _keep_digest_trace({
+                    "at": now, "since": since, "mode": "shadow",
+                    "l1_rows": len(ref_rows),
+                    "shadow": stats.get("shadow"),
+                    "applied": stats.get("shadow_applied"),
+                })
+                self._json(200, stats)
+                return
+            # 影子没跑成 —— 记一笔，然后走原来的路，别让今天没有记忆
+            stats["shadow_fallback"] = True
 
         # 候选给少一点：给十条它就想重写十条，输出必然被截断。
         # 但也只靠相似度不够 —— 这窗口里刚建的那条，按「和六十六条便签的相似度」
