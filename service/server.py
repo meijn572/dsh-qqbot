@@ -3037,7 +3037,7 @@ class Handler(BaseHTTPRequestHandler):
             tid = int(ev.get("thread_id") or 0)
             if op == "update" and tid:
                 ok = store.update_thread(
-                    tid, text, status, source_ids=None, last_seen_at=now,
+                    tid, text, status, source_ids=None, last_seen_at=event_ts,
                     memorability=memo, insight_target=tgt,
                 )
                 if ok:
@@ -3052,7 +3052,7 @@ class Handler(BaseHTTPRequestHandler):
                 tags=["thread", "episode"], source_ids=None,
                 source_status="unverified", thread_status=status,
                 thread_title=title, thread_opened_at=event_ts,
-                thread_last_seen_at=now,
+                thread_last_seen_at=event_ts,
                 thread_closed_at=now if status == "closed" else None,
                 insight_target=tgt, memorability=memo,
                 ts=event_ts,
@@ -3309,7 +3309,8 @@ class Handler(BaseHTTPRequestHandler):
             if not ref_pairs:
                 ref_pairs = [("L1", x) for x in [r["id"] for r in ref_rows][:3]]
             store.update_thread(
-                int(target["id"]), summary, status, source_ids=None, last_seen_at=now,
+                int(target["id"]), summary, status, source_ids=None,
+                last_seen_at=event_ts,
                 memorability=_memo(item),
                 aliases=_aliases(item),
                 insight_target=_insight(item),
@@ -3373,7 +3374,7 @@ class Handler(BaseHTTPRequestHandler):
                 thread_aliases=_aliases(item),
                 ts=event_ts,
                 thread_opened_at=event_ts,
-                thread_last_seen_at=now,
+                thread_last_seen_at=event_ts,
                 thread_closed_at=now if status == "closed" else None,
                 insight_target=_insight(item),
                 behavior_relevant=_behavior_flag(item),
