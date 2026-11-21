@@ -3115,6 +3115,7 @@ class Handler(BaseHTTPRequestHandler):
             got = self._l3_digest_shadow(since, now, ref_rows, stats)
             if got is not None:
                 self._meta_set("l3_digest_at", f"{now:.3f}")
+                self._meta_set("l3_shadow_fails", "0")
                 _keep_digest_trace({
                     "at": now, "since": since, "mode": "shadow",
                     "l1_rows": len(ref_rows),
@@ -3130,12 +3131,38 @@ class Handler(BaseHTTPRequestHandler):
             #     重归并了一遍，17 条老事件被顺带更新。
             #   其他原因（没 JSON、超时）→ 窗口是对的，退回 legacy 是安全的。
             err = str((stats.get("shadow") or {}).get("error") or "")
+
+            # 连续失败计数：用来决定「偶尔失败就跳过」还是「一直失败要兜底」。
+            fails = int(self._meta_get("l3_shadow_fails", "0") or 0) + 1
+            self._meta_set("l3_shadow_fails", str(fails))
+
             if err == "window-mismatch":
                 stats["skipped"] = "window-mismatch"
                 stats["hint"] = "影子答的不是这一题；跳过这一天，明天窗口自然接上"
                 self._json(200, stats)
                 return
+
+            # 影子没产出（没 JSON / 超时 / 格式坏）：默认跳过。
+            # 不退回 legacy 的原因：两套写法和判断标准不同，同一天交替会让库里
+            # 出现两种文风，以后回查「这条为什么这么写」都难分辨。
+            # 少一天不归并代价很小，L1 便签留十天，随时能补。
+            if fails < 2:
+                stats["skipped"] = "shadow-failed"
+                stats["shadow_fails"] = fails
+                stats["hint"] = "这一天不归并，等下次；连续失败 2 次才退回旧流程"
+                _keep_digest_trace({
+                    "at": now, "since": since, "mode": "shadow",
+                    "l1_rows": len(ref_rows), "skipped": "shadow-failed",
+                    "shadow": stats.get("shadow"),
+                })
+                self._json(200, stats)
+                return
+
+            # 连续两天没东西 —— 退回旧流程保住记忆，但留明确警告。
             stats["shadow_fallback"] = True
+            stats["shadow_fails"] = fails
+            stats["warn"] = "影子连续失败，这一次用旧流程归并"
+            self._meta_set("l3_shadow_fails", "0")
 
         # 候选给少一点：给十条它就想重写十条，输出必然被截断。
         # 但也只靠相似度不够 —— 这窗口里刚建的那条，按「和六十六条便签的相似度」
