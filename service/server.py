@@ -3209,10 +3209,13 @@ class Handler(BaseHTTPRequestHandler):
         # 模型给了几条 vs 真写进去几条。只报后者分不清「模型没写」和「写了没落地」
         stats["plan"] = {"updates": len(updates), "new": len(new_items)}
 
-        # 提示词写的是「一次最多动四条」，这里就该是四条。
-        # 原来 updates 和 new 各自到 8，合起来能写 16 条，和提示词对不上。
-        MAX_ACTIONS = 4
-        for item in updates[:MAX_ACTIONS]:
+        # 更新和新建分开限额，不共用一个池子。
+        # 共用时：3 条更新占掉额度，新建只剩 1 个 —— 18:34 那次计划 7 件
+        # 只落 4 件，被砍的三条都是 60/97/122 字的短条目，留下的是 172/209 字的长条目。
+        # 于是形成坏偏向：长的写得下，短而重要的写不下。
+        MAX_UPDATES = 4     # 同一条线一天不太可能有 5 个新进展
+        MAX_NEW = 6         # 一天 6 件新事是合理的
+        for item in updates[:MAX_UPDATES]:
             if not isinstance(item, dict):
                 continue
             target = _target(item)
@@ -3242,9 +3245,8 @@ class Handler(BaseHTTPRequestHandler):
             stats["updated"] += 1
 
         new_items = plan.get("new") if isinstance(plan.get("new"), list) else []
-        # updates 先用掉一部分额度，剩下的才留给 new
-        remaining = max(0, MAX_ACTIONS - int(stats.get("updated") or 0))
-        for item in new_items[:remaining]:
+        # 新建走自己的额度，不受更新用掉多少影响
+        for item in new_items[:MAX_NEW]:
             if not isinstance(item, dict):
                 continue
             title = str(item.get("title") or "").strip()[:120]
