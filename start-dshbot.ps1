@@ -1,6 +1,22 @@
 ﻿# 启动 DSH 版 QQ 机器人：记忆服务 + DSH qqbot2 + 桥接 + 面板
 $ErrorActionPreference = "Continue"
 
+# ---------------------------------------------------------------- 单例锁
+# 22:32 出过一次两套并存的故障：两个启动器几乎同时跑，
+# 各自都查"桥接还没在跑"，于是各起一个 —— 两个桥各连一次 OneBot，
+# 每条消息回两遍。用系统级 Mutex 挡住并发启动。
+# 选 Mutex 不选锁文件：进程崩了它自动释放，不会留死锁。
+$mutex = $null
+try {
+    $mutex = New-Object System.Threading.Mutex($false, "Global\QQBotDshbotStart")
+    if (-not $mutex.WaitOne(0)) {
+        Write-Host "[dshbot] 已有一个启动器在跑，这次跳过"
+        exit 0
+    }
+} catch {
+    Write-Host "[dshbot] 互斥锁不可用，继续启动：$_"
+}
+
 $botDir = $PSScriptRoot
 $cfg = Get-Content (Join-Path $botDir "config.json") -Raw -Encoding UTF8 | ConvertFrom-Json
 $dshHome = [string]$cfg.dsh_home
@@ -132,3 +148,6 @@ if (-not (Get-NetTCPConnection -LocalPort $panelPort -State Listen -ErrorAction 
 } else {
     Write-Host "[dshbot] 面板已在运行: http://127.0.0.1:$panelPort/"
 }
+
+# 释放单例锁
+try { if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() } } catch { }
