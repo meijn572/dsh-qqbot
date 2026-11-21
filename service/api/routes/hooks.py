@@ -102,6 +102,8 @@ def pre_step(store, embedder, body: dict) -> dict:
             "limits": {"L1": 10, "L3": 10},
             "scope": body.get("scope") or "",
             "max_chars": 3000,
+            # 这是真实对话里的召回 —— 只有这条路径算「她想起来了」
+            "mark_recall": True,
         }, embedder)
         recall = str(got.get("text") or "")
     _log({

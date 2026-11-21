@@ -797,7 +797,10 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
             if got:
                 lines.append("    当时：" + " ／ ".join(got))
 
-    if recalled:
+    # 加固只算「她在对话里真的想起来了」。
+    # 复盘/调试/后台任务也会走这条配方，它们不是回忆 —— 以前不分，
+    # 一次后台检索就能把十几条老事件加固一轮（#2237 已经涨到 254 天）。
+    if recalled and body.get("mark_recall", True):
         try:
             store.note_recall(recalled)
         except Exception:  # noqa: BLE001
