@@ -54,6 +54,9 @@
 .psec-body .md li{margin:5px 0}
 .psec-body .md h3{font-size:13px;color:#dfe8f1;margin:12px 0 5px;font-weight:600}
 .psec-body .md blockquote{border-left-color:var(--tone);opacity:.9}
+/* 正文里的加粗（画像的小标题、正文强调）带该块色相，
+   默认的纯白和彩色小节标题不配 */
+.psec-body .md strong{color:var(--tone)}
 
 /* 概览三格 */
 .pstat{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:10px}
