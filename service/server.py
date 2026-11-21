@@ -2915,10 +2915,14 @@ class Handler(BaseHTTPRequestHandler):
             w_until = float(win.get("until") or 0)
         except (TypeError, ValueError):
             w_since = w_until = 0.0
-        if w_until and abs(w_until - now) > 6 * 3600:
-            # 它答的不是这一题（窗口差太多），别硬套
+        # 判据：这份 JSON 必须覆盖「我这一轮要处理的窗口」。
+        #   · JSON 的末端不能早于本轮起点（比窗口还旧 = 答的不是这一题）
+        #   · JSON 的末端也不能晚于本轮终点太多（不可能看见未来）
+        # 不能直接比 now：now 是执行时刻，手动补跑或拖到下午都会差很远。
+        if w_until and (w_until < since - 3600 or w_until > now + 3600):
             stats["shadow"] = {"ok": False, "error": "window-mismatch",
-                               "json_until": int(w_until), "expect_until": int(now)}
+                               "json_window": [int(w_since), int(w_until)],
+                               "need_window": [int(since), int(now)]}
             return None
         stats["shadow"] = {
             "ok": True,
@@ -3119,7 +3123,18 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 self._json(200, stats)
                 return
-            # 影子没跑成 —— 记一笔，然后走原来的路，别让今天没有记忆
+            # 影子没跑成。分两种：
+            #   窗口对不上 → 说明这一轮和影子答的不是同一题，直接跳过这一天。
+            #     今天的教训：为在正式库试 shadow 把游标退回旧窗口，JSON 对不上，
+            #     按设计退回 legacy，而 legacy 拿着错位窗口把 29 条 L1 连同历史事件
+            #     重归并了一遍，17 条老事件被顺带更新。
+            #   其他原因（没 JSON、超时）→ 窗口是对的，退回 legacy 是安全的。
+            err = str((stats.get("shadow") or {}).get("error") or "")
+            if err == "window-mismatch":
+                stats["skipped"] = "window-mismatch"
+                stats["hint"] = "影子答的不是这一题；跳过这一天，明天窗口自然接上"
+                self._json(200, stats)
+                return
             stats["shadow_fallback"] = True
 
         # 候选给少一点：给十条它就想重写十条，输出必然被截断。
