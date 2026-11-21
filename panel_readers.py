@@ -747,15 +747,21 @@ def persona_payload() -> dict:
     # 面板按「我自己 / 我和他」两大块展示，每块里再分小节
     parts = _split_constitution(display)
     rel_nodes = persona.get("relationship") or {}
+    # 三块：我自己 / 我眼中的他 / 关系。
+    # 以前是「我自己 / 我和他」两块，「我眼中的他」和关系两节挤在后者里，
+    # 再加上前端还留着一段读 recent_relationship 的旧渲染，同一节会显示两遍。
     blocks = {
         "self": [{"title": k, "body": parts.get(k, "")}
                  for k in SELF_SECTIONS if parts.get(k)],
-        # 关系两节不在 constitution 里了，从 /persona 的 relationship 字段取
-        "other": ([{"title": "我眼中的他", "body": str(persona.get("user_profile") or "")}]
-                  + [{"title": label, "body": str((rel_nodes.get(slot) or {}).get("text") or "")}
-                     for slot, label in RELATIONSHIP_SLOTS
-                     if str((rel_nodes.get(slot) or {}).get("text") or "").strip()]),
+        "him": [{"title": "我眼中的他",
+                 "body": str(persona.get("user_profile") or "")}],
+        "us": [{"title": label,
+                "body": str((rel_nodes.get(slot) or {}).get("text") or "")}
+               for slot, label in RELATIONSHIP_SLOTS
+               if str((rel_nodes.get(slot) or {}).get("text") or "").strip()],
     }
+    # other 保留成「him + us」的合并，给还没改过来的前端用
+    blocks["other"] = blocks["him"] + blocks["us"]
     try:
         rel = cmem_get("/state") or {}
         rel = (rel.get("relationship") or {}) if isinstance(rel, dict) else {}

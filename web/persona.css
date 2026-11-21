@@ -1,0 +1,69 @@
+/* ---- 人格三块：我自己 / 我眼中的他 / 关系 ---------------------------------
+   风格取向：深色底，靠「层级 + 一条竖线」区分，不铺色块。
+
+   第一版的问题：小节标题是一块带背景和边框的条，正文是纯文字流，
+   一个「厚」一个「薄」，看着像两块拼在一起、不是一件事。
+
+   这一版把它们拢成一个整体：
+     整节左边一条 2px 竖线贯穿标题和正文，标题挂在线上，正文缩进对齐
+     标题不再自己带边框，只靠字号、字重、亮度区分
+     正文行高放到 1.9 —— 中文长段落 1.85 偏挤
+*/
+
+.pcard{background:#151a21;border:1px solid #232a33;border-radius:12px;margin-bottom:16px;overflow:hidden}
+
+.pcard-head{display:flex;align-items:center;gap:10px;padding:13px 18px;
+  border-bottom:1px solid #202832;background:#131820}
+.pcard-head .bar3{width:3px;height:16px;border-radius:2px;background:var(--acc)}
+.pcard-head .t{font-size:15.5px;font-weight:600;letter-spacing:.3px;color:var(--tone)}
+/* 卡片标题用该块的色相：蓝 = 我自己，青 = 我眼中的他，紫 = 关系。
+   不铺底色，只给字上色。*/
+.pcard.self .pcard-head .t{color:#7fc0f5}
+.pcard.him  .pcard-head .t{color:#79cfc8}
+.pcard.us   .pcard-head .t{color:#c0b0f0}
+.pcard-head .sub{font-size:12px;color:#6f7c88;margin-left:auto}
+.pcard-head button{margin-left:10px;padding:4px 11px;font-size:12px}
+
+/* 三块各一个色相，只在那一条竖线和卡片头的小条上体现 */
+.pcard.self{--tone:#4aa8ff}
+.pcard.him {--tone:#39c5bb}
+.pcard.us  {--tone:#a78bfa}
+.pcard-head .bar3{background:var(--tone)}
+
+.pcard-body{padding:4px 20px 6px}
+
+/* 一节 = 竖线 + 标题 + 正文，整块是一个单位 */
+.psec{position:relative;margin-top:20px;padding-left:16px;border-left:2px solid #2a333f}
+.pcard.self .psec{border-left-color:#264055}
+.pcard.him  .psec{border-left-color:#254a48}
+.pcard.us   .psec{border-left-color:#3b3358}
+
+/* 标题：不再自带背景和边框，靠字号 + 亮度 + 一点上边距区分 */
+.psec-title{font-size:13px;font-weight:600;color:#9fb0c0;letter-spacing:.6px;
+  margin:0 0 7px;line-height:1.5}
+.pcard.self .psec-title{color:#8fb8d8}
+.pcard.him  .psec-title{color:#82bfbc}
+.pcard.us   .psec-title{color:#b5a6e0}
+/* 标题不再加前置圆点：正文里的 - 列表符已经是标记，
+   标题再来一个就叠成两层，而散文段落（最近关系）又没有列表，看着不齐。
+   层级交给字号、字重和左侧竖线。*/
+
+.psec-body{font-size:13.5px;line-height:1.9;color:#c6d2dd}
+.psec-body .md{line-height:1.9;color:#c6d2dd;font-size:13.5px}
+.psec-body .md p{margin:7px 0}
+.psec-body .md li{margin:5px 0}
+.psec-body .md h3{font-size:13px;color:#dfe8f1;margin:12px 0 5px;font-weight:600}
+.psec-body .md blockquote{border-left-color:var(--tone);opacity:.9}
+
+/* 概览三格 */
+.pstat{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:10px}
+.pstat>div{background:#131820;border:1px solid #202832;border-radius:10px;padding:11px 14px}
+.pstat .k{font-size:11.5px;color:#6f7c88;letter-spacing:.5px}
+.pstat .v{font-size:19px;font-weight:600;color:#e8f0f8;margin-top:3px;line-height:1.25}
+.pstat .v small{font-size:11.5px;font-weight:400;color:#6f7c88;margin-left:5px}
+
+/* 编辑区：退到后面，别和正文抢注意力 */
+.pcard textarea{background:#0b0f13;border:1px solid #232a33;color:#e6edf3;border-radius:8px;
+  padding:11px;font:13px/1.7 ui-monospace,Consolas,monospace;width:100%;box-sizing:border-box}
+.pedit-actions{display:flex;gap:8px;align-items:center;margin-top:9px}
+.pedit-actions button{font-size:12px;padding:5px 12px}

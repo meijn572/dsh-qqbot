@@ -356,10 +356,16 @@ async function load(){
   if(!$('#persona').hidden && !window.__coreLock){
     const p=await j('/api/persona');
     const st=await j('/api/style');
+    const _b=(p.blocks||{});
+    const _chars=(a)=>((a||[]).reduce((n,x)=>n+String(x.body||"").length,0)||0);
     let h=`<div class="card"><div class="k">人格设定</div>
-      <div class="grid" style="margin-top:8px">
-        <div><div class="k">我自己</div><div class="v">${((p.blocks||{}).self||[]).length} 小节</div></div>
-        <div><div class="k">我和他</div><div class="v">${((p.blocks||{}).other||[]).length} 小节</div></div>
+      <div class="pstat">
+        <div><div class="k">我自己</div>
+          <div class="v">${(_b.self||[]).length}<small>小节 · ${_chars(_b.self)} 字</small></div></div>
+        <div><div class="k">我眼中的他</div>
+          <div class="v">${_chars(_b.him)}<small>字</small></div></div>
+        <div><div class="k">关系</div>
+          <div class="v">${(_b.us||[]).length}<small>小块 · ${_chars(_b.us)} 字</small></div></div>
       </div></div>`;
     if(st.proposal && st.proposal.style){
       h+=`<div class="card" style="border-color:#d29922"><div class="k">风格提议（待确认）</div>
@@ -369,30 +375,39 @@ async function load(){
         <button onclick="applyStyle()">应用</button> <button onclick="dismissStyle()">忽略</button></div>`;
     }
     const blk=(p.blocks||{});
-    const secHtml=(list)=>(list||[]).map(x=>`<div class="section-title">${esc(x.title)}</div>${x.body?mdToHtml(x.body):'<div class="mut">（空）</div>'}`).join('');
-    h+=`<div class="card"><div class="k">我自己 <button style="float:right" onclick="editCore()">编辑</button></div>
+    const secHtml=(list)=>(list||[]).map(x=>`<div class="psec"><div class="psec-title">${esc(x.title)}</div><div class="psec-body">${x.body?mdToHtml(x.body):'<span class="mut">（空）</span>'}</div></div>`).join('');
+    h+=`<div class="pcard self">
+      <div class="pcard-head"><span class="bar3"></span><span class="t">我自己</span>
+        <span class="sub">${_chars(blk.self)} 字</span>
+        <button onclick="editCore()">编辑</button></div>
+      <div class="pcard-body">
       ${secHtml(blk.self)||'<div class="mut">（空）</div>'}
       <div id="coreEditWrap" hidden>
         <textarea id="coreText" onfocus="window.__coreLock=true" oninput="window.__coreLock=true" style="width:100%;height:340px;background:#0b0f13;border:1px solid #232a33;color:#e6edf3;border-radius:8px;padding:10px;font-family:ui-monospace,Consolas,monospace;font-size:13px;line-height:1.6">${esc(p.constitution||'')}</textarea>
         <div style="margin-top:8px"><button onclick="saveCore()">保存</button> <button onclick="cancelCore()">取消</button> <span id="coreMsg" class="mut"></span></div>
-        <div class="mut" style="margin-top:6px">「我和他」那几节也在这份文档里，保存会一起写回。</div>
-      </div></div>`;
-    const otherOf=(t)=>(blk.other||[]).find(x=>x.title===t);
-    const rel=p.recent_relationship||{};
-    const relWhen=rel.date?rel.date:(rel.updated_at?new Date(Number(rel.updated_at)*1000).toLocaleString('zh-CN',{hour12:false}):"");
-    h+=`<div class="card"><div class="k">我和他</div>
-      <div class="section-title">我眼中的他 <button style="float:right" onclick="editPersonaField('user_profile')">编辑</button></div>
-      <div id="profilePreview">${p.user_profile?mdToHtml(p.user_profile):'<div class="mut">（还没形成）</div>'}</div>
+        <div class="mut" style="margin-top:6px">只改这几节，关系两节不在这里。</div>
+      </div></div></div>`;
+    // 第二块：我眼中的他
+    h+=`<div class="pcard him">
+      <div class="pcard-head"><span class="bar3"></span><span class="t">我眼中的他</span>
+        <span class="sub">${String(p.user_profile||"").length} 字</span>
+        <button onclick="editPersonaField('user_profile')">编辑</button></div>
+      <div class="pcard-body">
+      <div class="psec">
+      <div id="profilePreview" class="psec-body">${p.user_profile?mdToHtml(p.user_profile):'<span class="mut">（还没形成）</span>'}</div>
+      </div>
       <div id="profileEditWrap" hidden>
         <textarea id="profileText" style="width:100%;height:280px;background:#0b0f13;border:1px solid #232a33;color:#e6edf3;border-radius:8px;padding:10px;font-family:ui-monospace,Consolas,monospace;font-size:13px;line-height:1.6">${esc(p.user_profile||'')}</textarea>
         <div style="margin-top:8px"><button onclick="savePersonaField('user_profile')">保存</button> <button onclick="cancelPersonaField('user_profile')">取消</button> <span id="profileMsg" class="mut"></span></div>
         <div class="mut" style="margin-top:6px">只改「我眼中的他」，不会动核心设定。</div>
-      </div>
-      ${secHtml([otherOf('最近关系')].filter(Boolean))}
-      <div class="section-title">最近的关系 <span class="mut" style="font-weight:400">${esc(relWhen)}</span></div>
-      <div>${rel.summary?mdToHtml(rel.summary):'<div class="mut">（还没复盘）</div>'}</div>
-      ${secHtml([otherOf('我们之间')].filter(Boolean))}
-    </div>`;
+      </div></div></div>`;
+    // 第三块：关系（最近关系 + 我们之间）。只从 blocks.us 取，不要另读一份旧字段。
+    h+=`<div class="pcard us">
+      <div class="pcard-head"><span class="bar3"></span><span class="t">关系</span>
+        <span class="sub">${_chars(blk.us)} 字</span></div>
+      <div class="pcard-body">
+      ${secHtml(blk.us)||'<div class="mut">（还没复盘）</div>'}
+      </div></div>`;
     const rv=await j('/api/review');
     if((rv.items||[]).length){
       h+=`<div class="card" style="border-color:#d29922"><div class="k">人格复盘 · ${rv.count} 条待确认</div>`;
