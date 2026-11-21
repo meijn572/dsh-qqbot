@@ -2936,11 +2936,17 @@ class Handler(BaseHTTPRequestHandler):
         events = events0
 
         # ---- 校验 + 写库（复用现有写库路径）----
+        # refs 可能是窗口外的（影子自己 search_events / search_quotes 捞到的），
+        # 所以这里要按全库判层，不能只看本次窗口的 ref_rows。
         by_id = {int(r["id"]): str(r["tier"]) for r in ref_rows}
         l0_map: dict[int, str] = {}
         for r in store.conn.execute(
-                "SELECT id FROM memory WHERE tier='L0'"):
-            l0_map[int(r["id"])] = "L0"
+                "SELECT id, tier FROM memory WHERE tier IN ('L0','L1')"):
+            tid_ = int(r["id"])
+            if r["tier"] == "L0":
+                l0_map[tid_] = "L0"
+            elif tid_ not in by_id:
+                by_id[tid_] = "L1"
         role_for = {"L0": "evidence", "L1": "fact"}
         # anchor 用「影子当时看的窗口」里的材料来核对 ——
         # 用本次归并的窗口会误杀（两边差几小时，anchor 就找不到）
@@ -2984,7 +2990,20 @@ class Handler(BaseHTTPRequestHandler):
                 strip = lambda x: "".join(ch for ch in str(x)
                                           if ch not in " \n，。、；：！？,.;:!?\""
                                           "\"'“”‘’「」『』（）()《》-…—")
-                if strip(anchor_text) not in strip(window_text):
+                probe = strip(anchor_text)
+                ok = bool(probe) and probe in strip(window_text)
+                if not ok:
+                    # 影子可能引用窗口外的旧事件/便签，anchor 自然不在本次材料里。
+                    # 退一步在它引用的 refs 里找。
+                    ref_ids = [int(x) for x in (ev.get("refs") or [])
+                               if int(x or 0) > 0]
+                    if ref_ids:
+                        m = ",".join("?" for _ in ref_ids)
+                        src_text = "\n".join(
+                            str(r["text"] or "") for r in store.conn.execute(
+                                f"SELECT text FROM memory WHERE id IN ({m})", ref_ids))
+                        ok = bool(probe) and probe in strip(src_text)
+                if not ok:
                     applied["skipped_anchor"] += 1
                     continue
 
