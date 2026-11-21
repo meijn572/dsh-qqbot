@@ -2991,6 +2991,19 @@ class Handler(BaseHTTPRequestHandler):
             refs = [int(x) for x in (ev.get("refs") or []) if int(x or 0) > 0]
             pairs = [(by_id[i], i) for i in refs if i in by_id]
             pairs += [("L0", i) for i in refs if i in l0_map and i not in by_id]
+            # 事件时间 = 它引用的原话里最早的那句。
+            # 正常每天归并时 ≈ now（差几小时）；补跑历史时就是那天的时间。
+            event_ts = 0.0
+            l0_ids = [i for tier, i in pairs if tier == "L0"]
+            if l0_ids:
+                marks0 = ",".join("?" for _ in l0_ids)
+                row0 = store.conn.execute(
+                    f"SELECT MIN(ts) AS a FROM memory WHERE id IN ({marks0})",
+                    l0_ids).fetchone()
+                if row0 and row0["a"]:
+                    event_ts = float(row0["a"])
+            if not event_ts:
+                event_ts = now
             if not pairs:
                 # 没有一条有效来源就不写 —— 宁可漏，也不要凭空造
                 applied["skipped_ref"] += 1
@@ -3014,10 +3027,11 @@ class Handler(BaseHTTPRequestHandler):
                 text=text, tier="L3", summary=text,
                 tags=["thread", "episode"], source_ids=None,
                 source_status="unverified", thread_status=status,
-                thread_title=title, thread_opened_at=now,
+                thread_title=title, thread_opened_at=event_ts,
                 thread_last_seen_at=now,
                 thread_closed_at=now if status == "closed" else None,
                 insight_target=tgt, memorability=memo,
+                ts=event_ts,
             ))
             for tier, rid in pairs:
                 store.link(mid, rid, "derived_from", role_for.get(tier, "fact"))
@@ -3301,6 +3315,28 @@ class Handler(BaseHTTPRequestHandler):
             ref_pairs = _tier_of_refs(item.get("source_refs"), ref_rows)
             if not ref_pairs:
                 ref_pairs = [("L1", x) for x in [r["id"] for r in ref_rows][:3]]
+            # 事件时间 = 引用的 L0 里最早那句；只引 L1 时退到那条便签的时间。
+            # 正常归并时 ≈ now，补跑历史时才是那天。
+            event_ts = 0.0
+            _l0 = [rid for tier, rid in ref_pairs if tier == "L0"]
+            if _l0:
+                _m = ",".join("?" for _ in _l0)
+                _row = store.conn.execute(
+                    f"SELECT MIN(ts) AS a FROM memory WHERE id IN ({_m})",
+                    _l0).fetchone()
+                if _row and _row["a"]:
+                    event_ts = float(_row["a"])
+            if not event_ts:
+                _l1 = [rid for tier, rid in ref_pairs if tier == "L1"]
+                if _l1:
+                    _m = ",".join("?" for _ in _l1)
+                    _row = store.conn.execute(
+                        f"SELECT MIN(ts) AS a FROM memory WHERE id IN ({_m})",
+                        _l1).fetchone()
+                    if _row and _row["a"]:
+                        event_ts = float(_row["a"])
+            if not event_ts:
+                event_ts = now
             mid = store.add(MemoryInput(
                 text=summary,
                 tier="L3",
@@ -3311,7 +3347,8 @@ class Handler(BaseHTTPRequestHandler):
                 thread_status=status,
                 thread_title=title,
                 thread_aliases=_aliases(item),
-                thread_opened_at=now,
+                ts=event_ts,
+                thread_opened_at=event_ts,
                 thread_last_seen_at=now,
                 thread_closed_at=now if status == "closed" else None,
                 insight_target=_insight(item),
