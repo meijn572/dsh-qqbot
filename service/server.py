@@ -2994,14 +2994,19 @@ class Handler(BaseHTTPRequestHandler):
             # 事件时间 = 它引用的原话里最早的那句。
             # 正常每天归并时 ≈ now（差几小时）；补跑历史时就是那天的时间。
             event_ts = 0.0
-            l0_ids = [i for tier, i in pairs if tier == "L0"]
-            if l0_ids:
-                marks0 = ",".join("?" for _ in l0_ids)
-                row0 = store.conn.execute(
-                    f"SELECT MIN(ts) AS a FROM memory WHERE id IN ({marks0})",
-                    l0_ids).fetchone()
-                if row0 and row0["a"]:
-                    event_ts = float(row0["a"])
+            for _tier, _ids in (
+                ("L0", [i for tier, i in pairs if tier == "L0"]),
+                ("L1", [i for tier, i in pairs if tier == "L1"]),
+            ):
+                if not _ids:
+                    continue
+                _m = ",".join("?" for _ in _ids)
+                _r = store.conn.execute(
+                    f"SELECT MIN(ts) AS a FROM memory WHERE id IN ({_m})",
+                    _ids).fetchone()
+                if _r and _r["a"]:
+                    event_ts = float(_r["a"])
+                    break
             if not event_ts:
                 event_ts = now
             if not pairs:
