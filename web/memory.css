@@ -1,14 +1,6 @@
 /* ---- 记忆列表：L0 的情绪条 ---------------------------------------------
-   两轮调整：
-     一版   底色和卡片同色，字糊了
-     二版   修了底色，但字号 12.5 比正文 13.5 还小 ——
-            它是个小标题，比正文小看起来像脚注，不像标题
-
-   这一版：
-     · 「情绪」标签 13px、比正文略小但用字重补回来
-     · 两段内容 14px，比正文大一点 —— 它是这段的注解，不是附属
-     · 颜色再提亮一档，尤其正文（现在 #e3eaf1，偏灰）
-*/
+   「情绪」标签 13px 加粗、内容 14px，比正文略大 —— 它是注解不是脚注。
+   左边一条暖色带，和正文的冷色区分开。 */
 
 .moodline{display:flex;align-items:baseline;gap:8px;margin-top:7px;
   padding:7px 12px;
@@ -17,19 +9,16 @@
   border-radius:0 7px 7px 0;
   line-height:1.6}
 .moodline .k{color:#93a0ae;flex:none;font-size:13px;font-weight:600;letter-spacing:.5px}
-.moodline .a{color:#f2f7fb;font-size:14px}       /* 实际情绪 */
+.moodline .a{color:#f2f7fb;font-size:14px}
 .moodline .arrow{color:#7d8b99;flex:none;font-size:13px}
-.moodline .s{color:#c4d1de;font-size:14px}       /* 表现 */
-
+.moodline .s{color:#c4d1de;font-size:14px}
 .moodline.empty{display:none}
 
-/* 正文：原来 #d6dee6 在深底上偏灰，提一档到更接近白 */
 .mem-content{color:#e3eaf1;line-height:1.75}
 
 
 /* ---- 状态页：档位按钮 ---------------------------------------------
-   每个轴一排小按钮，点一下就设到那一档。
-   当前档高亮，其余是暗的 —— 一眼能看出她在哪一档。 */
+   当前档高亮，点哪个就是哪个。 */
 .bpick{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
 .bpick button{
   background:#1b222b;border:1px solid #2a333e;color:#93a0ae;
@@ -38,3 +27,14 @@
 .bpick button:hover{background:#232c37;color:#d6dee6;border-color:#39465a}
 .bpick button.on{
   background:#2a3b4d;border-color:#4a6b8a;color:#e3eaf1;font-weight:600}
+
+
+/* ---- 状态页：最近的变动 ---------------------------------------------
+   每行：时间 · 她报的词 · 变化结果。三列对齐，扫一眼能看出在往哪边走。 */
+.bhist{margin-top:8px}
+.bhrow{display:grid;grid-template-columns:58px minmax(0,1fr) auto;
+  gap:10px;align-items:baseline;
+  padding:5px 0;border-bottom:1px solid #1e252e;font-size:13px}
+.bhrow:last-child{border-bottom:none}
+.bhrow .bt{color:#c9d4de;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bhrow .br{color:#a9b7c4;text-align:right;white-space:nowrap;font-size:12.5px}

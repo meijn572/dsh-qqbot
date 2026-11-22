@@ -347,6 +347,27 @@ async function load(){
       ${b.body_line?`<div class="mut" style="margin-top:10px">${esc(b.body_line)}</div>`:''}
       <div class="mut" style="margin-top:8px">点档位直接设成那一档；她下次开口看到的就是这个词。</div>
     </div>`;
+
+    // 最近的变动：她每报一次 [[state:...]] 就是一行。
+    // 她报「无」的轮次不进这个列表 —— 那等于没变化，不必重复展示。
+    const hist=(b.history||[]).slice().reverse();
+    let rows='';
+    for(const e of hist){
+      const t=e.ts?new Date(e.ts*1000).toLocaleTimeString('zh-CN',{hour12:false}):'';
+      const bits=[];
+      if(e.fatigue!=null&&e.fatigue_before!=null&&Math.abs(e.fatigue-e.fatigue_before)>0.004)
+        bits.push(`困倦 <span class="mut">${Number(e.fatigue_before).toFixed(2)}→</span>${esc(e.level||'')} `);
+      if(e.libido!=null&&e.libido_before!=null&&Math.abs(e.libido-e.libido_before)>0.004)
+        bits.push(`性欲 <span class="mut">${Number(e.libido_before).toFixed(2)}→</span>${esc(e.libido_level||'')} `);
+      rows+=`<div class="bhrow"><span class="mut">${esc(t)}</span>`
+        + `<span class="bt">${esc(e.text||'').slice(0,40)}</span>`
+        + `<span class="br">${bits.join('　')||'<span class="mut">未识别</span>'}</span></div>`;
+    }
+    if(rows){
+      h+=`<div class="card"><div class="k">最近的变动（${hist.length} 次）</div><div class="bhist">${rows}</div></div>`;
+    }else{
+      h+=`<div class="card"><div class="k">最近的变动</div><div class="mut">还没有记录。她报过之后这里会出现。</div></div>`;
+    }
     h+=`<div class="card"><div class="k">她正在做什么</div><div>${esc(b.activity||'—')}</div></div>`;
     $('#mood').innerHTML=h;
   }

@@ -184,9 +184,19 @@ def turn_end(store, lock, gate, embedder, body: dict) -> dict:
         if state_text:
             try:
                 got = store.apply_body(state_text)
-                _log({"event": "body", "seen": got.get("seen"),
-                      "fatigue": round(got.get("fatigue") or 0, 3),
-                      "level": got.get("level")})
+                before = got.get("before") or {}
+                _log({
+                    "event": "body",
+                    # 她原话（「困比刚才困点」），面板上要显示这个
+                    "text": state_text[:60],
+                    "seen": got.get("seen"),
+                    "fatigue": round(got.get("fatigue") or 0, 3),
+                    "fatigue_before": round(float(before.get("fatigue") or 0), 3),
+                    "level": got.get("level"),
+                    "libido": round(got.get("arousal_d") or 0, 3),
+                    "libido_before": round(float(before.get("arousal_d") or 0), 3),
+                    "libido_level": got.get("libido_level"),
+                })
             except Exception as exc:  # noqa: BLE001
                 _log({"event": "body_error", "error": str(exc)[:200]})
     _log({

@@ -297,6 +297,49 @@ def session_events_payload(limit: int = 20) -> dict:
 
 
 
+def body_history(limit: int = 24) -> list[dict]:
+    """最近的身体变动。读 hook-events.jsonl 里的 body 事件。
+
+    每行对应她报了一次 [[state:...]]。没有 body 事件的轮次（她报「无」）不出现 ——
+    那就等于「没变化」，不需要重复展示。
+    """
+    path = HOME / "hook-events.jsonl"
+    if not path.exists():
+        return []
+    rows: list[dict] = []
+    try:
+        # 文件可能很大，只读尾部
+        with path.open("rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - 512 * 1024))
+            chunk = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    for line in chunk.splitlines():
+        line = line.strip()
+        if not line or '"event": "body"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("event") != "body":
+            continue
+        rows.append({
+            "ts": float(d.get("ts") or 0),
+            "text": str(d.get("text") or ""),
+            "seen": d.get("seen") or [],
+            "fatigue": d.get("fatigue"),
+            "fatigue_before": d.get("fatigue_before"),
+            "level": str(d.get("level") or ""),
+            "libido": d.get("libido"),
+            "libido_before": d.get("libido_before"),
+            "libido_level": str(d.get("libido_level") or ""),
+        })
+    return rows[-limit:]
+
+
 def body_payload() -> dict:
     """状态页：她现在的身体。
 
@@ -317,6 +360,7 @@ def body_payload() -> dict:
     libido_level = str(render.get("libido_level") or "")
     return {
         "ok": bool(state),
+        "history": body_history(),
         "fatigue": round(fatigue, 3),
         "fatigue_level": fatigue_level,
         "libido": round(libido, 3),

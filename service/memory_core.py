@@ -1963,6 +1963,9 @@ class MemoryStore:
         # 两条轴的漂移速度差两个数量级：
         #   困倦  小时级，16 小时从 0 到撑不住
         #   性欲  天级，十天左右才到「挺明显」
+        before_f = float(cur.get("fatigue") or 0.0)
+        before_a = float(cur.get("arousal_d") or 0.0)
+
         fatigue = _body.drift(fatigue, last, now)
         arousal = _body.drift_libido(arousal, last, now)
         fatigue, arousal, seen = _body.apply_state_text(
@@ -1983,6 +1986,8 @@ class MemoryStore:
             "seen": seen,
             "level": _body.fatigue_level(fatigue),
             "libido_level": _body.libido_level(arousal),
+            # 变化前后，面板要显示「0.45 → 0.51」这种
+            "before": {"fatigue": before_f, "arousal_d": before_a},
         }
 
     def set_body(self, fatigue=None, libido=None, now: float | None = None) -> dict:
