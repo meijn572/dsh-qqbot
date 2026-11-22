@@ -406,6 +406,37 @@ def strip_self_report(text: str) -> str:
     return out.strip()
 
 
+def clean_proactive_text(text: str) -> str:
+    """清主动说那段文本。
+
+    模型在 JSON 的 text 里常常把它写成对话的样子，于是带出：
+      · 每行都挂一个「我：」
+      · markdown 加粗 **我：**
+      · 标记前面也挂着这些前缀，导致 strip_self_report 认不出
+
+    #2929 就是这个样子，整条带着 [[mood:...]] 进了 L0。
+
+    顺序：先去 markdown 记号 → 再逐行剥自称前缀 → 再剥标记 → 收空行。
+    """
+    out = str(text or "")
+
+    # 1) markdown 记号：加粗、行首标题、水平线
+    out = re.sub(r"\*\*(.+?)\*\*", r"\1", out)
+    out = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", out)
+    out = re.sub(r"(?m)^\s*(?:-{3,}|\*{3,})\s*$", "", out)
+
+    # 2) 逐行剥自称前缀（「我：」「大肥鱼：」，可多层、可带空格）
+    out = re.sub(r"(?m)^[ \t]*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)+", "", out)
+
+    # 3) 剥情绪/身体标记
+    out = strip_self_report(out)
+
+    # 4) 收空行
+    out = re.sub(r"[ \t]+$", "", out, flags=re.M)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
+
+
 def sanitize_markdown(text: str) -> str:
     """把 Markdown 答案卡语气清理成聊天文本：去加粗/标题/水平线，把 [文字](链接) 展开。"""
     text = text or ""
@@ -2567,16 +2598,9 @@ async def proactive_say(dsh: Dsh, onebot: OneBot, kind: str, extra: str = "") ->
     # 主动开口这一路以前没剥情绪/身体标记 —— #2873 就是这里漏的：
     #   「我：我：[[mood:没什么情绪|照常说话]]\n我：[[state:无]]」
     # 进 L0 的是一整条标记、没有正文，「我：」还重复了一次。
-    text = strip_self_report(text)
+    text = clean_proactive_text(text)
     if not text:
-        # 整条都是标记 → 这一轮等于没说话，不发也不记
-        log.info("proactive[%s] 剥掉标记后没有正文，跳过", kind)
-        return None
-    # #2873 还有个「我：我：」：模型在 JSON 的 text 里自己写了「我：」前缀，
-    # 而 add_l0_message 会再加一个。剥掉开头的自称前缀，避免拼成两层。
-    text = re.sub(r"^\s*(?:我|大肥鱼|洄)\s*[:：]\s*", "", text)
-    if not text:
-        log.info("proactive[%s] 只有自称前缀，跳过", kind)
+        log.info("proactive[%s] 剥完什么都没有，跳过", kind)
         return None
     if len(text) > 800:
         text = text[:800] + "……"
