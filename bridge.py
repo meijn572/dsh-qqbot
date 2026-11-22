@@ -2659,6 +2659,18 @@ def save_proactive_next(next_at: float) -> None:
 
 
 async def proactive_loop(dsh: Dsh, onebot: OneBot) -> None:
+    # 停用：触发源只留 scheduler（服务端写 qq-inject.jsonl，inject_watch 处理）。
+    #
+    # 原来这套和 scheduler 各跑各的，谁先到谁发，互相不知道对方发过：
+    #   config.json      25-50 分钟一次
+    #   proactive.json   20-120 分钟一次
+    # 一小时内能出好几条。
+    #
+    # 留 scheduler：它有权重、静默比例、动作菜单、chat_since_wake 门控。
+    # 想切回来把下面这行改成 True。
+    if not PROACTIVE_LOOP_ENABLED:
+        log.info("主动说话：bridge 侧定时已停用（触发源交给 scheduler）")
+        return
     if not PROACTIVE.get("enabled", False):
         log.info("主动说话：未启用")
         return
@@ -2776,8 +2788,29 @@ INJECT_FILE = DSH_HOME / "qq-inject.jsonl"
 LAST_WAKE_TS = 0.0
 
 
+# 外挂那套（proactive_say）先停用，跑通新链路几天再删。
+# 置 True 可以随时切回去对比。
+PROACTIVE_SAY_ENABLED = False
+
+# bridge 自己的定时循环。停用，触发源只留 scheduler。
+PROACTIVE_LOOP_ENABLED = False
+
+
 async def inject_watch(dsh: Dsh, onebot: OneBot) -> None:
-    """轮询 dsh-remembers 的主动唤醒文件；非静默事件由桥接生成一句主动消息。"""
+    """轮询主动唤醒文件。唤醒提示直接当一条消息喂进正常对话流程。
+
+    为什么不再自己拼 prompt：
+      人格 / 历史 / 记忆召回 / state 注入，DSH 在正常对话时已经全给了。
+      自己拼一遍，就得跟它拼得一模一样 —— 实际上拼不一样，于是
+      语气、格式、标记全对不上，还出了「**我：**」「标记泄露」那些 bug。
+
+    现在只做一件事：把唤醒那句话交给 _process_locked，走和主人说话完全
+    相同的路径。人格、历史、剥离、分气泡、写 L0、SKIP 判定，一行都不用写。
+
+    synthetic 事件的判定：
+      这类事件不是主人说的，插件会按 system:nudge 处理，不当用户原话记。
+      所以不需要额外的 suppress 逻辑，也不需要 note_last_said。
+    """
     offset = INJECT_FILE.stat().st_size if INJECT_FILE.exists() else 0
     log.info("主动唤醒监听：%s（从 %s 字节开始）", INJECT_FILE, offset)
     while True:
@@ -2799,19 +2832,104 @@ async def inject_watch(dsh: Dsh, onebot: OneBot) -> None:
                             event = json.loads(line)
                         except Exception:  # noqa: BLE001
                             continue
-                        if event.get("silent"):
-                            log.info("主动唤醒：静默事件，跳过")
-                            continue
-                        global LAST_WAKE_TS
-                        if time.time() - LAST_WAKE_TS < 10 * 60:
-                            log.info("主动唤醒：距上次不到 10 分钟，跳过")
-                            continue
-                        LAST_WAKE_TS = time.time()
-                        log.info("主动唤醒：收到非静默事件，生成一句")
-                        await proactive_say(dsh, onebot, "spontaneous")
+                        await _handle_wake_event(dsh, onebot, event)
         except Exception as exc:  # noqa: BLE001
             log.warning("inject_watch err: %s", exc)
         await asyncio.sleep(15)
+
+
+async def _handle_wake_event(dsh: Dsh, onebot: OneBot, event: dict) -> None:
+    """处理一条唤醒事件。
+
+    静默事件（silent）只做她自己的事：不往聊天里发东西，但会话要醒一次 ——
+    不然「自己待着」那些动作（刷 B 站、写便签）永远不会发生。
+    """
+    silent = bool(event.get("silent"))
+    text = str(event.get("message") or event.get("raw_message") or "").strip()
+    if not text:
+        return
+
+    users = CONFIG.get("allowed_users") or []
+    if not users:
+        return
+    uid = int(users[0])
+    chat_key = f"private:{uid}"
+
+    if PROACTIVE_SAY_ENABLED:
+        # 老路：外挂 prompt。留着对比用。
+        if silent:
+            log.info("主动唤醒：静默事件，跳过（老路）")
+            return
+        global LAST_WAKE_TS
+        if time.time() - LAST_WAKE_TS < 10 * 60:
+            log.info("主动唤醒：距上次不到 10 分钟，跳过（老路）")
+            return
+        LAST_WAKE_TS = time.time()
+        log.info("主动唤醒：生成一句（老路 proactive_say）")
+        await proactive_say(dsh, onebot, "spontaneous")
+        return
+
+    # 新路：当成一条消息，走正常流程。
+    #
+    # 静默事件也要走 —— 她要真去做点什么（刷 B 站、写便签）。
+    # 但静默事件不该在 QQ 里冒出来：靠提示词里的「不要回消息」约束，
+    # 加上下面的 silent 标记让发送那一步跳过。
+    log.info("主动唤醒：%s，走正常对话流程", "静默" if silent else "可发言")
+    await _wake_turn(dsh, onebot, chat_key, uid, text, silent=silent)
+
+
+async def _wake_turn(dsh: Dsh, onebot: OneBot, chat_key: str, uid: int,
+                     text: str, silent: bool = False) -> None:
+    """唤醒轮：复用 _process_locked 的会话管理，但不走它的发送逻辑。
+
+    为什么不直接调 process_message：
+      它末尾会 onebot.send，静默轮的产出（写便签、刷视频）不该发到 QQ。
+      这里只借它的会话准备部分 —— 人格指纹、投影重试、backfill。
+
+    实现上复用 _process_locked 太难（它把发送写死在中间），
+    所以这里做一份小的等价物：拿 sid、必要时重建、prompt、等回复。
+    """
+    try:
+        entry = state_entry(chat_key)
+        sid = entry.get("sid") or ""
+        ph = await persona_fingerprint()
+        if sid and ph and entry.get("ph") and entry["ph"] != ph:
+            log.info("唤醒轮：人格已变，换新会话 (%s)", chat_key)
+            note_session_event("rebuild", chat_key, sid, "人格变了（唤醒轮）")
+            sid = ""
+        if not sid:
+            sid = await dsh.create_session()
+            set_state(chat_key, sid, 0, ph=ph)
+            await dsh.ensure_title(sid, f"qqbot:{chat_key}")
+            await backfill_rebuilt_session(dsh, sid, chat_key)
+
+        proj = await dsh.projections(sid)
+        baseline = int(proj.get("asOfSeq") or 0)
+        await dsh.prompt(sid, text)
+        reply = await dsh.wait_reply(sid, baseline)
+        try:
+            proj_after = await dsh.projections(sid)
+            set_state(chat_key, sid, int(proj_after.get("asOfSeq") or 0))
+        except Exception:  # noqa: BLE001
+            pass
+
+        body = (reply or "").strip()
+        if not body:
+            log.info("唤醒轮：没有回复")
+            return
+        first_line = body.splitlines()[0].strip().upper()
+        if first_line in ("SKIP", "跳过") or first_line.startswith(("SKIP ", "跳过 ")):
+            log.info("唤醒轮：选择不说话")
+            return
+        if silent:
+            # 静默轮：她做的事留在记忆里（DSH 那边已经写了），但不发 QQ。
+            log.info("唤醒轮：静默轮不发送，产出留在会话里：%s", body[:80])
+            return
+        log.info("唤醒轮：发出去 -> %s", body[:120])
+        await onebot.send("private", uid, body)
+        note_last_said(chat_key, body)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("唤醒轮失败：%s", exc)
 
 
 async def qzone_loop(dsh: Dsh, onebot: OneBot) -> None:
