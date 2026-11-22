@@ -661,7 +661,13 @@ const soft = (key) => {
       if (state.recentUser.length > 8) state.recentUser.shift();
     }
 
-    if (!keptUser || keptUser.length < 2) {
+    // 这里只挡「真的空」，不挡长短。
+    // 以前是 keptUser.length < 2，于是中文单字回应被当成空内容丢掉 ——
+    // 11-22 11:30 的「吱」就是这么没的：它是在回答「醒了吱一声」，
+    // 而日志写的是「剥掉系统片段后没有内容」，把「太短」伪装成了「没有」，
+    // 查的时候方向全错。
+    // 长短该交给服务端惊讶度判：「嗯」「好」这些在 SMALL_TALK 里，会被它拒掉。
+    if (!keptUser) {
       log("nudge_skipped", { session: state.id, rawLen: user.length });
       // 这一条必须打得出来：静默跳过等于这一轮在记忆里没发生过，
       // 而事后只能从 hook-events 里看到一个「有 pre_step、没 turn_end」的空洞。
@@ -672,6 +678,11 @@ const soft = (key) => {
         "L0 跳过：剥掉系统片段后没有内容",
         "rawLen=" + user.length + " img=" + imageCount + " raw=" + user.slice(0, 50));
       return;
+    }
+    if (keptUser.length < 2) {
+      // 单字放行，但留一行，事后能查「这条短话进了没」
+      console.log("[dsh-remembers-debug] 单字入 L0 候选 session=" + state.id
+        + " user=" + JSON.stringify(keptUser));
     }
     const merged = [`主人：${keptUser}`, assistant && `我：${assistant}`]
       .filter(Boolean).join("\n");
