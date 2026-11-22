@@ -326,6 +326,19 @@ def body_history(limit: int = 24) -> list[dict]:
             continue
         if d.get("event") != "body":
             continue
+        f_now = d.get("fatigue")
+        f_before = d.get("fatigue_before")
+        l_now = d.get("libido")
+        l_before = d.get("libido_before")
+        # 两个轴都没动 = 她报的就是「没变」，不进历史
+        moved = (
+            (f_now is not None and f_before is not None
+             and abs(float(f_now) - float(f_before)) > 0.004)
+            or (l_now is not None and l_before is not None
+                and abs(float(l_now) - float(l_before)) > 0.004)
+        )
+        if not moved:
+            continue
         rows.append({
             "ts": float(d.get("ts") or 0),
             "text": str(d.get("text") or ""),

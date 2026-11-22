@@ -130,6 +130,12 @@ def apply_state_text(fatigue: float, arousal: float, raw: str,
     if not raw:
         return fatigue, arousal, seen
 
+    # 整条只是「无 / 差不多 / 没变」= 明确说没变化，两个轴都不动。
+    # 她常写 [[state:差不多]]（不带轴名）—— 协议里两个轴都列了这个词。
+    bare = str(raw).strip().strip("，,。 ")
+    if bare in ("无", "差不多", "没变", "一样", "没变化", "无变化"):
+        return fatigue, arousal, seen
+
     for piece in str(raw).replace("，", ",").split(","):
         item = piece.strip()
         if not item:
