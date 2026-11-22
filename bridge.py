@@ -379,7 +379,8 @@ class Dsh:
 # 免得剥完留下空行把气泡切碎。
 # 行首允许带一层自称前缀（「我：」「大肥鱼：」）——
 # 主动开口那一路模型有时自己在标记前写了「我：」，不留这个口子就剥不掉。
-_SELF_PREFIX = r"(?:(?:我|大肥鱼|洄)\s*[:：]\s*)?"
+# 行首可能还有 `>` 引用符（她照抄示例时会写 `> 我：[[mood:...]]`）
+_SELF_PREFIX = r"(?:[>-]+[ \t]*)*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)?"
 MOOD_RE = re.compile(rf"(?m)^[ \t]*{_SELF_PREFIX}\[\[mood:[^\]]*\]\][ \t]*\n?")
 STATE_RE = re.compile(rf"(?m)^[ \t]*{_SELF_PREFIX}\[\[state:[^\]]*\]\][ \t]*\n?")
 
@@ -451,6 +452,35 @@ def sanitize_markdown(text: str) -> str:
     return text.strip()
 
 
+def clean_bubble_text(text: str) -> str:
+    """清掉她自己加的前缀和「替我说话」的行。
+
+    她照抄示例时会把整个对话结构写进正文：
+
+      > 主人：没有吗
+      > 我：没有。就那一行。
+
+    两件事都要处理：`> ` 和「我：」是格式噪音；「主人：」开头的行是
+    她替我编的台词，必须整行丢掉 —— 那种内容发出去等于我自问自答。
+    """
+    out = []
+    for line in str(text or "").splitlines():
+        raw = line.strip()
+        if not raw:
+            out.append("")
+            continue
+        # 去掉引用符
+        stripped = re.sub(r"^[>-]+\s*", "", raw)
+        # 她替我说话的行：整行丢
+        if re.match(r"^(?:主人|九歌)\s*[:：]", stripped):
+            continue
+        # 「我：」「大肥鱼：」前缀去掉
+        stripped = re.sub(r"^(?:我|大肥鱼|洄)\s*[:：]\s*", "", stripped)
+        if stripped:
+            out.append(stripped)
+    return "\n".join(out).strip()
+
+
 def split_bubbles(text: str) -> list[str]:
     """按她自己写的换行分气泡。
 
@@ -472,7 +502,7 @@ def split_bubbles(text: str) -> list[str]:
     units: list[str] = []
     for para in re.split(r"\n\s*\n", text):
         for line in str(para).splitlines():
-            line = line.strip()
+            line = clean_bubble_text(line)
             if line:
                 units.append(line)
     if not units:
@@ -541,6 +571,11 @@ class OneBot:
             return
         if not STICKER_META:
             load_sticker_meta()
+        # 先清「> 」/「我：」前缀，丢掉她替我编的「主人：」行。
+        # 必须在剥标记之前 —— 否则 `> 我：[[mood:...]]` 行首不是标记，剥不掉。
+        text = clean_bubble_text(text)
+        if not text:
+            return
         categories = MEME_RE.findall(text)
         clean = MEME_RE.sub("", text)
         # 情绪 / 身体标记是给她自己看的，不该发出去。
@@ -1430,8 +1465,10 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
                 except Exception as exc:  # noqa: BLE001
                     log.warning("补问失败：%s", exc)
         log.info("reply (%s): %s", chat_key, reply[:200])
-        first_line = (reply or "").strip().splitlines()[0].strip().upper() if (reply or "").strip() else ""
-        if mtype == "private" and (first_line in ("SKIP", "跳过") or first_line.startswith(("SKIP ", "跳过 "))):
+        # 用 strip_skip_lines 判：她可能先说了一句、最后又补了个 SKIP，
+        # 那种情况要按正文发出去。只看首行会把整轮吞掉（01:36 那次就是这样）。
+        leftover = strip_skip_lines(reply)
+        if mtype == "private" and is_skip(reply) and not leftover:
             log.info("选择不回 (%s): %s", chat_key, reply[:80])
             log_activity("chat", "看到消息，选择先不回")
             try:
@@ -2959,13 +2996,9 @@ async def _wake_turn(dsh: Dsh, onebot: OneBot, chat_key: str, uid: int,
         except Exception:  # noqa: BLE001
             pass
 
-        body = (reply or "").strip()
+        body = strip_skip_lines(reply)
         if not body:
-            log.info("唤醒轮：没有回复")
-            return
-        first_line = body.splitlines()[0].strip().upper()
-        if first_line in ("SKIP", "跳过") or first_line.startswith(("SKIP ", "跳过 ")):
-            log.info("唤醒轮：选择不说话")
+            log.info("唤醒轮：选择不说话（只有 SKIP 或空）")
             return
         if silent:
             # 静默轮：她做的事留在记忆里（DSH 那边已经写了），但不发 QQ。
