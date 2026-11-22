@@ -7,7 +7,7 @@
    这一版：
      · 「情绪」标签 13px、比正文略小但用字重补回来
      · 两段内容 14px，比正文大一点 —— 它是这段的注解，不是附属
-     · 颜色再提亮一档，尤其正文（现在 #d6dee6，偏灰）
+     · 颜色再提亮一档，尤其正文（现在 #e3eaf1，偏灰）
 */
 
 .moodline{display:flex;align-items:baseline;gap:8px;margin-top:7px;
@@ -25,3 +25,16 @@
 
 /* 正文：原来 #d6dee6 在深底上偏灰，提一档到更接近白 */
 .mem-content{color:#e3eaf1;line-height:1.75}
+
+
+/* ---- 状态页：档位按钮 ---------------------------------------------
+   每个轴一排小按钮，点一下就设到那一档。
+   当前档高亮，其余是暗的 —— 一眼能看出她在哪一档。 */
+.bpick{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.bpick button{
+  background:#1b222b;border:1px solid #2a333e;color:#93a0ae;
+  border-radius:6px;padding:4px 9px;font-size:12.5px;line-height:1.4;
+  cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+.bpick button:hover{background:#232c37;color:#d6dee6;border-color:#39465a}
+.bpick button.on{
+  background:#2a3b4d;border-color:#4a6b8a;color:#e3eaf1;font-weight:600}

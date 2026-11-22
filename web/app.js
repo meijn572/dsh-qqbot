@@ -278,6 +278,18 @@ async function lexDel(id,btn){
     alert('删除失败：'+e);
   }
 }
+// 手动设某一档。只传一个轴，另一个不动。
+async function setBody(axis, value){
+  try{
+    const body={};
+    body[axis]=Number(value);
+    const r=await fetch('/api/body',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(body)}).then(x=>x.json());
+    if(!r.ok){ alert(r.error||'设置失败'); return; }
+    load();
+  }catch(err){ alert('设置失败：'+err); }
+}
+
 async function load(){
   const s=await j('/api/status');
   $('#clock').textContent=s.time;
@@ -318,16 +330,22 @@ async function load(){
     // 原来的「心情」那套读 emotion_recent，数据源早空了，一直显示「—」。
     const b=await j('/api/body');
     const bar=(v)=>`<div class="bar" style="height:8px"><i style="width:${Math.round((Number(v)||0)*100)}%"></i></div>`;
+    // 每档取该档区间的中间值 —— 按钮点下去就是那个词对应的位置。
+    const FATIGUE=[[0.07,'精神很好'],[0.25,'还行'],[0.45,'有点困'],[0.65,'很困'],[0.82,'困得有点睁不开眼'],[0.95,'撑不住了']];
+    const LIBIDO=[[0.04,'没什么'],[0.14,'不刺激就没感觉'],[0.28,'有点感觉'],[0.45,'上来了'],[0.62,'很想要'],[0.74,'忍得很难受'],[0.91,'压不住了']];
+    const picks=(axis,list,cur)=>`<div class="bpick">`+list.map(([v,name])=>
+      `<button class="${name===cur?'on':''}" onclick="setBody('${axis}',${v})">${esc(name)}</button>`).join('')+`</div>`;
     let h=`<div class="card"><div class="k">身体</div>
       <div class="grid" style="margin-top:10px">
         <div><div class="k">困倦</div>
           <div class="v" style="font-size:19px;margin:2px 0 6px">${esc(b.fatigue_level||'—')}</div>
-          ${bar(b.fatigue)}</div>
+          ${bar(b.fatigue)}${picks('fatigue',FATIGUE,b.fatigue_level)}</div>
         <div><div class="k">性欲</div>
           <div class="v" style="font-size:19px;margin:2px 0 6px">${esc(b.libido_level||'—')}</div>
-          ${bar(b.libido)}</div>
+          ${bar(b.libido)}${picks('libido',LIBIDO,b.libido_level)}</div>
       </div>
       ${b.body_line?`<div class="mut" style="margin-top:10px">${esc(b.body_line)}</div>`:''}
+      <div class="mut" style="margin-top:8px">点档位直接设成那一档；她下次开口看到的就是这个词。</div>
     </div>`;
     h+=`<div class="card"><div class="k">她正在做什么</div><div>${esc(b.activity||'—')}</div></div>`;
     $('#mood').innerHTML=h;

@@ -28,6 +28,7 @@ from panel_readers import (
     close_thread,
     set_thread_status,
     body_payload,
+    set_body,
     memory_payload,
     update_memory_text,
     notebook_payload,
@@ -209,6 +210,9 @@ def restart_bridge() -> dict:
 def handle_post(handler, path: str, parsed) -> None:
     if path == "/api/bili/qr/start":
         handler._json(start_qr())
+    elif path == "/api/body":
+        body = _body(handler)
+        handler._json(set_body(body.get("fatigue"), body.get("libido")))
     elif path == "/api/proactive":
         handler._json(set_proactive(_body(handler)))
     elif path == "/api/style/apply":

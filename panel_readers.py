@@ -511,6 +511,27 @@ def set_proactive(body: dict) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
+def set_body(fatigue=None, libido=None) -> dict:
+    """手动调节身体数值（0~1）。面板上的按钮走这里。
+
+    传 None 表示「这个轴不动」。
+    """
+    body = {}
+    try:
+        if fatigue is not None:
+            body["fatigue"] = max(0.0, min(1.0, float(fatigue)))
+        if libido is not None:
+            body["libido"] = max(0.0, min(1.0, float(libido)))
+    except (TypeError, ValueError) as exc:
+        return {"ok": False, "error": f"数值不合法：{exc}"}
+    if not body:
+        return {"ok": False, "error": "没有要改的轴"}
+    out = cmem_post("/state", body)
+    if not out:
+        return {"ok": False, "error": "服务端没响应"}
+    return {"ok": True, **out}
+
+
 def memory_payload(per_tier: int = 150) -> dict:
     """记忆页数据。per_tier = 每层最多取多少条（前端滑条控制）。"""
     per_tier = max(20, min(500, int(per_tier or 150)))

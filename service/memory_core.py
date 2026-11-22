@@ -1985,6 +1985,32 @@ class MemoryStore:
             "libido_level": _body.libido_level(arousal),
         }
 
+    def set_body(self, fatigue=None, libido=None, now: float | None = None) -> dict:
+        """把身体数值直接设成指定值。面板手动调节用。
+
+        和 apply_body 的区别：那个是「按增量漂移+叠加」，这个是覆盖。
+        手动调完把 body_ts 挪到现在，否则下一次读取会立刻又往上漂一段，
+        看起来像没生效。
+        """
+        now = float(now if now is not None else time.time())
+        cur = self.get_state()
+        f = float(cur.get("fatigue") or 0.0) if fatigue is None else float(fatigue)
+        a = float(cur.get("arousal_d") or 0.0) if libido is None else float(libido)
+        f = max(0.0, min(1.0, f))
+        a = max(0.0, min(1.0, a))
+        import body_state as _body
+        self.conn.execute(
+            "UPDATE state SET fatigue=?, arousal_d=?, body_ts=? WHERE id=1",
+            (f, a, now),
+        )
+        self.conn.commit()
+        return {
+            "fatigue": f,
+            "arousal_d": a,
+            "fatigue_level": _body.fatigue_level(f),
+            "libido_level": _body.libido_level(a),
+        }
+
     def bump_interaction(self, delta: float = 1.0) -> float:
         cur = self.get_state()
         value = max(0.0, float(cur.get("interaction_count") or 0) + float(delta))
