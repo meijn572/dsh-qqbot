@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS memory (
   relationship_impact TEXT DEFAULT '',       -- 废弃：已并入 insight_*
   insight_target TEXT DEFAULT '',             -- me / us / none
   source_activity_id INTEGER DEFAULT NULL,    -- L3：来源 activity
-  emotion_label  TEXT DEFAULT '',             -- L1：这段当时的情绪
+  emotion_label  TEXT DEFAULT '',             -- L1：这段当时的情绪（抽取时给的标签）
+  mood_actual    TEXT DEFAULT NULL,           -- L0：她自己报的实际情绪（[[mood:...]] 前半）
+  mood_shown     TEXT DEFAULT NULL,           -- L0：她打算怎么表现（[[mood:...]] 后半）
   keywords       TEXT DEFAULT '[]',           -- L1 索引：名词/专名，进倒排（关键词检索靠它）
   emotion_valence REAL DEFAULT NULL,
   emotion_arousal REAL DEFAULT NULL,

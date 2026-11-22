@@ -157,6 +157,11 @@ def turn_end(store, lock, gate, embedder, body: dict) -> dict:
             user_id=str(body.get("user_id") or ""),
             scope=str(body.get("scope") or "global"),
             nickname=str(body.get("nickname") or ""),
+            # 她自己每轮报的情绪（[[mood:实际|表现]]），插件解析后传进来。
+            # 和 emotion_label 不是一回事：那个是 L1 抽取时给的标签，
+            # 这个是她在那一刻自己写的。
+            mood_actual=(str(body.get("mood_actual") or "")[:200] or None),
+            mood_shown=(str(body.get("mood_shown") or "")[:200] or None),
         ))
     _log({
         "event": "turn_end",
@@ -165,5 +170,6 @@ def turn_end(store, lock, gate, embedder, body: dict) -> dict:
         "stored": True,
         "id": mid,
         "surprisal": result.get("score"),
+        "mood": body.get("mood_actual") or "",
     })
     return {"ok": True, "stored": True, "id": mid, "surprisal": result.get("score")}

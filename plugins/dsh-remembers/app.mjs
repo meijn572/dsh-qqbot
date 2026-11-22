@@ -301,6 +301,8 @@ const soft = (key) => {
         turns: 0,                    // 已结束的轮数（每 50 轮重注入画像）
         turnUser: "",
         turnAssistant: "",
+        turnMood: null,        // {actual, shown}，从 [[mood:...]] 解析出来
+        turnState: "",         // [[state:...]] 的原始文本，后面才解析档位
         internalTurn: false,
         recentUser: [],           // 最近几条用户输入，给惊讶度门控做参照
         episodeTurns: [],         // 攒着等压成 episode 的轮次
@@ -528,7 +530,12 @@ const soft = (key) => {
     // 有图就记一笔占位，让他之后发来的话能接上「刚才那张」。
     if (!text && !imageCount) return;
     if (message.role === "assistant") {
-      // 情绪/身体标记不进记忆正文 —— 她自己的备注，不是说的话。
+      // 先解析情绪/身体，再剥标记 —— 顺序不能反，剥完就没了。
+      // 解析结果暂存在 state 上，flushTurn 里跟 L0 一起写。
+      const selfReport = parseSelfReport(text);
+      if (selfReport.mood) state.turnMood = selfReport.mood;
+      if (selfReport.state) state.turnState = selfReport.state;
+      // 标记不进记忆正文 —— 她自己的备注，不是说的话。
       const forMemory = stripSelfReport(text);
       if (forMemory) {
         state.turnAssistant = clip(`${state.turnAssistant}\n${forMemory}`.trim(), 800);
@@ -611,6 +618,8 @@ const soft = (key) => {
     }
     state.turnUser = "";
     state.turnAssistant = "";
+    state.turnMood = null;
+    state.turnState = "";
     console.log("[dsh-remembers-debug] flush cfg extract=" + config.extract + " captureRaw=" + config.captureRaw + " userLen=" + user.length + " asstLen=" + assistant.length);
     // 自我认知复盘已改由服务端每天 22:00 触发，不再按 20 轮截断计数。
     // 互动计数：只统计私聊；群聊不涨全局关系。
@@ -694,6 +703,9 @@ const soft = (key) => {
             tags: mediaTags,
             user_id: scopeOf.userId,
             nickname,
+            // 她自己报的情绪，随这条 L0 一起存
+            mood_actual: state.turnMood?.actual || "",
+            mood_shown: state.turnMood?.shown || "",
           });
           if (res?.stored) {
             log("raw_saved", { session: state.id, id: res.id, surprisal: res.surprisal, path: "hook" });
@@ -1067,10 +1079,40 @@ function isSynthetic(message) {
  */
 function stripSelfReport(text) {
   return String(text || "")
-    .replace(/^[ \t]*\[\[mood:[^\]]*\]\][ \t]*$/gm, "")
-    .replace(/^[ \t]*\[\[state:[^\]]*\]\][ \t]*$/gm, "")
+    .replace(/^[ \t]*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[mood:[^\]]*\]\][ \t]*$/gm, "")
+    .replace(/^[ \t]*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[state:[^\]]*\]\][ \t]*$/gm, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/** 从回复里取出 [[mood:实际|表现]] 和 [[state:...]]。
+ *
+ * 必须在 stripSelfReport 之前调用 —— 剥完就什么都没了。
+ * 取不到就返回 null，调用方按「这一轮没报」处理。
+ *
+ * state 的格式是逗号分隔的档位，不做校验（这块后面才用），
+ * 只把原文切出来。
+ */
+function parseSelfReport(text) {
+  const src = String(text || "");
+  const out = { mood: null, state: null };
+
+  const moodM = src.match(/^[ \t]*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[mood:([^\]]*)\]\]/m);
+  if (moodM) {
+    const body = String(moodM[1] || "");
+    // 按第一个 | 切：后面那段是自由文本，可能自带 |，只取第一刀
+    const cut = body.indexOf("|");
+    const actual = (cut < 0 ? body : body.slice(0, cut)).trim();
+    const shown = cut < 0 ? "" : body.slice(cut + 1).trim();
+    if (actual) out.mood = { actual, shown };
+  }
+
+  const stateM = src.match(/^[ \t]*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[state:([^\]]*)\]\]/m);
+  if (stateM) {
+    out.state = String(stateM[1] || "").trim();
+  }
+
+  return out;
 }
 
 function cleanNudge(text) {

@@ -165,6 +165,8 @@ class MemoryInput:
     insight_target: str = ""
     behavior_relevant: int = 0
     emotion_label: str = ""
+    mood_actual: str | None = None    # L0：她自己报的实际情绪（[[mood:...]] 前半）
+    mood_shown: str | None = None     # L0：她打算怎么表现（后半）
     keywords: Sequence[str] | None = None   # L1 索引的名词/专名，进倒排权重 1.5
     emotion_valence: float | None = None
     emotion_arousal: float | None = None
@@ -586,14 +588,15 @@ class MemoryStore:
                stale_at,
                relationship_impact,
                insight_target, behavior_relevant, source_activity_id,
-               emotion_label, keywords, emotion_valence, emotion_arousal,
+               emotion_label, mood_actual, mood_shown,
+               keywords, emotion_valence, emotion_arousal,
                ask_him,
                memorability, dominant, last_recalled_at, anchor_at, active_until,
                recall_count, stability_days,
                confidence, expires_at, l2_status, promoted_to,
                tags, ts, half_life_days,
                vec, vec_dim, vec_model, created_at, updated_at, user_id, scope)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 item.tier,
@@ -613,6 +616,8 @@ class MemoryStore:
                 int(item.behavior_relevant or 0),
                 item.source_activity_id,
                 str(item.emotion_label or "")[:40],
+                (str(item.mood_actual)[:200] if item.mood_actual else None),
+                (str(item.mood_shown)[:200] if item.mood_shown else None),
                 json.dumps(list(item.keywords or []), ensure_ascii=False),
                 item.emotion_valence,
                 item.emotion_arousal,
