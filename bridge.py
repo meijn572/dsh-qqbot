@@ -377,8 +377,33 @@ class Dsh:
 
 # 情绪 / 身体自报标记：整行匹配，连同行尾换行一起吃掉，
 # 免得剥完留下空行把气泡切碎。
-MOOD_RE = re.compile(r"(?m)^[ \t]*\[\[mood:[^\]]*\]\][ \t]*\n?")
-STATE_RE = re.compile(r"(?m)^[ \t]*\[\[state:[^\]]*\]\][ \t]*\n?")
+# 行首允许带一层自称前缀（「我：」「大肥鱼：」）——
+# 主动开口那一路模型有时自己在标记前写了「我：」，不留这个口子就剥不掉。
+_SELF_PREFIX = r"(?:(?:我|大肥鱼|洄)\s*[:：]\s*)?"
+MOOD_RE = re.compile(rf"(?m)^[ \t]*{_SELF_PREFIX}\[\[mood:[^\]]*\]\][ \t]*\n?")
+STATE_RE = re.compile(rf"(?m)^[ \t]*{_SELF_PREFIX}\[\[state:[^\]]*\]\][ \t]*\n?")
+
+
+def strip_self_report(text: str) -> str:
+    """剥掉情绪/身体自报标记，以及行首重复的自称前缀。
+
+    #2873 那次漏了：主动开口那一路拼 L0 时直接用了原文，于是
+      「我：我：[[mood:没什么情绪|照常说话]]
+       我：[[state:无]]」
+    整条进了记忆 —— 没有正文，前缀还叠了两层。
+
+    顺序是先剥前缀再剥标记：前缀可能叠多层（「我：我：」），
+    而标记正则只认一层。
+    """
+    out = str(text or "")
+    # 1) 行首的自称前缀全去掉（可多层）
+    out = re.sub(r"(?m)^[ \t]*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)+", "", out)
+    # 2) 剥标记
+    out = MOOD_RE.sub("", out)
+    out = STATE_RE.sub("", out)
+    # 3) 收掉多余空行
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
 
 
 def sanitize_markdown(text: str) -> str:
@@ -641,10 +666,16 @@ async def persona_fingerprint() -> str:
             node = rel.get(slot)
             if isinstance(node, dict):
                 rel_text[slot] = str(node.get("text") or "")
+    # prompt_version 是手动维护的版本号。
+    # 指纹只算 /persona 的三个字段，但真正进 system 的还有插件代码拼的部分
+    # （人格段的结构、mood/state 协议段、preset 前缀）。
+    # 那些改了这里检测不到，会话就不会轮换 —— 旧会话会一直用旧 prompt。
+    # 所以改完 system prompt 相关代码，把 config 里的 prompt_version +1。
     raw = json.dumps({
         "constitution": str(data.get("constitution") or ""),
         "user_profile": str(data.get("user_profile") or ""),
         "relationship": rel_text,
+        "prompt_version": int(CONFIG.get("prompt_version") or 0),
     }, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -2532,6 +2563,20 @@ async def proactive_say(dsh: Dsh, onebot: OneBot, kind: str, extra: str = "") ->
         text = strip_skip_lines(reply)
     if not text:
         log.info("proactive[%s] 本鱼这次没话说，跳过", kind)
+        return None
+    # 主动开口这一路以前没剥情绪/身体标记 —— #2873 就是这里漏的：
+    #   「我：我：[[mood:没什么情绪|照常说话]]\n我：[[state:无]]」
+    # 进 L0 的是一整条标记、没有正文，「我：」还重复了一次。
+    text = strip_self_report(text)
+    if not text:
+        # 整条都是标记 → 这一轮等于没说话，不发也不记
+        log.info("proactive[%s] 剥掉标记后没有正文，跳过", kind)
+        return None
+    # #2873 还有个「我：我：」：模型在 JSON 的 text 里自己写了「我：」前缀，
+    # 而 add_l0_message 会再加一个。剥掉开头的自称前缀，避免拼成两层。
+    text = re.sub(r"^\s*(?:我|大肥鱼|洄)\s*[:：]\s*", "", text)
+    if not text:
+        log.info("proactive[%s] 只有自称前缀，跳过", kind)
         return None
     if len(text) > 800:
         text = text[:800] + "……"
