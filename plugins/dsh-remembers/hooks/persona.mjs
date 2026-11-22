@@ -13,71 +13,9 @@ export function renderPersona(data, maxChars, proactive, opts = {}) {
     ? String(opts.profileText ?? "").trim()
     : (opts.skipOwner ? "" : String(data?.user_profile ?? "").trim());
 
-  const rules = [];
-  if (proactive) {
-    if (proactive.autoScheduleEnabled && String(proactive.autoSchedulePrompt || "").trim()) {
-      rules.push("[主动找他] " + String(proactive.autoSchedulePrompt).trim());
-    }
-    if (proactive.autoShareEnabled && String(proactive.autoSharePrompt || "").trim()) {
-      rules.push("[主动分享] " + String(proactive.autoSharePrompt).trim());
-    }
-  }
-
-  // 【工具速查】放在铁律里（永不变 → system prompt 缓存友好）
-  rules.push("[工具速查] 发图：find_meme(emotion) → qq_send_image(sources=[完整路径])；"
-    + "学图：learn_meme；派任务：create_task；写便签：write_note；改状态：set_my_activity；"
-    + "约定：remember_agreement(约定)；"
-    + "词库：lexicon_search 查词，learn_word 写新词；"
-    + "刷 B 站：bili_feed / bili_watch(bv) / bili_comment(bv,msg) / bili_run(command,args)；"
-    + "给自己找事：add_my_action；翻日记：read_diary；看活动：read_activities。");
-
-  // 表情包 / 文字颜 / emoji 的频次：从 state 块搬过来的。
-  // 它们原来是每轮往 user 消息里塞的配置，属于「这个人说话的习惯」，
-  // 跟人设一个性质，所以归到【铁律】。
-  if (proactive) {
-    const pick = (raw, dflt) => {
-      const n = Number(raw);
-      return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : dflt;
-    };
-    const freq = (r) => Math.max(1, Math.round(1 / r));
-    const pct = (r) => Math.round(r * 100);
-
-    const memeRate = pick(proactive.memeRate, 0.2);
-    if (memeRate <= 0) {
-      rules.push("表情包：现在设成不发了，别用 find_meme / qq_send_image 发表情。");
-    } else {
-      rules.push(
-        `表情包：大约每 ${freq(memeRate)} 句配一张（${pct(memeRate)}%）。`
-        + "气氛对上了就 find_meme 找一张、用 qq_send_image 发出去；"
-        + "不是每句都要发，没合适的就只说话，别硬凑。",
-      );
-    }
-
-    if (proactive.textStyleEnabled === true) {
-      const kRate = pick(proactive.kaomojiRate, 0.2);
-      if (kRate <= 0) {
-        rules.push("文字颜：现在不用，别加 (￣▽￣) 这类颜文字。");
-      } else {
-        rules.push(
-          `文字颜：大约每 ${freq(kRate)} 句带一个（${pct(kRate)}%）。`
-          + "放在句尾当表情，一次一个，别堆好几个。"
-          + `手感参考：${pickExamples(KAOMOJI_POOL, 3).join("  ")}。`
-          + "颜文字是自己按情绪组合出来的，不是只有这些 —— 别老用同一个，也别照抄。",
-        );
-      }
-
-      const eRate = pick(proactive.emojiRate, 0.2);
-      if (eRate <= 0) {
-        rules.push("emoji：现在不用，别加 😊 这类 Unicode 表情。");
-      } else {
-        rules.push(
-          `emoji：大约每 ${freq(eRate)} 句带一个（${pct(eRate)}%）。一句最多一个，别连串。`
-          + `参考：${pickExamples(EMOJI_POOL, 5).join("")}。`
-          + "按当时情绪自己挑，不是只有这些能用 —— 别总用同样的几个。",
-        );
-      }
-    }
-  }
+  // rules 整段删了 —— 原来装的是工具速查、表情包频率、主动找他/分享，
+  // 现在【铁律】那块已经不输出，这些组装逻辑没人用了。
+  // 主动找他/分享的配置还在 proactive 里，等重新设计再取。
 
   const lines = ['<dsh-remembers source="persona">'];
   // 人格文本由服务端渲染好（/persona 的 text）；拿不到就自己拼。
@@ -93,42 +31,19 @@ export function renderPersona(data, maxChars, proactive, opts = {}) {
       lines.push("");
     }
     if (constitution) {
-      lines.push("以下是你固定的身份与约定。按它来：不要反驳，不要重新确认，也不要说「我记得你告诉过我」。");
+      lines.push("以下是你固定的设定。按它来：不要反驳，不要重新确认，也不要说「我记得你告诉过我」。");
       lines.push("");
       lines.push(constitution.replace(/\s*【L3:\d+】/g, ""));
     }
   }
-  if (rules.length) {
-    lines.push("");
-    lines.push("【铁律】");
-    for (const rule of rules) lines.push("· " + rule);
-  }
-  // ---------- 情绪 / 身体：每轮自报 ----------
-  // 不进 state 块（那块只放「此刻」的事实：在干嘛、身体档位），
-  // 因为情绪是她自己的输出，写进正文后就在会话历史里，下一轮自然看得到。
-  // 这里只给「怎么写」的协议，属于稳定规则，放 system 不破前缀缓存。
-  lines.push("");
-  lines.push("【每轮最后两行】");
-  lines.push("说完话以后，在最后单独写一到两行标记（不进正文、不分气泡）：");
-  lines.push("");
-  lines.push("[[mood:实际情绪|我打算怎么表现]]");
-  lines.push("[[state:困有点]]");
-  lines.push("");
-  lines.push("第一行每轮都写，不得省略。两段用 | 分开：");
-  lines.push("· 前面是实际情绪 —— 你此刻真实的感受，不是你觉得该有的。");
-  lines.push("· 后面是怎么表现 —— 你会不会露出来。可以照实说、压着、反着来、只给一半、放大。");
-  lines.push("  因为这两件常常不一样：心里堵了一下，脸上还装作没事；或者心里其实没什么，");
-  lines.push("  但故意闹他一句。分开写是为了让你有得选，不是要求你照着情绪演。");
-  lines.push("· 确实没什么情绪，就写 [[mood:没什么情绪|照常说话]]。");
-  lines.push("  这是很常见的答案，不是填不出来时的占位。别为了有内容给自己加戏。");
-  lines.push("· 两段里都不要写 | 这个符号。");
-  lines.push("");
-  lines.push("第二行只在身体状态真的变了时才写，用下面这些词，逗号隔开：");
-  lines.push("· 困：精神↑ / 有点困 / 很困 / 撑不住");
-  lines.push("· 欲望：没什么 / 有点上来 / 明显上来");
-  lines.push("  无聊、坐久了、聊得没劲 → 往「困」那边报；看到什么、被勾起 → 往「欲望」那边报。");
-  lines.push("  身体本来就会自己累积（这些我知道），你只需要报「因为刚才发生的事，多了一点或少了一点」。");
-  lines.push("  没变化就不写这一行。");
+  // 【铁律】整块删掉了。
+  // 里面原本三样：
+  //   工具速查       和工具自己的 description 重复，模型看得到 schema
+  //   表情包频率     属于人格内容，不该在代码里硬拼
+  //   主动找他/分享  配置驱动，等重新设计时一起做
+  //
+  // 情绪/身体的标记协议也不在这里了：它是接口约定，
+  // 和 [[meme:...]] 同类，写进了 workspace 的 AGENTS.md。
 
   if (opts.footer) {
     lines.push("");
@@ -159,31 +74,6 @@ export function renderProfile(items) {  const lines = items.map((item) => {
     ...lines,
     "</dsh-remembers>",
   ].join("\n");
-}
-
-const KAOMOJI_POOL = [
-  "╰(*°▽°*)╯", "(´-ω-`)", "(￣▽￣)", "(｡•́︿•̀｡)", "(￣ω￣)",
-  "(・_・;)", "(⊙_⊙)", "(๑•̀ㅂ•́)و✧", "(￣ー￣)", "(*´∀`)~♥",
-  "(´；ω；`)", "( ˘ω˘ )", "(๑>ᴗ<๑)", "(¬‿¬)", "(°ロ°)",
-  "(￣^￣)ゞ", "(´・ω・`)", "^_^;", "ヽ(°〇°)ﾉ", "(｡ŏ_ŏ)",
-  "(=ﾟωﾟ)ﾉ", "(´,,•ω•,,)", "(・∀・)", "(￣ε￣)", "(๑¯ω¯๑)",
-];
-
-const EMOJI_POOL = [
-  "😆", "😂", "🎉", "✨", "🥳", "😊", "😴", "🥱", "💤", "😪",
-  "😑", "🙃", "💀", "🤷", "🥰", "😳", "🫶", "❤️", "😤", "😠",
-  "🙄", "😾", "😲", "😱", "🤯", "🐟", "🌙", "☕", "🍚", "🐋",
-  "🫠", "😮‍💨", "🥲", "😏", "🫥", "😵‍💫", "🤔", "👀", "🔥", "💧",
-];
-
-/** 从池子里随机抽 n 个。 */
-function pickExamples(pool, n) {
-  const a = pool.slice();
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a.slice(0, n);
 }
 
 /** 渲染「当前这个人是谁」——只在对方面前注入，别人的画像绝不出现。 */
