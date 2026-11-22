@@ -674,6 +674,34 @@ def set_state(chat_key: str, sid: str, seq: int | None = None,
     save_session_scope(chat_key, current["sid"])
 
 
+# 哪些文件参与拼 system prompt。
+# app.mjs 里有 SELF_REPORT（mood/state 协议段）、persona.mjs 拼人格正文、
+# state.mjs 拼每轮状态块。这三个一改，提示词就变了。
+_PROMPT_CODE_FILES = (
+    "app.mjs",
+    "hooks/persona.mjs",
+    "hooks/state.mjs",
+)
+
+
+def prompt_code_sig() -> str:
+    """构建 system prompt 的插件代码签名。
+
+    system prompt 在会话建立时固定，改提示词不影响旧会话 ——
+    所以这些文件一变，就得让指纹变化、换新会话，否则改了半天她看不到。
+    用 大小+mtime 就够（内容变了 mtime 一定变），比读全文便宜。
+    """
+    base = DSH_HOME / "profiles" / "qqbot2" / "node_modules" / "dsh-remembers"
+    parts = []
+    for rel in _PROMPT_CODE_FILES:
+        try:
+            st = (base / rel).stat()
+        except OSError:
+            continue
+        parts.append(f"{rel}:{st.st_size}:{int(st.st_mtime)}")
+    return "|".join(parts)
+
+
 async def persona_fingerprint() -> str:
     """人格指纹：变了就必须换会话。
 
@@ -697,16 +725,20 @@ async def persona_fingerprint() -> str:
             node = rel.get(slot)
             if isinstance(node, dict):
                 rel_text[slot] = str(node.get("text") or "")
-    # prompt_version 是手动维护的版本号。
-    # 指纹只算 /persona 的三个字段，但真正进 system 的还有插件代码拼的部分
-    # （人格段的结构、mood/state 协议段、preset 前缀）。
-    # 那些改了这里检测不到，会话就不会轮换 —— 旧会话会一直用旧 prompt。
-    # 所以改完 system prompt 相关代码，把 config 里的 prompt_version +1。
+    # 真正进 system prompt 的有三块：
+    #   一、/persona 的 constitution / user_profile / relationship  ← 上面三个字段
+    #   二、插件代码里拼的（mood/state 协议段、人格段结构）          ← prompt_code
+    #   三、preset 的前缀                                            ← prompt_version
+    # 以前只有第一块进指纹，改了协议段会话不会轮换，旧会话一直用旧提示词。
+    # 现在二、三都算进来；prompt_version 留着当手动总开关。
     raw = json.dumps({
         "constitution": str(data.get("constitution") or ""),
         "user_profile": str(data.get("user_profile") or ""),
         "relationship": rel_text,
         "prompt_version": int(CONFIG.get("prompt_version") or 0),
+        # 插件代码里的提示词文本（协议段/人格段/状态块）。
+        # 这些改了必须换会话，否则旧会话一直用旧 prompt。
+        "prompt_code": prompt_code_sig(),
     }, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
