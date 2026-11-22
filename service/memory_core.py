@@ -476,7 +476,8 @@ class MemoryStore:
         sql = ("SELECT id, tier, text, summary, tags, source_ids, source_status, "
                "thread_status, thread_title, thread_aliases, thread_opened_at, thread_last_seen_at, thread_closed_at, "
                "stale_at, relationship_impact, insight_target, behavior_relevant, "
-               "emotion_label, emotion_valence, emotion_arousal, ask_him, "
+               "emotion_label, mood_actual, mood_shown, "
+               "emotion_valence, emotion_arousal, ask_him, "
                "source_activity_id, "
                "memorability, dominant, last_recalled_at, active_until, recall_count, stability_days, "
                "confidence, expires_at, l2_status, promoted_to, ts, half_life_days FROM memory")
@@ -521,6 +522,10 @@ class MemoryStore:
                 "insight_target": str(r["insight_target"] or ""),
             "behavior_relevant": int(r["behavior_relevant"] or 0),
                 "emotion_label": str(r["emotion_label"] or ""),
+                # 她自己每轮报的情绪（只有 L0 有）。
+                # emotion_label 是 L1 抽的标签，这两个是当场写的 —— 面板要分开显示。
+                "mood_actual": str(r["mood_actual"] or ""),
+                "mood_shown": str(r["mood_shown"] or ""),
                 "emotion_valence": float(r["emotion_valence"]) if r["emotion_valence"] is not None else None,
                 "emotion_arousal": float(r["emotion_arousal"]) if r["emotion_arousal"] is not None else None,
                 "ask_him": str(r["ask_him"] or ""),

@@ -1,0 +1,27 @@
+/* ---- 记忆列表：L0 的情绪条 ---------------------------------------------
+   两轮调整：
+     一版   底色和卡片同色，字糊了
+     二版   修了底色，但字号 12.5 比正文 13.5 还小 ——
+            它是个小标题，比正文小看起来像脚注，不像标题
+
+   这一版：
+     · 「情绪」标签 13px、比正文略小但用字重补回来
+     · 两段内容 14px，比正文大一点 —— 它是这段的注解，不是附属
+     · 颜色再提亮一档，尤其正文（现在 #d6dee6，偏灰）
+*/
+
+.moodline{display:flex;align-items:baseline;gap:8px;margin-top:7px;
+  padding:7px 12px;
+  border-left:2px solid #b07a5a;
+  background:#1e2630;
+  border-radius:0 7px 7px 0;
+  line-height:1.6}
+.moodline .k{color:#93a0ae;flex:none;font-size:13px;font-weight:600;letter-spacing:.5px}
+.moodline .a{color:#f2f7fb;font-size:14px}       /* 实际情绪 */
+.moodline .arrow{color:#7d8b99;flex:none;font-size:13px}
+.moodline .s{color:#c4d1de;font-size:14px}       /* 表现 */
+
+.moodline.empty{display:none}
+
+/* 正文：原来 #d6dee6 在深底上偏灰，提一档到更接近白 */
+.mem-content{color:#e3eaf1;line-height:1.75}

@@ -95,14 +95,24 @@ function renderMem(){
     const memo=it.type==='L3'?`<div class="mut" style="margin-top:3px">难忘 ${it.memorability!=null?(Number(it.memorability)*100).toFixed(0)+'%':'—'}${it.dominant&&it.dominant!=='none'?`（${esc(DOMINANT_LABEL[it.dominant]||it.dominant)}）`:''}${it.stability_days?(' · 稳定 '+Math.round(Number(it.stability_days))+' 天'):''}${it.recall_count?(' · 召回 '+it.recall_count+' 次'):''}${it.active_until&&Number(it.active_until)>Date.now()/1000?(' · 活跃至 '+fmtUntil(it.active_until)):''}</div>`:'';
     const ik=insightKindLabel(it.insight_target);
     const insight=ik?`<div class="mut" style="margin-top:3px">感悟类型：${esc(ik)}</div>`:'';
-    // 情绪标签只留一个词。情绪本身写在正文里，这里只是给个可扫的记号。
-    const emo=it.emotion_label?`<span class="badge" style="background:#1f6feb;color:#fff">${esc(it.emotion_label)}</span> `:'';
+    // 情绪：L0 用她自己报的（mood_actual / mood_shown），其它层还是 L1 抽的标签。
+    // 两段分开显示 —— 实际情绪和怎么表现的常常不一样，那个差别才是重点。
+    const emo = it.mood_actual
+      ? `<div class="moodline"><span class="k">情绪</span>`
+        + `<span class="a">${esc(it.mood_actual)}</span>`
+        + (it.mood_shown
+          ? `<span class="arrow">→</span><span class="s">${esc(it.mood_shown)}</span>`
+          : '')
+        + `</div>`
+      : (it.emotion_label
+        ? `<span class="badge" style="background:#1f6feb;color:#fff">${esc(it.emotion_label)}</span> `
+        : '');
     const id=Number(it.id)||0;
     const editing=window.__memEdit===id;
     // L3 的操作收进一个下拉，不再并排两个按钮
     const ops=it.type==='L3'&&id?`<span style="float:right"><select onchange="memAction(${id},this.value);this.value=''" style="background:#0b0f13;border:1px solid #232a33;color:#8b949e;border-radius:6px;padding:2px 4px;font-size:12px"><option value="">操作…</option><option value="edit">改字</option><option value="open">标 open</option><option value="dormant">标 dormant</option><option value="standalone">标 standalone</option><option value="closed">标 closed</option></select></span>`:'';
-    const content=editing?`<div style="margin-top:6px"><textarea id="memEditText" style="width:100%;height:160px;background:#0b0f13;border:1px solid #232a33;color:#e6edf3;border-radius:8px;padding:10px;font-size:13px;line-height:1.6">${esc(it.content)}</textarea><div style="margin-top:6px"><button onclick="saveMemText(${id})">保存</button> <button onclick="cancelMemText()">取消</button></div></div>`:`<div style="margin-top:3px">${esc(it.content)}</div>`;
-    h+=`<div id="mem-${id}" style="margin:8px 0;border-bottom:1px solid #1e252e;padding-bottom:8px"><span class="badge ok">${esc(MEM_TIER_LABEL[it.type]||it.type)}</span> ${emo}${status} ${stale}${title}<span class="mut">${esc(t)}</span>${ops}${content}${memo}${insight}${l2}<div style="margin-top:3px">${src}</div></div>`;
+    const content=editing?`<div style="margin-top:6px"><textarea id="memEditText" style="width:100%;height:160px;background:#0b0f13;border:1px solid #232a33;color:#e6edf3;border-radius:8px;padding:10px;font-size:13px;line-height:1.6">${esc(it.content)}</textarea><div style="margin-top:6px"><button onclick="saveMemText(${id})">保存</button> <button onclick="cancelMemText()">取消</button></div></div>`:`<div class="mem-content" style="margin-top:3px">${esc(it.content)}</div>`;
+    h+=`<div id="mem-${id}" style="margin:8px 0;border-bottom:1px solid #1e252e;padding-bottom:8px"><span class="badge ok">${esc(MEM_TIER_LABEL[it.type]||it.type)}</span> ${status} ${stale}${title}<span class="mut">${esc(t)}</span>${ops}${content}${emo}${memo}${insight}${l2}<div style="margin-top:3px">${src}</div></div>`;
   }
   const statusRow=document.getElementById('memstatus');
   if(statusRow) statusRow.style.display=memTier==='L3'?'block':'none';

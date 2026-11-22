@@ -569,6 +569,9 @@ def memory_payload(per_tier: int = 150) -> dict:
             "insight_target": str(item.get("insight_target") or ""),
             # 只回标签一个词；valence / arousal 那两个不回来了（没人读）
             "emotion_label": str(item.get("emotion_label") or ""),
+            # 她自己每轮报的情绪。emotion_label 是 L1 抽的标签，这个是当场写的。
+            "mood_actual": str(item.get("mood_actual") or ""),
+            "mood_shown": str(item.get("mood_shown") or ""),
             "memorability": item.get("memorability"),
             "dominant": str(item.get("dominant") or ""),
             "last_recalled_at": item.get("last_recalled_at") or "",
