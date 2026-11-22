@@ -90,7 +90,13 @@ if (-not (Get-NetTCPConnection -LocalPort $cmemPort -State Listen -ErrorAction S
     # 都是「看起来在跑、其实没照配置走」那类问题。
     $env:DSH_HOME = $dshHome
     $env:CMEM_MAIN_CONFIG = "$botDir\config.json"
-    Start-Process -FilePath $svcPy -ArgumentList "$svcDir\server.py" -WorkingDirectory $svcDir `
+    # 直接跑仓库里的代码，不跑 $svcDir 那份拷贝。
+    # 那份拷贝要靠手工同步，忘了就一直在跑旧代码 —— 实际已经踩过两次
+    # （server.py 的 last_seen_at、extractor.py 的 insight_target，
+    # 仓库里"修好了"，线上一直是旧的）。
+    # venv 仍然用 $svcDir 里的，数据/配置/密钥都走环境变量。
+    $svcCode = Join-Path $botDir "service"
+    Start-Process -FilePath $svcPy -ArgumentList "$svcCode\server.py" -WorkingDirectory $svcCode `
         -RedirectStandardOutput "$svcData\cmem.out" `
         -RedirectStandardError "$svcData\cmem.err" -WindowStyle Hidden
     Start-Sleep -Seconds 5
