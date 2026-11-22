@@ -163,6 +163,17 @@ def turn_end(store, lock, gate, embedder, body: dict) -> dict:
             mood_actual=(str(body.get("mood_actual") or "")[:200] or None),
             mood_shown=(str(body.get("mood_shown") or "")[:200] or None),
         ))
+        # 身体轴：把这轮的 [[state:...]] 折进数值。
+        # 基线漂移在 store.apply_body 里先算，再叠她报的增量。
+        state_text = str(body.get("state_text") or "").strip()
+        if state_text:
+            try:
+                got = store.apply_body(state_text)
+                _log({"event": "body", "seen": got.get("seen"),
+                      "fatigue": round(got.get("fatigue") or 0, 3),
+                      "level": got.get("level")})
+            except Exception as exc:  # noqa: BLE001
+                _log({"event": "body_error", "error": str(exc)[:200]})
     _log({
         "event": "turn_end",
         "session": body.get("session") or "",

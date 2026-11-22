@@ -179,7 +179,12 @@ CREATE TABLE IF NOT EXISTS state (
   game_score       INTEGER NOT NULL DEFAULT 0,
   game_plays       INTEGER NOT NULL DEFAULT 0,
   chat_since_wake  INTEGER NOT NULL DEFAULT 0,
-  interaction_count REAL NOT NULL DEFAULT 0
+  interaction_count REAL,
+  fatigue      REAL DEFAULT 0,       -- 困倦 0~1（代码算基线 + 她报的增量）
+  arousal_d    REAL DEFAULT 0,       -- 欲望 0~1
+  body_ts      REAL DEFAULT 0,       -- 上次算基线的时间
+  body_report_ts REAL DEFAULT 0,     -- 上次她报身体状态的时间
+  body_levels  TEXT DEFAULT '{}'     -- 上次各轴的档位，判断「是不是同一档」 NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO state(id) VALUES (1);
 

@@ -1790,6 +1790,7 @@ class MemoryStore:
                 "mood": "normal", "mood_updated": 0.0,
                 "last_interaction": 0.0,
                 "dnd_start": 23, "dnd_end": 8,
+                "fatigue": 0.0, "arousal_d": 0.0, "body_ts": 0.0,
                 "relationship": self.get_relationship(),
             }
         data = {
@@ -1807,6 +1808,12 @@ class MemoryStore:
             "arousal": float(row["arousal"] or 0.5),
             "chat_since_wake": int(row["chat_since_wake"] or 0),
             "interaction_count": float(row["interaction_count"] or 0.0),
+            # 身体轴：困倦 / 欲望，0~1。代码算基线，她报增量。
+            "fatigue": float(row["fatigue"] or 0.0),
+            "arousal_d": float(row["arousal_d"] or 0.0),
+            "body_ts": float(row["body_ts"] or 0.0),
+            "body_report_ts": float(row["body_report_ts"] or 0.0),
+            "body_levels": str(row["body_levels"] or "{}"),
         }
         data["relationship"] = self.get_relationship()
         return data
@@ -1922,6 +1929,51 @@ class MemoryStore:
             relationship=str(summary or "")[:5000],
         )
         return self.get_relationship()
+
+    def apply_body(self, state_text: str = "", now: float | None = None) -> dict:
+        """把这轮的 [[state:...]] 折进身体数值，返回新的三项。
+
+        顺序很重要：先算基线漂移，再叠她报的增量。
+        反过来也行，但先漂移更符合直觉 —— 时间过去是客观的，
+        她报的是「在这之上多了一点」。
+        """
+        import body_state as _body
+
+        now = float(now if now is not None else time.time())
+        cur = self.get_state()
+        fatigue = float(cur.get("fatigue") or 0.0)
+        arousal = float(cur.get("arousal_d") or 0.0)
+        last = float(cur.get("body_ts") or 0.0)
+
+        last_report = float(cur.get("body_report_ts") or 0.0)
+        # 上次各轴的档位，用来判断「还是同一档吗」。
+        # 同一档重复报只轻微推动 —— 她连说十次「有点困」不该等于「撑不住」。
+        try:
+            prev_levels = json.loads(cur.get("body_levels") or "{}")
+            if not isinstance(prev_levels, dict):
+                prev_levels = {}
+        except Exception:  # noqa: BLE001
+            prev_levels = {}
+
+        fatigue = _body.drift(fatigue, last, now)
+        fatigue, arousal, seen = _body.apply_state_text(
+            fatigue, arousal, state_text,
+            last_report=last_report, now=now, prev_levels=prev_levels)
+
+        self.conn.execute(
+            "UPDATE state SET fatigue=?, arousal_d=?, body_ts=?, body_report_ts=?, "
+            "body_levels=? WHERE id=1",
+            (fatigue, arousal, now, now if seen else last_report,
+             json.dumps(prev_levels, ensure_ascii=False)),
+        )
+        self.conn.commit()
+        return {
+            "fatigue": fatigue,
+            "arousal_d": arousal,
+            "body_ts": now,
+            "seen": seen,
+            "level": _body.fatigue_level(fatigue),
+        }
 
     def bump_interaction(self, delta: float = 1.0) -> float:
         cur = self.get_state()

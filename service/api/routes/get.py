@@ -1,6 +1,25 @@
 """GET 路由逻辑：只做协议适配，返回是否已处理。"""
 from __future__ import annotations
 
+
+def _body_line(st: dict) -> str:
+    """把身体数值反查成一句人话。给模型看的是档位，不是数字。"""
+    try:
+        import body_state as _b
+    except Exception:  # noqa: BLE001
+        return ""
+    fatigue = float(st.get("fatigue") or 0.0)
+    arousal = float(st.get("arousal_d") or 0.0)
+    last = float(st.get("last_interaction") or 0.0)
+    awake = 0.0
+    if last > 0:
+        import time as _t
+        awake = max(0.0, (_t.time() - last) / 3600.0)
+    # 没漂过（body_ts=0）就先漂一遍，不然第一次显示永远是 0
+    if float(st.get("body_ts") or 0) == 0 and fatigue <= 0:
+        return ""
+    return _b.describe(fatigue, arousal, awake)
+
 from pathlib import Path
 
 import time
@@ -150,6 +169,9 @@ def handle_get(handler, path: str, query: dict, store) -> bool:
                         str(((st.get("relationship") or {}).get("summary") or ""))),
                     "activity": f"你在：{str(st.get('activity') or '').strip()}。"
                                 if str(st.get("activity") or "").strip() else "",
+                    # 身体轴：只给档位不给数字。
+                    # 用户要求的 —— 看到 0.7 她会拿它造句，不会真的困。
+                    "body": _body_line(st),
                 }
             except Exception:  # noqa: BLE001
                 st["render"] = {}
