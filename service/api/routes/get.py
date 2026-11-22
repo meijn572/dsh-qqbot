@@ -20,15 +20,12 @@ def _body_line(st: dict) -> str:
         return ""
     fatigue = float(st.get("fatigue") or 0.0)
     arousal = float(st.get("arousal_d") or 0.0)
-    last = float(st.get("last_interaction") or 0.0)
-    awake = 0.0
-    if last > 0:
-        import time as _t
-        awake = max(0.0, (_t.time() - last) / 3600.0)
-    # 没漂过（body_ts=0）就先漂一遍，不然第一次显示永远是 0
+    # 没漂过（body_ts=0）就先不显示，不然第一次永远是一句「精神」
     if float(st.get("body_ts") or 0) == 0 and fatigue <= 0:
         return ""
-    return _b.describe(fatigue, arousal, awake)
+    # 原来还传 awake（上次互动到现在的小时数），但那个不是「醒来多久」，
+    # 拿去当「醒了 N 小时」是在说假话。删掉，疲劳值本身已经含时间因素。
+    return _b.describe(fatigue, arousal)
 
 from pathlib import Path
 

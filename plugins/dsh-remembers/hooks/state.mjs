@@ -36,7 +36,16 @@ export function renderState(state, prev, proactive, thinkCn) {
   // 写便签的能力由工具描述负责（write_note 自己的说明就够了），
   // 不需要每轮在 user 消息里再提醒一遍。
 
-  // ---------- 4. 在干嘛（变了才加） ----------
+  // ---------- 4. 身体（每轮都带） ----------
+  // 档位词和服务端 /state 的 render.body 同源，也和她要报的增量词同根，
+  // 所以她看到「有点困」就知道该往「比刚才困点」那边报。
+  //
+  // 每轮都塞而不去重：困倦和性欲一直在漂，跨档之前不提醒她就不知道自己变了。
+  // 用户原话——先每轮都带，觉得引导太明显再改去重。
+  const body = String(rnd.body || "").trim();
+  if (body) blocks.push(body);
+
+  // ---------- 5. 在干嘛（变了才加） ----------
   const act = String(state.activity || "").trim();
   if (act) {
     const actHash = hash(act);

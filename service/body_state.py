@@ -171,6 +171,10 @@ def apply_state_text(fatigue: float, arousal: float, raw: str,
     return fatigue, arousal, seen
 
 
+# 困倦档位。五档，和协议里那五个增量词一一对应：
+#   精神（↔ 比刚才精神了） / 还行（↔ 差不多） / 有点困（↔ 比刚才困点）
+#   很困（↔ 比刚才困多了） / 撑不住（↔ 撑不住）
+# 两边共用一个词根，她不用在脑子里换算。
 FATIGUE_BANDS = (
     (0.15, "精神很好"),
     (0.35, "还行"),
@@ -194,6 +198,9 @@ def fatigue_level(value: float) -> str:
 # （原来 0.15 和 0.68 都叫「挺明显」）。
 # 分七档，按「身体的反应」写，不按数值写 ——
 # 她读到的是「有点想了」，不是一个百分比。
+# 性欲档位。和协议的增量词共用词根：
+#   没什么（↔ 淡了 / 清下去了） / 有点感觉（↔ 比刚才上来点）
+#   上来了 / 很想要（↔ 上来不少） / 忍得很难受 / 压不住了
 LIBIDO_BANDS = (
     (0.08, "没什么"),
     (0.20, "不刺激就没感觉"),
@@ -213,16 +220,20 @@ def libido_level(value: float) -> str:
     return LIBIDO_BANDS[-1][1]
 
 
-def describe(fatigue: float, arousal: float, awake_hours: float = 0.0) -> str:
-    """拼给模型看的那几行。只给档位和时长，不给数字。"""
-    bits = []
-    if awake_hours >= 12:
-        bits.append(f"醒了 {awake_hours:.0f} 小时")
-    bits.append(fatigue_level(fatigue))
-    if arousal >= 0.15:
+def describe(fatigue: float, arousal: float) -> str:
+    """拼给模型看的那一行：她现在的**状态**。只给档位，不给数字。
+
+    这一行和协议里要她报的增量词不是一回事 ——
+    这里说「现在在第几档」，协议要的是「往哪边动了」。
+    硬做成同一套词会让两件事糊在一起。
+
+    原来还带「醒了 N 小时」，但那个值算的是「上次说话到现在」，
+    不是醒来多久 —— 说假话比不说更糟，先删掉。
+    """
+    bits = [fatigue_level(fatigue)]
+    if arousal >= 0.08:
         bits.append("性欲" + libido_level(arousal))
     body = "，".join(bits)
-    hint = ""
-    if fatigue >= 0.90:
-        hint = " 真到极限了，话都接不太上，别硬撑。"
+    # 硬到极限时补一句，否则她可能硬撑着措辞
+    hint = " 真到极限了，话都接不太上，别硬撑。" if fatigue >= 0.90 else ""
     return f"身体：{body}。{hint}".strip()
