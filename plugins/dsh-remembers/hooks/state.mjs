@@ -4,31 +4,6 @@ function hash(text) {
   return createHash("sha256").update(String(text)).digest("hex").slice(0, 16);
 }
 
-const KAOMOJI_POOL = [
-  "╰(*°▽°*)╯", "(´-ω-`)", "(￣▽￣)", "(｡•́︿•̀｡)", "(￣ω￣)",
-  "(・_・;)", "(⊙_⊙)", "(๑•̀ㅂ•́)و✧", "(￣ー￣)", "(*´∀`)~♥",
-  "(´；ω；`)", "( ˘ω˘ )", "(๑>ᴗ<๑)", "(¬‿¬)", "(°ロ°)",
-  "(￣^￣)ゞ", "(´・ω・`)", "^_^;", "ヽ(°〇°)ﾉ", "(｡ŏ_ŏ)",
-  "(=ﾟωﾟ)ﾉ", "(´,,•ω•,,)", "(・∀・)", "(￣ε￣)", "(๑¯ω¯๑)",
-];
-
-const EMOJI_POOL = [
-  "😆", "😂", "🎉", "✨", "🥳", "😊", "😴", "🥱", "💤", "😪",
-  "😑", "🙃", "💀", "🤷", "🥰", "😳", "🫶", "❤️", "😤", "😠",
-  "🙄", "😾", "😲", "😱", "🤯", "🐟", "🌙", "☕", "🍚", "🐋",
-  "🫠", "😮‍💨", "🥲", "😏", "🫥", "😵‍💫", "🤔", "👀", "🔥", "💧",
-];
-
-/** 从池子里随机抽 n 个。 */
-function pickExamples(pool, n) {
-  const a = pool.slice();
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a.slice(0, n);
-}
-
 export function renderState(state, prev, proactive, thinkCn) {
   if (!state) return { text: "", hashes: prev || {} };
   const hashes = { ...(prev || {}) };
@@ -36,21 +11,16 @@ export function renderState(state, prev, proactive, thinkCn) {
 
   // ---------- 1. 时间（每轮，中文） ----------
   const now = new Date();
-  const WK = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-  const hh = now.getHours();
-  const mi = String(now.getMinutes()).padStart(2, "0");
-  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${WK[now.getDay()]} ${hh}:${mi}`;
-  const phase = hh < 5 ? "凌晨" : hh < 8 ? "清早" : hh < 11 ? "上午" : hh < 13 ? "中午" : hh < 17 ? "下午" : hh < 19 ? "傍晚" : hh < 22 ? "晚上" : "深夜";
-  // 状态块文本由服务端 render.py 给，拿不到才自己拼
+  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const rnd = state.render || {};
-  blocks.push(rnd.time || `现在是 ${dateStr}（${phase}）。`);
 
-  // ---------- 2. 困意（按档位变） ----------
-  const sleepy = rnd.sleepy !== undefined
-    ? String(rnd.sleepy || "")
-    : (hh >= 23 || hh < 6 ? "你现在困得眼睛都睁不开了，回话短一点、慢一点，别硬撑。"
-       : hh >= 21 ? "有点困了，说话懒一点。" : "");
-  if (sleepy) blocks.push(sleepy);
+  // ---------- 1. 时间：不塞 ----------
+  // dsh-time-context 插件每轮已经在 user 消息里注入带时区的时间，
+  // 还带「距上一条消息过了多久」，比这里拼的更全。再塞一条是重复。
+
+  // ---------- 2. 困意：不塞 ----------
+  // 原来是按小时猜的（23 点后就说"困得睁不开眼"）。
+  // 那是钟表的感觉，不是她的。真困不困，她自己从对话里能感觉到。
 
   // ---------- 3.5 还没完的事 ----------
   // 这里原来每轮无条件把最多 8 条 open 事件的标题摆进上下文。
@@ -61,12 +31,10 @@ export function renderState(state, prev, proactive, thinkCn) {
   // 所以这一块不再无条件注入。rnd.open_threads 服务端还会给，
   // 但只有主动开口那类场景才用得上，不该每轮塞。
 
-  // ---------- 3.6 小本子：每天轻轻提一句 ----------
-  const noteHint = `notebook-${dateStr.slice(0, 10)}`;
-  if (hashes.notebookHint !== noteHint) {
-    hashes.notebookHint = noteHint;
-    blocks.push("有想记下来的，就写一句便签。");
-  }
+  // ---------- 3.6 小本子提示：不塞 ----------
+  // 「有想记下来的，就写一句便签」是行为指令。
+  // 写便签的能力由工具描述负责（write_note 自己的说明就够了），
+  // 不需要每轮在 user 消息里再提醒一遍。
 
   // ---------- 4. 在干嘛（变了才加） ----------
   const act = String(state.activity || "").trim();
@@ -85,62 +53,13 @@ export function renderState(state, prev, proactive, thinkCn) {
   // 原来这里走的是 /state 的 relationship.summary —— 那份读的是 diary 表最后一条，
   // 日记停写后就冻在 11-15，和人格里的那份还可能不一致。
 
-  // ---------- 7.5 思考链语言（每轮都提醒） ----------
-  // 系统提示词里那条权重不够（实测模型照旧英文推理），所以每轮在消息里再钉一次。
-  if (thinkCn) {
-    blocks.push("思考链（reasoning）用中文写。别用英文推理。");
-  }
+  // ---------- 7.5 思考链语言：删 ----------
+  // 原来是 if (thinkCn) —— 但调用方 renderState(..., false) 永远传 false，
+  // 这段从上线起就没生效过。留着只会让人以为它在起作用。
 
-  // ---------- 8. 表情包频率（每轮都带） ----------
-  // 这是行为指令，只在变化时塞一次的话她过几轮就忘了，所以不做 hash 去重。
-  // 一行几十字，比"她不发表情包"划算。
-  {
-    const raw = Number(proactive?.memeRate);
-    const rate = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0.2;
-    if (rate <= 0) {
-      blocks.push("表情包：现在设成不发了，别用 find_meme / qq_send_image 发表情。");
-    } else {
-      const every = Math.max(1, Math.round(1 / rate));
-      blocks.push(
-        `表情包：现在大约每 ${every} 句配一张（${Math.round(rate * 100)}%）。`
-        + "气氛对上了就 find_meme 找一张、用 qq_send_image 发出去；"
-        + "不是每句都要发，没合适的就只说话，别硬凑。",
-      );
-    }
-  }
-
-  // ---------- 9. 文字颜 / emoji（每轮都带，但只在总开关打开时才说话） ----------
-  // 总开关关着就一个字都不注入 —— 默认不干预，让她按人格本来怎么说话就怎么说话。
-  if (proactive?.textStyleEnabled === true) {
-    const pct = (r) => Math.round(r * 100);
-    const freq = (r) => Math.max(1, Math.round(1 / r));
-    const pick = (raw, dflt) => {
-      const n = Number(raw);
-      return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : dflt;
-    };
-
-    const kRate = pick(proactive?.kaomojiRate, 0.2);
-    if (kRate <= 0) {
-      blocks.push("文字颜：现在不用，别加 (￣▽￣) 这类颜文字。");
-    } else {
-      blocks.push(
-        `文字颜：大约每 ${freq(kRate)} 句带一个（${pct(kRate)}%）。放在句尾当表情，一次一个，别堆好几个。`
-        + `这轮给你几个手感参考：${pickExamples(KAOMOJI_POOL, 3).join("  ")}`
-        + "。颜文字是自己按情绪组合出来的，不是只有这些 —— 别老用同一个，也别照抄。",
-      );
-    }
-
-    const eRate = pick(proactive?.emojiRate, 0.2);
-    if (eRate <= 0) {
-      blocks.push("emoji：现在不用，别加 😊 这类 Unicode 表情。");
-    } else {
-      blocks.push(
-        `emoji：大约每 ${freq(eRate)} 句带一个（${pct(eRate)}%）。一句最多一个，别连串。`
-        + `这轮给你几个参考：${pickExamples(EMOJI_POOL, 5).join("")}`
-        + "。按当时情绪自己挑，不是只有这些能用 —— 别总用同样的几个。",
-      );
-    }
-  }
+  // ---------- 8/9. 表情包频率、文字颜、emoji：搬去人格段 ----------
+  // 这三条是配置（"大约每 N 句配一张"），性质和人设一样稳定，
+  // 不该每轮伪装成用户消息。现在在 persona.mjs 的【铁律】里。
 
   if (!blocks.length) return { text: "", hashes };
   return {

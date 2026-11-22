@@ -132,11 +132,16 @@ def handle_get(handler, path: str, query: dict, store) -> bool:
             st["activity"] = store.current_activity(hour)
             # 渲染收到服务端：各块文本由这里给，state.mjs 只管挑选和去重
             try:
-                from render import (render_time_block, render_sleepy_block,
-                                    render_relationship)
+                from render import render_relationship
                 st["render"] = {
-                    "time": render_time_block(time.time()),
-                    "sleepy": render_sleepy_block(hour if hour is not None else time.localtime().tm_hour),
+                    # time / sleepy 不再给：
+                    #   时间由宿主 dsh-time-context 每轮注入（带时区、带
+                    #   「距上一条消息过了多久」），比这里拼的更全；
+                    #   困意是按小时猜的，不是她的感觉。
+                    # render_time_block / render_sleepy_block 留在 render.py 没删，
+                    # 主动开口那类场景可能还要用。
+                    "time": "",
+                    "sleepy": "",
                     # 「还没完的事」不再每轮塞进上下文。
                     # 摆一整天那几件事，聊什么都往那儿拐 —— 论文就是这么冒出来的。
                     # open 事件本来就在 /hook/pre-step 的召回范围里，聊到才出来。

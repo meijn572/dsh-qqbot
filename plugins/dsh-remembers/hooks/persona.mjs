@@ -31,6 +31,54 @@ export function renderPersona(data, maxChars, proactive, opts = {}) {
     + "刷 B 站：bili_feed / bili_watch(bv) / bili_comment(bv,msg) / bili_run(command,args)；"
     + "给自己找事：add_my_action；翻日记：read_diary；看活动：read_activities。");
 
+  // 表情包 / 文字颜 / emoji 的频次：从 state 块搬过来的。
+  // 它们原来是每轮往 user 消息里塞的配置，属于「这个人说话的习惯」，
+  // 跟人设一个性质，所以归到【铁律】。
+  if (proactive) {
+    const pick = (raw, dflt) => {
+      const n = Number(raw);
+      return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : dflt;
+    };
+    const freq = (r) => Math.max(1, Math.round(1 / r));
+    const pct = (r) => Math.round(r * 100);
+
+    const memeRate = pick(proactive.memeRate, 0.2);
+    if (memeRate <= 0) {
+      rules.push("表情包：现在设成不发了，别用 find_meme / qq_send_image 发表情。");
+    } else {
+      rules.push(
+        `表情包：大约每 ${freq(memeRate)} 句配一张（${pct(memeRate)}%）。`
+        + "气氛对上了就 find_meme 找一张、用 qq_send_image 发出去；"
+        + "不是每句都要发，没合适的就只说话，别硬凑。",
+      );
+    }
+
+    if (proactive.textStyleEnabled === true) {
+      const kRate = pick(proactive.kaomojiRate, 0.2);
+      if (kRate <= 0) {
+        rules.push("文字颜：现在不用，别加 (￣▽￣) 这类颜文字。");
+      } else {
+        rules.push(
+          `文字颜：大约每 ${freq(kRate)} 句带一个（${pct(kRate)}%）。`
+          + "放在句尾当表情，一次一个，别堆好几个。"
+          + `手感参考：${pickExamples(KAOMOJI_POOL, 3).join("  ")}。`
+          + "颜文字是自己按情绪组合出来的，不是只有这些 —— 别老用同一个，也别照抄。",
+        );
+      }
+
+      const eRate = pick(proactive.emojiRate, 0.2);
+      if (eRate <= 0) {
+        rules.push("emoji：现在不用，别加 😊 这类 Unicode 表情。");
+      } else {
+        rules.push(
+          `emoji：大约每 ${freq(eRate)} 句带一个（${pct(eRate)}%）。一句最多一个，别连串。`
+          + `参考：${pickExamples(EMOJI_POOL, 5).join("")}。`
+          + "按当时情绪自己挑，不是只有这些能用 —— 别总用同样的几个。",
+        );
+      }
+    }
+  }
+
   const lines = ['<dsh-remembers source="persona">'];
   // 人格文本由服务端渲染好（/persona 的 text）；拿不到就自己拼。
   // 【L3:123】 是给面板和复盘用的溯源标记，模型看不到 ——
@@ -84,6 +132,31 @@ export function renderProfile(items) {  const lines = items.map((item) => {
     ...lines,
     "</dsh-remembers>",
   ].join("\n");
+}
+
+const KAOMOJI_POOL = [
+  "╰(*°▽°*)╯", "(´-ω-`)", "(￣▽￣)", "(｡•́︿•̀｡)", "(￣ω￣)",
+  "(・_・;)", "(⊙_⊙)", "(๑•̀ㅂ•́)و✧", "(￣ー￣)", "(*´∀`)~♥",
+  "(´；ω；`)", "( ˘ω˘ )", "(๑>ᴗ<๑)", "(¬‿¬)", "(°ロ°)",
+  "(￣^￣)ゞ", "(´・ω・`)", "^_^;", "ヽ(°〇°)ﾉ", "(｡ŏ_ŏ)",
+  "(=ﾟωﾟ)ﾉ", "(´,,•ω•,,)", "(・∀・)", "(￣ε￣)", "(๑¯ω¯๑)",
+];
+
+const EMOJI_POOL = [
+  "😆", "😂", "🎉", "✨", "🥳", "😊", "😴", "🥱", "💤", "😪",
+  "😑", "🙃", "💀", "🤷", "🥰", "😳", "🫶", "❤️", "😤", "😠",
+  "🙄", "😾", "😲", "😱", "🤯", "🐟", "🌙", "☕", "🍚", "🐋",
+  "🫠", "😮‍💨", "🥲", "😏", "🫥", "😵‍💫", "🤔", "👀", "🔥", "💧",
+];
+
+/** 从池子里随机抽 n 个。 */
+function pickExamples(pool, n) {
+  const a = pool.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a.slice(0, n);
 }
 
 /** 渲染「当前这个人是谁」——只在对方面前注入，别人的画像绝不出现。 */

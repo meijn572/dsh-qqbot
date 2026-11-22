@@ -131,20 +131,12 @@ async function logActivity(kind, detail) {
 }
 
 /** 人设演化：让服务端从这段对话生一句「我发现自己……」（fire-and-forget）。 */
-/** 情绪传染：主人情绪影响她的 valence/arousal（fire-and-forget）。 */
-async function bumpEmotion(dv, da) {
-  try {
-    await fetch(config.endpoint + "/state", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ bump_valence: dv, bump_arousal: da }),
-      signal: AbortSignal.timeout(3000),
-    });
-  }
-  catch {
-    /* 忽略 */
-  }
-}
+// 情绪传染（bumpEmotion）已经删掉。
+// 它按关键字给 /state 推 valence/arousal，但那两位早没人读了
+// （extractor 那边写着「valence / arousal / reason 三个不回来了 —— 没人读」），
+// 也就是说它一直在空转。更重要的是方向错了：
+// 「他说了累她就跟着沉 0.15」是拿词表算心情，不是读这句话之后真的有什么感觉。
+// 心情改由她自己每轮判断。
 
 /** 记一次「真实对话」，给唤醒做冷却用。 */
 async function bumpChat() {
@@ -646,12 +638,8 @@ const soft = (key) => {
       // void recordSlang(keptUser);
       void bumpAffinity();
       void scanSeen();
-      // 情绪传染：他难过她就跟着沉，他开心她就跟着亮
-      if (/(累|烦|难过|难受|不想|沮丧|焦虑|崩溃|哭)/.test(keptUser)) {
-        void bumpEmotion(-0.15, -0.05);
-      } else if (/(开心|高兴|好耶|爽|棒|喜欢|哈哈|不错)/.test(keptUser)) {
-        void bumpEmotion(0.15, 0.05);
-      }
+      // 情绪传染已停：那套是拿词表算心情（命中「累」减 0.15、命中「开心」加 0.15），
+      // 而它推的 valence/arousal 早就没人读了。心情改由她自己判断。
     }
 
     // 这一轮之前的几条用户输入，作为惊讶度门控的参照
