@@ -1955,7 +1955,11 @@ class MemoryStore:
         except Exception:  # noqa: BLE001
             prev_levels = {}
 
+        # 两条轴的漂移速度差两个数量级：
+        #   困倦  小时级，16 小时从 0 到撑不住
+        #   性欲  天级，十天左右才到「挺明显」
         fatigue = _body.drift(fatigue, last, now)
+        arousal = _body.drift_libido(arousal, last, now)
         fatigue, arousal, seen = _body.apply_state_text(
             fatigue, arousal, state_text,
             last_report=last_report, now=now, prev_levels=prev_levels)
@@ -1973,6 +1977,7 @@ class MemoryStore:
             "body_ts": now,
             "seen": seen,
             "level": _body.fatigue_level(fatigue),
+            "libido_level": _body.libido_level(arousal),
         }
 
     def bump_interaction(self, delta: float = 1.0) -> float:

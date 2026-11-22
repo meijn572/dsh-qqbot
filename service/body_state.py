@@ -20,11 +20,13 @@ DELTA_FATIGUE = {
     "撑不住": 0.18, "顶不住": 0.18,
 }
 
-DELTA_AROUSAL = {
-    "淡了": -0.06, "下去": -0.06, "没了": -0.06,
+# 性欲。她自己身体的，不是对他某句话的反应 —— 那个是情绪。
+# 这里的增量是「刚刚发生了什么让它变了多少」。
+DELTA_LIBIDO = {
+    "淡了": -0.10, "下去": -0.10, "没了": -0.10, "清了": -0.20,
     "差不多": 0.0, "没变": 0.0, "还行": 0.0,
-    "上来": 0.08, "有点": 0.08,
-    "明显": 0.15, "上来不少": 0.15,
+    "上来": 0.06, "有点": 0.06,
+    "明显": 0.12, "上来不少": 0.12,
 }
 
 # 单次增量的上限。一句「撑不住」不该把累积拉满，
@@ -35,6 +37,13 @@ MAX_STEP = 0.20
 # 0.055 对应「16 小时从 0 爬到 0.88」—— 对上一个凌晨两点睡、十一点起的人，
 # 到晚上十一点左右正好「很困」。
 FATIGUE_PER_HOUR = 0.055
+
+# 性欲漂移慢得多：小时级不动，天级才看出来。
+# 0.004/小时 ≈ 0.1/天，十天左右从 0 到顶。
+# 而且带饱和：越高涨得越慢 —— 一天一两次和一周一次，体感差别很大，
+# 线性漂移表达不出来。
+LIBIDO_PER_HOUR = 0.004
+LIBIDO_CAP = 0.98
 
 # 生理上限：到这里就不再听「精神了」
 HARD_CAP = 0.95
@@ -56,6 +65,31 @@ def drift(fatigue: float, last_ts: float, now: float) -> float:
     return _clamp(fatigue + hours * FATIGUE_PER_HOUR)
 
 
+def drift_libido(libido: float, last_ts: float, now: float) -> float:
+    """性欲随时间涨，但越接近顶越慢。
+
+    和困倦一样，last_ts=0 时按「一天前」算 —— 不然第一次永远不漂。
+
+    饱和公式：每小时增量 = BASE * (1 - v/CAP)
+    从 0 起，t 小时后 v = CAP * (1 - e^(-BASE*t/CAP))
+    十天到 0.63，二十天到 0.86 —— 这个节奏符合体感。
+    """
+    if last_ts <= 0:
+        last_ts = now - 24 * 3600
+    hours = max(0.0, (now - last_ts) / 3600.0)
+    if hours <= 0:
+        return _clamp(libido)
+    v = float(libido)
+    # 分步积分，避免大时间跨度时饱和算不准
+    step = 1.0
+    remain = hours
+    while remain > 0:
+        h = min(step, remain)
+        v += LIBIDO_PER_HOUR * max(0.0, 1.0 - v / LIBIDO_CAP) * h
+        remain -= h
+    return _clamp(v, 0.0, LIBIDO_CAP)
+
+
 def _match(axis: str, value: str) -> tuple[str, float]:
     """把「比刚才更困一点」这类话，压成 (规范key, 增量)。
 
@@ -65,7 +99,7 @@ def _match(axis: str, value: str) -> tuple[str, float]:
     if not v:
         return "", 0.0
 
-    table = DELTA_FATIGUE if axis == "困" else DELTA_AROUSAL
+    table = DELTA_FATIGUE if axis == "困" else DELTA_LIBIDO
 
     if v in table:
         return v, table[v]
@@ -107,10 +141,15 @@ def apply_state_text(fatigue: float, arousal: float, raw: str,
                 item = f"{axis.strip()}{value.strip()}"
                 break
 
-        for axis_name, is_fatigue in (("困", True), ("欲", False)):
-            if not item.startswith(axis_name):
+        # 轴名有两种写法：协议里是「性欲」，她可能简写成「欲」。
+        for axis_name, prefixes, is_fatigue in (
+            ("困", ("困",), True),
+            ("欲", ("性欲", "欲"), False),
+        ):
+            hit = next((p for p in prefixes if item.startswith(p)), None)
+            if not hit:
                 continue
-            value = item[len(axis_name):].strip()
+            value = item[len(hit):].strip()
             key, delta = _match(axis_name, value)
             if not key:
                 continue
@@ -147,12 +186,15 @@ def fatigue_level(value: float) -> str:
     return "撑不住了"
 
 
-def arousal_level(value: float) -> str:
+def libido_level(value: float) -> str:
+    """性欲的档位。比困倦分得粗 —— 它变化慢，细档没有意义。"""
     if value < 0.15:
         return "没什么"
     if value < 0.40:
         return "有点上来"
-    return "明显上来"
+    if value < 0.70:
+        return "挺明显"
+    return "很强"
 
 
 def describe(fatigue: float, arousal: float, awake_hours: float = 0.0) -> str:
@@ -162,7 +204,7 @@ def describe(fatigue: float, arousal: float, awake_hours: float = 0.0) -> str:
         bits.append(f"醒了 {awake_hours:.0f} 小时")
     bits.append(fatigue_level(fatigue))
     if arousal >= 0.15:
-        bits.append("欲" + arousal_level(arousal))
+        bits.append("性欲" + libido_level(arousal))
     body = "，".join(bits)
     hint = ""
     if fatigue >= 0.90:
