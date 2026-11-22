@@ -592,6 +592,11 @@ const soft = (key) => {
     state.turns = (state.turns || 0) + 1;
     const user = state.turnUser.trim();
     const assistant = state.turnAssistant.trim();
+    // 情绪/身体也要在清空之前取到局部变量 ——
+    // 之前只取了 user/assistant，然后在下面清掉 turnMood，
+    // 等组装 payload 时读到的永远是 null，L0 的 mood 一列全空。
+    const turnMood = state.turnMood;
+    const turnState = state.turnState;
     if (state.internalTurn) {
       state.internalTurn = false;
       state.turnUser = "";
@@ -668,7 +673,10 @@ const soft = (key) => {
     // 而日志写的是「剥掉系统片段后没有内容」，把「太短」伪装成了「没有」，
     // 查的时候方向全错。
     // 长短该交给服务端惊讶度判：「嗯」「好」这些在 SMALL_TALK 里，会被它拒掉。
-    if (!keptUser) {
+    // 用户侧为空、但她说了话 —— 这是唤醒轮（主动开口）。
+    // 那句话得进 L0，否则她下次不记得自己说过，前后接不上。
+    // 只有两边都空才算「这轮什么都没发生」。
+    if (!keptUser && !assistant) {
       log("nudge_skipped", { session: state.id, rawLen: user.length });
       // 这一条必须打得出来：静默跳过等于这一轮在记忆里没发生过，
       // 而事后只能从 hook-events 里看到一个「有 pre_step、没 turn_end」的空洞。
@@ -680,13 +688,21 @@ const soft = (key) => {
         "rawLen=" + user.length + " img=" + imageCount + " raw=" + user.slice(0, 50));
       return;
     }
-    if (keptUser.length < 2) {
+    if (!keptUser) {
+      // 唤醒轮：没有用户内容，只有她主动说的那句
+      console.log("[dsh-remembers-debug] 唤醒轮入 L0 session=" + state.id
+        + " asstLen=" + assistant.length);
+    }
+    if (keptUser && keptUser.length < 2) {
       // 单字放行，但留一行，事后能查「这条短话进了没」
       console.log("[dsh-remembers-debug] 单字入 L0 候选 session=" + state.id
         + " user=" + JSON.stringify(keptUser));
     }
-    const merged = [`主人：${keptUser}`, assistant && `我：${assistant}`]
-      .filter(Boolean).join("\n");
+    // 用户侧可能是空的（唤醒轮），那就只记她说的那句
+    const merged = [
+      keptUser ? `主人：${keptUser}` : "",
+      assistant ? `我：${assistant}` : "",
+    ].filter(Boolean).join("\n");
 
     // ---- 门控 1：惊讶度决定这一轮值不值得进 L0 ----
     // 寒暄（"嗯"、"好的"）在服务端被硬否决，不占记忆。
@@ -704,10 +720,10 @@ const soft = (key) => {
             user_id: scopeOf.userId,
             nickname,
             // 她自己报的情绪，随这条 L0 一起存
-            mood_actual: state.turnMood?.actual || "",
-            mood_shown: state.turnMood?.shown || "",
-            // 身体增量原文（[[state:困有点]]），服务端解析档位后折进数值
-            state_text: state.turnState || "",
+            mood_actual: turnMood?.actual || "",
+            mood_shown: turnMood?.shown || "",
+            // 身体增量原文（[[state:困比刚才困点]]），服务端解析档位后折进数值
+            state_text: turnState || "",
           });
           if (res?.stored) {
             log("raw_saved", { session: state.id, id: res.id, surprisal: res.surprisal, path: "hook" });

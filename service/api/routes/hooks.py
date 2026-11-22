@@ -118,11 +118,21 @@ def pre_step(store, embedder, body: dict) -> dict:
 def turn_end(store, lock, gate, embedder, body: dict) -> dict:
     user = str(body.get("user") or "").strip()
     assistant = str(body.get("assistant") or "").strip()
-    if not user or len(user) < 2:
+    # 只有两边都空，才是「这轮什么都没发生」。
+    # 原来要求 user 非空且至少两个字，于是：
+    #   · 唤醒轮（她那句主动说的话）整轮被拒 —— 她记不住自己说过
+    #   · 单字回应（「吱」「嗯」）也被判成 empty，插件侧 a7e88b5 修了，这边漏了
+    if not user and not assistant:
         _log({"event": "turn_end", "session": body.get("session") or "", "scope": body.get("scope") or "", "stored": False, "reason": "empty"})
         return {"ok": True, "stored": False, "reason": "empty"}
+
     context = str(body.get("context") or "")
-    result = gate.score(user, context)
+    if user:
+        result = gate.score(user, context)
+    else:
+        # 唤醒轮：没有主人这句话可判。她主动开口本身就是要记住的事，
+        # 直接放行，不拿惊讶度门控去判「值不值得记」。
+        result = {"store": True, "score": None, "reason": ""}
     if not result.get("store"):
         _log({
             "event": "turn_end",
@@ -133,7 +143,12 @@ def turn_end(store, lock, gate, embedder, body: dict) -> dict:
             "surprisal": result.get("score"),
         })
         return {"ok": True, "stored": False, "surprisal": result.get("score"), "reason": result.get("reason")}
-    merged = "\n".join(part for part in (f"主人：{user}", f"我：{assistant}" if assistant else "") if part)
+    merged = "\n".join(
+        part for part in (
+            f"主人：{user}" if user else "",
+            f"我：{assistant}" if assistant else "",
+        ) if part
+    )
     extra_tags = body.get("tags") if isinstance(body.get("tags"), list) else []
     tags = ["raw", f"session:{body.get('session') or ''}"]
     for tag in extra_tags[:20]:

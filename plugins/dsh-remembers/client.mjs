@@ -84,9 +84,15 @@ export class MemoryClient {
    * 2.5 秒不够。之前超时被静默吞掉，表现成「某几轮 L0 凭空消失」，
    * 日志里一个字都没有。
    */
-  async hookTurnEnd({ request_id, session, scope, user, assistant, context, user_id, nickname, tags }) {
+  async hookTurnEnd({
+    request_id, session, scope, user, assistant, context, user_id, nickname, tags,
+    // 她自己每轮报的情绪和身体增量。之前这里没解构、也没进请求体 ——
+    // 上层算好了，到发请求这一步全丢，服务端收到的永远是空。
+    mood_actual, mood_shown, state_text,
+  }) {
     return this.#request("POST", "/hook/turn-end", {
       request_id, session, scope, user, assistant, context, user_id, nickname, tags,
+      mood_actual, mood_shown, state_text,
     }, 8000);
   }
 
