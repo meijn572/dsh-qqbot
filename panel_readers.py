@@ -297,59 +297,34 @@ def session_events_payload(limit: int = 20) -> dict:
 
 
 
-def mood_payload() -> dict:
-    state = cmem_get("/state")
-    rel = state.get("relationship") or {}
-    if not isinstance(rel, dict):
-        rel = {}
-    emotion = state.get("emotion") or {}
-    dims = {}
-    if isinstance(emotion, dict):
-        for key, value in list(emotion.items())[:7]:
-            if str(key) in ("valence", "arousal"):
-                continue
-            try:
-                dims[str(key)] = round(float(value) * 100)
-            except (TypeError, ValueError):
-                continue
-    timeline = []
-    for item in (state.get("emotion_recent") or [])[-12:]:
-        if isinstance(item, dict):
-            timeline.append({
-                "at": item.get("at") or item.get("ts"),
-                "mood": item.get("label") or item.get("mood") or "",
-                "reason": item.get("trigger") or item.get("reason") or "",
-                "source": item.get("source") or "",
-            })
-    # 服务返回的 emotion_recent 是最新在前；最近一次应取第一条
-    last_emotion = timeline[0] if timeline else {}
-    # 情绪只来自 L1：取最近一条的 valence 当心情条位置，没有就中性
-    last_v = float((state.get("emotion_recent") or [{}])[0].get("valence") or 0)
+def body_payload() -> dict:
+    """状态页：她现在的身体。
+
+    取代原来的心情页 —— 那块读 emotion_recent（L1 抽取时给的情绪），
+    那个数据源早就空了，页面一直显示「—」。
+
+    现在给两条轴的档位 + 在干嘛。数值不给：面板上看到 0.7 会让人
+    以为那是精确值，实际上它只是个内部累积。
+    """
+    state = cmem_get("/state") or {}
+    render = state.get("render") or {}
+    fatigue = float(state.get("fatigue") or 0.0)
+    libido = float(state.get("arousal_d") or 0.0)
+
+    # 档位名由服务端给，这里不再自己算 ——
+    # 阈值表只该有一份，否则改一边两边就显示不同的词。
+    fatigue_level = str(render.get("fatigue_level") or "")
+    libido_level = str(render.get("libido_level") or "")
     return {
-        "configured": bool(state),
-        "owner": "九歌",
-        "self": "大肥鱼",
-        "inject_mode": "dsh-remembers",
-        "auto_judge": True,
-        "per_day": 0,
-        "mood": round((last_v + 1) * 50),
-        "dims": dims,
-        "reason": str(last_emotion.get("reason") or state.get("activity") or ""),
-        "emotion_label": str(last_emotion.get("mood") or ""),
-        "confidence": 50,
-        "updated_at": state.get("last_interaction") or 0,
-        "timeline": timeline,
-        "active": state.get("mood") or "",
-        "relationship": rel,
-        "activity": state.get("activity", ""),
-        "valence": last_v,
+        "ok": bool(state),
+        "fatigue": round(fatigue, 3),
+        "fatigue_level": fatigue_level,
+        "libido": round(libido, 3),
+        "libido_level": libido_level,
+        "body_line": str(render.get("body") or ""),
+        "activity": str(state.get("activity") or ""),
+        "awake_hint": str(render.get("body") or ""),
     }
-
-
-STYLE_PROPOSAL = HOME / "persona-roles" / "state" / "style-proposal.json"
-STYLE_BEGIN = "<!-- style:begin -->"
-STYLE_END = "<!-- style:end -->"
-STYLE_HEADING = "## 表现"
 
 
 def _style_block(constitution: str) -> str:
@@ -1072,7 +1047,7 @@ def status_payload() -> dict:
             bindings[key] = {"session": value.get("sid", ""), "seq": value.get("seq", 0)}
         else:
             bindings[key] = {"session": value, "seq": 0}
-    mood = mood_payload()
+    body = body_payload()
     with ThreadPoolExecutor(max_workers=len(PORTS)) as pool:
         port_status = dict(zip(PORTS, pool.map(port_open, PORTS.values())))
     return {
@@ -1080,10 +1055,12 @@ def status_payload() -> dict:
         "ports": port_status,
         "bridge": health(),
         "bindings": bindings,
-        "mood": mood.get("mood"),
-        "mood_reason": mood.get("reason", ""),
-        "relationship": (mood.get("relationship") or {}).get("summary", ""),
-        "activity": mood.get("activity", ""),
+        # 原来这里是 mood（L1 抽取的情绪），数据源空了恒显示「—」。
+        # 换成身体档位 —— 那个是真的、每轮在变。
+        "fatigue_level": body.get("fatigue_level", ""),
+        "libido_level": body.get("libido_level", ""),
+        "body_line": body.get("body_line", ""),
+        "activity": body.get("activity", ""),
         "proactive": (proactive_payload() or {}).get("enabled", False),
         "stickers_user": sum(1 for _ in STICKERS.rglob("u_*")) if STICKERS.is_dir() else 0,
         "bili_logged_in": bili_payload()["logged_in"],

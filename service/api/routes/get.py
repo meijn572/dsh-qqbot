@@ -2,6 +2,16 @@
 from __future__ import annotations
 
 
+def _body_levels(st: dict) -> tuple[str, str]:
+    """两个轴的档位名。面板和注入共用，避免两份阈值表对不上。"""
+    try:
+        import body_state as _b
+    except Exception:  # noqa: BLE001
+        return "", ""
+    return (_b.fatigue_level(float(st.get("fatigue") or 0.0)),
+            _b.libido_level(float(st.get("arousal_d") or 0.0)))
+
+
 def _body_line(st: dict) -> str:
     """把身体数值反查成一句人话。给模型看的是档位，不是数字。"""
     try:
@@ -172,6 +182,10 @@ def handle_get(handler, path: str, query: dict, store) -> bool:
                     # 身体轴：只给档位不给数字。
                     # 用户要求的 —— 看到 0.7 她会拿它造句，不会真的困。
                     "body": _body_line(st),
+                    # 档位名一起返回，面板直接读 —— 不然它得抄一份阈值表，
+                    # 两边改一边就会对不上。
+                    "fatigue_level": _body_levels(st)[0],
+                    "libido_level": _body_levels(st)[1],
                 }
             except Exception:  # noqa: BLE001
                 st["render"] = {}

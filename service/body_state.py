@@ -171,30 +171,46 @@ def apply_state_text(fatigue: float, arousal: float, raw: str,
     return fatigue, arousal, seen
 
 
+FATIGUE_BANDS = (
+    (0.15, "精神很好"),
+    (0.35, "还行"),
+    (0.55, "有点困"),
+    (0.75, "很困"),
+    (0.90, "困得有点睁不开眼"),
+    (1.01, "撑不住了"),
+)
+
+
 def fatigue_level(value: float) -> str:
     """数值反查档位。注入时给这个词，不给数字。"""
-    if value < 0.15:
-        return "精神很好"
-    if value < 0.35:
-        return "还行"
-    if value < 0.55:
-        return "有点困"
-    if value < 0.75:
-        return "很困"
-    if value < 0.90:
-        return "困得有点睁不开眼"
-    return "撑不住了"
+    for cut, name in FATIGUE_BANDS:
+        if value < cut:
+            return name
+    return FATIGUE_BANDS[-1][1]
+
+
+# 性欲的档位。
+# 它跨 0~0.98、走十几天，档太少表达不出中间那段的差别
+# （原来 0.15 和 0.68 都叫「挺明显」）。
+# 分七档，按「身体的反应」写，不按数值写 ——
+# 她读到的是「有点想了」，不是一个百分比。
+LIBIDO_BANDS = (
+    (0.08, "没什么"),
+    (0.20, "有点动静"),
+    (0.35, "上来了"),
+    (0.50, "挺想要"),
+    (0.65, "忍得有点辛苦"),
+    (0.82, "快憋不住"),
+    (1.01, "绷得紧"),
+)
 
 
 def libido_level(value: float) -> str:
-    """性欲的档位。比困倦分得粗 —— 它变化慢，细档没有意义。"""
-    if value < 0.15:
-        return "没什么"
-    if value < 0.40:
-        return "有点上来"
-    if value < 0.70:
-        return "挺明显"
-    return "很强"
+    """数值反查档位。"""
+    for cut, name in LIBIDO_BANDS:
+        if value < cut:
+            return name
+    return LIBIDO_BANDS[-1][1]
 
 
 def describe(fatigue: float, arousal: float, awake_hours: float = 0.0) -> str:

@@ -34,7 +34,7 @@ function mdToHtml(text){
 }
 const CATS={
   overview:{subs:[['overview','概览']]},
-  inner:{subs:[['memory','记忆'],['persona','人格'],['guests','群友'],['notebook','小本子'],['mood','心情 · 关系'],['proactive','主动']]},
+  inner:{subs:[['memory','记忆'],['persona','人格'],['guests','群友'],['notebook','小本子'],['mood','状态'],['proactive','主动']]},
   media:{subs:[['stickers','表情包'],['lexicon','词库']]},
   logs:{subs:[['logs','日志']]},
   bili:{subs:[['interests','兴趣'],['bili','B站']]}
@@ -282,7 +282,9 @@ async function load(){
   const s=await j('/api/status');
   $('#clock').textContent=s.time;
   $('#alive').innerHTML=s.bridge.alive?`桥 ${badge(true)} <span class="mut">${s.bridge.age}s 前心跳</span>`:`桥 ${badge(false)}`;
-  $('#quick').textContent = `心情 ${s.mood ?? '?'} · 记忆 ${s.memory_count} 条 · 收藏表情 ${s.stickers_user} 张 · B站 ${s.bili_logged_in?'已登录':'未登录'}`;
+  // 原来这里是「心情 X」，读的是 L1 抽取的情绪，数据源空了恒显示「?」。
+  // 换成身体档位 —— 那个每轮在变。
+  $('#quick').textContent = `困倦 ${s.fatigue_level||'—'} · 性欲 ${s.libido_level||'—'} · 记忆 ${s.memory_count} 条 · 收藏表情 ${s.stickers_user} 张 · B站 ${s.bili_logged_in?'已登录':'未登录'}`;
   if(!$('#overview').hidden){
     let h='<div class="card"><div class="k">服务端口</div><div class="grid" style="margin-top:8px">';
     for(const [k,v] of Object.entries(s.ports)) h+=`<div><div class="k">${k}</div><div class="v">${badge(v)}</div></div>`;
@@ -312,19 +314,23 @@ async function load(){
     }catch(err){ /* 面板老版本没有这个接口也不该白屏 */ }
   }
   if(!$('#mood').hidden){
-    const m=await j('/api/mood');
-    let h=`<div class="card"><div class="k">最近的情绪</div>
-      <div class="v" style="font-size:22px">${esc(m.emotion_label||'—')}</div>
-      <div class="mut" style="margin-top:6px">${esc(m.reason||'')}</div></div>`;
-    h+=`<div class="card"><div class="k">她正在做什么</div><div>${esc(m.activity||'—')}</div></div>`;
-    h+=`<div class="card"><div class="k">情绪时间线（最近 ${m.timeline.length} 条）</div><div id="tl"></div></div>`;
+    // 状态页：只给档位，不给数字。
+    // 原来的「心情」那套读 emotion_recent，数据源早空了，一直显示「—」。
+    const b=await j('/api/body');
+    const bar=(v)=>`<div class="bar" style="height:8px"><i style="width:${Math.round((Number(v)||0)*100)}%"></i></div>`;
+    let h=`<div class="card"><div class="k">身体</div>
+      <div class="grid" style="margin-top:10px">
+        <div><div class="k">困倦</div>
+          <div class="v" style="font-size:19px;margin:2px 0 6px">${esc(b.fatigue_level||'—')}</div>
+          ${bar(b.fatigue)}</div>
+        <div><div class="k">性欲</div>
+          <div class="v" style="font-size:19px;margin:2px 0 6px">${esc(b.libido_level||'—')}</div>
+          ${bar(b.libido)}</div>
+      </div>
+      ${b.body_line?`<div class="mut" style="margin-top:10px">${esc(b.body_line)}</div>`:''}
+    </div>`;
+    h+=`<div class="card"><div class="k">她正在做什么</div><div>${esc(b.activity||'—')}</div></div>`;
     $('#mood').innerHTML=h;
-    let tl='';
-    for(const t of m.timeline){
-      const time=t.at?new Date(t.at*1000).toLocaleString('zh-CN',{hour12:false}):'';
-      tl+=`<div style="margin:8px 0;border-bottom:1px solid #1e252e;padding-bottom:6px"><span class="mut">${time}</span> <span class="badge ok">${esc(t.mood)}</span> ${t.source?`<span class="mut">${esc(t.source)}</span>`:''}<div>${esc(t.reason||'')}</div></div>`;
-    }
-    $('#tl').innerHTML=tl||'<span class="mut">还没有记录</span>';
   }
   if(!$('#memory').hidden){
     const m=await j('/api/memory?per_tier='+encodeURIComponent(memPerTier));

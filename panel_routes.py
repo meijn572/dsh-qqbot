@@ -27,9 +27,9 @@ from panel_readers import (
     lexicon_search_payload,
     close_thread,
     set_thread_status,
+    body_payload,
     memory_payload,
     update_memory_text,
-    mood_payload,
     notebook_payload,
     persona_payload,
     proactive_payload,
@@ -65,8 +65,8 @@ def handle_get(handler, path: str, parsed) -> None:
     query = parse_qs(parsed.query)
     if path == "/api/status":
         handler._json(status_payload())
-    elif path == "/api/mood":
-        handler._json(mood_payload())
+    elif path == "/api/body":
+        handler._json(body_payload())
     elif path == "/api/session-events":
         try:
             limit = int((query.get("limit") or ["20"])[0])
