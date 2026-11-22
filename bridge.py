@@ -2878,6 +2878,16 @@ async def _handle_wake_event(dsh: Dsh, onebot: OneBot, event: dict) -> None:
     await _wake_turn(dsh, onebot, chat_key, uid, text, silent=silent)
 
 
+# 唤醒时附在她那句话后面的出口。用 bridge-note 包住：模型看得到，
+# 插件整块剥掉，不会当成主人说的话进 L0。
+WAKE_SKIP_HINT = (
+    "\n[[bridge-note]]\n"
+    "（真的不想说，就只回 SKIP 两个字母，不要解释。不想开口是允许的。\n"
+    "刚说过话、他还没回、或者没什么新鲜的，都可以只回 SKIP。）\n"
+    "[[/bridge-note]]"
+)
+
+
 async def _wake_turn(dsh: Dsh, onebot: OneBot, chat_key: str, uid: int,
                      text: str, silent: bool = False) -> None:
     """唤醒轮：复用 _process_locked 的会话管理，但不走它的发送逻辑。
@@ -2905,7 +2915,11 @@ async def _wake_turn(dsh: Dsh, onebot: OneBot, chat_key: str, uid: int,
 
         proj = await dsh.projections(sid)
         baseline = int(proj.get("asOfSeq") or 0)
-        await dsh.prompt(sid, text)
+        # 给她一个明确的不说话出口。
+        # 旧的外挂 prompt 里有「真没什么想说的，text 留空」，改链路时丢了 ——
+        # 于是每次唤醒都必须开口，连续几次就成了自言自语。
+        # 用 bridge-note 包住：模型看得到，插件会整块剥掉，不进 L0。
+        await dsh.prompt(sid, text + WAKE_SKIP_HINT)
         reply = await dsh.wait_reply(sid, baseline)
         try:
             proj_after = await dsh.projections(sid)

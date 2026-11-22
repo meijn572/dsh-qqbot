@@ -537,7 +537,10 @@ const soft = (key) => {
       if (selfReport.state) state.turnState = selfReport.state;
       // 标记不进记忆正文 —— 她自己的备注，不是说的话。
       const forMemory = stripSelfReport(text);
-      if (forMemory) {
+      // SKIP 是控制信号（「这轮不说」），不是她说过的话。
+      // 存进去会变成「我：SKIP」，之后召回还会把它当历史。
+      const skipOnly = /^\s*(?:SKIP|跳过)\s*$/i.test(forMemory);
+      if (forMemory && !skipOnly) {
         state.turnAssistant = clip(`${state.turnAssistant}\n${forMemory}`.trim(), 800);
       }
     } else {
