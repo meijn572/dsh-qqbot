@@ -60,6 +60,29 @@ export function apply(ctx, input = {}) {
 
   const log = (stage, data) => logger?.debug?.(`[dsh-remembers] ${stage} ${JSON.stringify(data)}`);
 
+/**
+ * 造一条注入消息（给 agent/pre-step 的 decision.messages 用）。
+ *
+ * 结构照 dsh-time-context：role=user + source.kind=名字 + form=snapshot。
+ * DSH 据此把它标成「插件注入的上下文」而不是用户发言，
+ * 插件自己的 isSynthetic() 也会跳过它，不进 L0。
+ */
+function message(text, kind) {
+  const body = String(text ?? "");
+  const name = String(kind || PLUGIN_SOURCE);
+  return {
+    id: globalThis.crypto?.randomUUID?.()
+      || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+    role: "user",
+    content: [{ type: "text", text: body }],
+    source: {
+      kind: name,
+      form: "snapshot",
+      sections: [{ name, text: body }],
+    },
+  };
+}
+
 /** 拉运行时状态（心情/亲密度/勿扰），服务不可用时返回 null，绝不阻塞对话。 */
 async function fetchState() {
   try {
@@ -1154,23 +1177,32 @@ function parseSelfReport(text) {
 
 function cleanNudge(text) {
   let s = String(text || "");
-  // 整段的唤醒提示。不要求结尾有「）」，从头剥到行尾。
+  // 整段唤醒提示。唤醒词是多行的，所以必须剥到最后一个「）」，不能按行尾裁。
   //
-  // 两次踩坑：
-  //   一版结尾锚在「不想也行。」上 —— 动作文本有时以「）」收尾，匹配不到
-  //   二版要求结尾有「）」 —— 动作文本自带括号（「（问他吃了没、在干嘛）」），
-  //        一旦被 800 字上限截断，最后一个「）」就没了，整条剥不掉。
-  //        实测 #2930：残留「主人：看看主人在不在，想找他就发一句；不想也行。）」
-  //        被当成主人说的话记进了 L0。
+  // 三次踩坑：
+  //   一版 结尾锚在「不想也行。」上 —— 动作文本有时以「）」收尾，匹配不到
+  //   二版 要求结尾有「）」 —— 动作文本自带括号，被 800 字截断时收尾丢了，剥不掉（#2930）
+  //   三版 改成剥到行尾 —— 唤醒词是多行的，只剥了第一行，2、3 行进了 L0（#2942）
   //
-  // 唤醒提示永远是整条独立注入的，里面没有主人真正说的话，剥干净是安全的。
-  s = s.replace(/（系统提醒：[\s\S]*?(?=\n|$)/g, "");
-  s = s.replace(/（你自己待着，[\s\S]*?(?=\n|$)/g, "");
-  s = s.replace(/（抽到：[\s\S]*?(?=\n|$)/g, "");
-  // 万一是整段（后面没有换行）也兜一下
-  s = s.replace(/（系统提醒：[\s\S]*$/g, "");
-  s = s.replace(/（你自己待着，[\s\S]*$/g, "");
-  s = s.replace(/（抽到：[\s\S]*$/g, "");
+  // 现在：以唤醒标记开头 → 剥到最后一个「）」。被截断没有收尾的就整条丢。
+  // 唤醒词永远是整条注入、也永远在开头，里面没有主人真正说的话。
+  // 「（系统提醒：」是冒号、「（你自己待着，」是逗号，两个都要认
+  const NUDGE_HEAD = /^[\s]*[（(](?:系统提醒|你自己待着|抽到)[：:，,]/;
+  if (NUDGE_HEAD.test(s)) {
+    if (s.includes("）")) {
+      // 有收尾括号：贪婪吃到最后一个「）」，后面若真跟着主人的话会留下来
+      s = s.replace(/^[\s]*[（(](?:系统提醒|你自己待着|抽到)[：:，,][\s\S]*）/, "");
+    } else {
+      // 一个「）」都没有 = 被截断的唤醒词，整条丢弃
+      s = "";
+    }
+    // 剥完如果还是编号动作 / 唤醒词的尾巴，说明是残片，一并丢掉
+    if (/^\s*(?:\d+\s*[.、]|看看主人在不在|这只是你自己的时间)/.test(s)) s = "";
+  }
+  // 兜底：不在开头的（理论上不会出现）
+  s = s.replace(/（系统提醒：[\s\S]*）/g, "");
+  s = s.replace(/（你自己待着，[\s\S]*）/g, "");
+  s = s.replace(/（抽到：[\s\S]*）/g, "");
   // 桥接附注（图片路径/表情包/链接提示）不是用户原话
   s = s.replace(/\[\[bridge-note\]\][\s\S]*?\[\[\/bridge-note\]\]/g, "");
   // 只剩一半的标记：块被截断后常见（turnUser 有 800 字上限）
