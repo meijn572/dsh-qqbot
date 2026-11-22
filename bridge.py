@@ -375,6 +375,12 @@ class Dsh:
 
 
 
+# 情绪 / 身体自报标记：整行匹配，连同行尾换行一起吃掉，
+# 免得剥完留下空行把气泡切碎。
+MOOD_RE = re.compile(r"(?m)^[ \t]*\[\[mood:[^\]]*\]\][ \t]*\n?")
+STATE_RE = re.compile(r"(?m)^[ \t]*\[\[state:[^\]]*\]\][ \t]*\n?")
+
+
 def sanitize_markdown(text: str) -> str:
     """把 Markdown 答案卡语气清理成聊天文本：去加粗/标题/水平线，把 [文字](链接) 展开。"""
     text = text or ""
@@ -480,7 +486,12 @@ class OneBot:
         if not STICKER_META:
             load_sticker_meta()
         categories = MEME_RE.findall(text)
-        clean = MEME_RE.sub("", text).strip()
+        clean = MEME_RE.sub("", text)
+        # 情绪 / 身体标记是给她自己看的，不该发出去。
+        # 和 MEME_RE 同一个位置剥 —— 这里已经是发送前最后一道。
+        clean = MOOD_RE.sub("", clean)
+        clean = STATE_RE.sub("", clean)
+        clean = clean.strip()
         clean = sanitize_markdown(clean)
         if len(clean) > 1500:
             clean = clean[:1500] + "……"

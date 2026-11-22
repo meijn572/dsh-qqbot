@@ -528,7 +528,11 @@ const soft = (key) => {
     // 有图就记一笔占位，让他之后发来的话能接上「刚才那张」。
     if (!text && !imageCount) return;
     if (message.role === "assistant") {
-      state.turnAssistant = clip(`${state.turnAssistant}\n${text}`.trim(), 800);
+      // 情绪/身体标记不进记忆正文 —— 她自己的备注，不是说的话。
+      const forMemory = stripSelfReport(text);
+      if (forMemory) {
+        state.turnAssistant = clip(`${state.turnAssistant}\n${forMemory}`.trim(), 800);
+      }
     } else {
       const body = text || (imageCount ? "（图片）" : "");
       if (!body) return;
@@ -1001,6 +1005,22 @@ function isSynthetic(message) {
 
 
 /** 从一段文本里剥掉系统唤醒/提醒片段，只留用户真说的话。 */
+/** 剥掉情绪 / 身体自报标记。
+ *
+ * 这两个标记是给她自己看的（写在会话历史里，下一轮她能看见），
+ * 但不该进记忆正文 —— 否则 L0 里会躺着 [[mood:...]]，
+ * 召回时还会把它当内容读出来。
+ *
+ * 整行匹配，连同行尾换行一起吃掉，免得留下空行。
+ */
+function stripSelfReport(text) {
+  return String(text || "")
+    .replace(/^[ \t]*\[\[mood:[^\]]*\]\][ \t]*$/gm, "")
+    .replace(/^[ \t]*\[\[state:[^\]]*\]\][ \t]*$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 function cleanNudge(text) {
   let s = String(text || "");
   // 整段的唤醒提示（含括号内容里可能嵌套括号，粗匹配到句末）

@@ -103,6 +103,33 @@ export function renderPersona(data, maxChars, proactive, opts = {}) {
     lines.push("【铁律】");
     for (const rule of rules) lines.push("· " + rule);
   }
+  // ---------- 情绪 / 身体：每轮自报 ----------
+  // 不进 state 块（那块只放「此刻」的事实：在干嘛、身体档位），
+  // 因为情绪是她自己的输出，写进正文后就在会话历史里，下一轮自然看得到。
+  // 这里只给「怎么写」的协议，属于稳定规则，放 system 不破前缀缓存。
+  lines.push("");
+  lines.push("【每轮最后两行】");
+  lines.push("说完话以后，在最后单独写一到两行标记（不进正文、不分气泡）：");
+  lines.push("");
+  lines.push("[[mood:实际情绪|我打算怎么表现]]");
+  lines.push("[[state:困有点]]");
+  lines.push("");
+  lines.push("第一行每轮都写，不得省略。两段用 | 分开：");
+  lines.push("· 前面是实际情绪 —— 你此刻真实的感受，不是你觉得该有的。");
+  lines.push("· 后面是怎么表现 —— 你会不会露出来。可以照实说、压着、反着来、只给一半、放大。");
+  lines.push("  因为这两件常常不一样：心里堵了一下，脸上还装作没事；或者心里其实没什么，");
+  lines.push("  但故意闹他一句。分开写是为了让你有得选，不是要求你照着情绪演。");
+  lines.push("· 确实没什么情绪，就写 [[mood:没什么情绪|照常说话]]。");
+  lines.push("  这是很常见的答案，不是填不出来时的占位。别为了有内容给自己加戏。");
+  lines.push("· 两段里都不要写 | 这个符号。");
+  lines.push("");
+  lines.push("第二行只在身体状态真的变了时才写，用下面这些词，逗号隔开：");
+  lines.push("· 困：精神↑ / 有点困 / 很困 / 撑不住");
+  lines.push("· 欲望：没什么 / 有点上来 / 明显上来");
+  lines.push("  无聊、坐久了、聊得没劲 → 往「困」那边报；看到什么、被勾起 → 往「欲望」那边报。");
+  lines.push("  身体本来就会自己累积（这些我知道），你只需要报「因为刚才发生的事，多了一点或少了一点」。");
+  lines.push("  没变化就不写这一行。");
+
   if (opts.footer) {
     lines.push("");
     lines.push(String(opts.footer));
