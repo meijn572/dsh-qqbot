@@ -1968,7 +1968,7 @@ class MemoryStore:
 
         fatigue = _body.drift(fatigue, last, now)
         arousal = _body.drift_libido(arousal, last, now)
-        fatigue, arousal, seen = _body.apply_state_text(
+        fatigue, arousal, seen, reset = _body.apply_state_text(
             fatigue, arousal, state_text,
             last_report=last_report, now=now, prev_levels=prev_levels)
 
@@ -1984,6 +1984,7 @@ class MemoryStore:
             "arousal_d": arousal,
             "body_ts": now,
             "seen": seen,
+            "reset": sorted(reset),
             "level": _body.fatigue_level(fatigue),
             "libido_level": _body.libido_level(arousal),
             # 变化前后，面板要显示「0.45 → 0.51」这种

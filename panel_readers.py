@@ -330,7 +330,11 @@ def body_history(limit: int = 24) -> list[dict]:
         f_before = d.get("fatigue_before")
         l_now = d.get("libido")
         l_before = d.get("libido_before")
-        # 两个轴都没动 = 她报的就是「没变」，不进历史
+        # 她没认出任何词（比如报「无」）就不进历史 ——
+        # 那种轮次数值仍会因时间漂移而变，但那是时间，不是她的报告。
+        if not (d.get("seen") or []):
+            continue
+        # 两个轴都没动 = 她报的就是「没变」，也不进历史
         moved = (
             (f_now is not None and f_before is not None
              and abs(float(f_now) - float(f_before)) > 0.004)

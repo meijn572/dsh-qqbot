@@ -29,6 +29,20 @@ DELTA_LIBIDO = {
     "明显": 0.12, "上来不少": 0.12,
 }
 
+# 「整个重来」类：不是变化量，是把这一轴直接拨回低位。
+# 这些事不适用增量模型 —— 睡一觉醒来不该是「比刚才精神了 0.06」。
+#
+# 目标值不是 0：刚醒也不是满血，留一点余量更接近真实。
+# 释放完同理，留一点点底，不是彻底空。
+RESET_FATIGUE = {
+    "睡饱了": 0.08, "睡醒了": 0.10, "睡了一觉": 0.12,
+    "睡够了": 0.08, "刚睡醒": 0.12, "睡回来了": 0.12,
+}
+RESET_LIBIDO = {
+    "释放了": 0.03, "解决了": 0.03, "清空了": 0.02,
+    "泄了": 0.03, "做完了": 0.04, "弄完了": 0.04,
+}
+
 # 单次增量的上限。一句「撑不住」不该把累积拉满，
 # 一句「精神了」也不该把 20 小时的账抹平。
 MAX_STEP = 0.20
@@ -117,8 +131,21 @@ def _match(axis: str, value: str) -> tuple[str, float]:
     return "", 0.0
 
 
+def _match_reset(axis: str, value: str) -> str:
+    """命中重置词返回规范 key，否则返回空串。"""
+    table = RESET_FATIGUE if axis == "困" else RESET_LIBIDO
+    v = str(value or "").strip()
+    if v in table:
+        return v
+    # 「已经睡饱了」「刚释放了」这类带前缀的说法
+    for key in table:
+        if key in v:
+            return key
+    return ""
+
+
 def apply_state_text(fatigue: float, arousal: float, raw: str,
-                     **_ignored) -> tuple[float, float, list[str]]:
+                     **_ignored) -> tuple[float, float, list[str], set[str]]:
     """把 [[state:困比刚才更困了,欲有点上来]] 折进数值。
 
     她报的是增量，所以直接累加。不需要参照上一轮报了什么 ——
@@ -127,14 +154,15 @@ def apply_state_text(fatigue: float, arousal: float, raw: str,
     认不出的项跳过，不报错：她可能写了别的词，不该因此丢整条。
     """
     seen: list[str] = []
+    reset: set[str] = set()
     if not raw:
-        return fatigue, arousal, seen
+        return fatigue, arousal, seen, reset
 
     # 整条只是「无 / 差不多 / 没变」= 明确说没变化，两个轴都不动。
     # 她常写 [[state:差不多]]（不带轴名）—— 协议里两个轴都列了这个词。
     bare = str(raw).strip().strip("，,。 ")
     if bare in ("无", "差不多", "没变", "一样", "没变化", "无变化"):
-        return fatigue, arousal, seen
+        return fatigue, arousal, seen, reset
 
     for piece in str(raw).replace("，", ",").split(","):
         item = piece.strip()
@@ -148,6 +176,9 @@ def apply_state_text(fatigue: float, arousal: float, raw: str,
                 break
 
         # 轴名有两种写法：协议里是「性欲」，她可能简写成「欲」。
+        # 也允许整个不带轴名（[[state:上来不少]]）—— 测下来她经常这么写，
+        # 而这些词本身已经能判断属于哪个轴。
+        matched_axis = None
         for axis_name, prefixes, is_fatigue in (
             ("困", ("困",), True),
             ("欲", ("性欲", "欲"), False),
@@ -155,26 +186,56 @@ def apply_state_text(fatigue: float, arousal: float, raw: str,
             hit = next((p for p in prefixes if item.startswith(p)), None)
             if not hit:
                 continue
-            value = item[len(hit):].strip()
-            key, delta = _match(axis_name, value)
-            if not key:
-                continue
-
-            delta = max(-MAX_STEP, min(MAX_STEP, delta))
-
-            if is_fatigue:
-                cur = fatigue
-                # 生理上限之上不许再降 —— 硬门槛，不是感觉
-                if cur > HARD_CAP and delta < 0:
-                    continue
-                fatigue = _clamp(cur + delta)
-            else:
-                arousal = _clamp(arousal + delta)
-
-            seen.append(f"{axis_name}{key}")
+            matched_axis = (axis_name, item[len(hit):].strip(), is_fatigue)
             break
+        if matched_axis is None:
+            # 没轴名：先看能不能整条当重置词/增量词认出来
+            for axis_name, is_fatigue in (("困", True), ("欲", False)):
+                value = item
+                if _match_reset(axis_name, value) or _match(axis_name, value)[0]:
+                    matched_axis = (axis_name, value, is_fatigue)
+                    break
+        if matched_axis is None:
+            continue
+        axis_name, value, is_fatigue = matched_axis
 
-    return fatigue, arousal, seen
+        # 先看是不是「整个重来」的词
+        reset_key = _match_reset(axis_name, value)
+        if reset_key:
+            table = RESET_FATIGUE if is_fatigue else RESET_LIBIDO
+            target = table[reset_key]
+            # 只往下拨：本来就更低的不要抬起来
+            if is_fatigue:
+                fatigue = min(fatigue, _clamp(target))
+            else:
+                arousal = min(arousal, _clamp(target))
+            reset.add(axis_name)
+            seen.append(f"{axis_name}{reset_key}")
+            continue
+
+        key, delta = _match(axis_name, value)
+        if not key:
+            # 「困点」这种：轴名被剥掉后只剩「点」，但整条「困点」是表里的词
+            key2, delta2 = _match(axis_name, item)
+            if key2:
+                key, delta = key2, delta2
+        if not key:
+            continue
+
+        delta = max(-MAX_STEP, min(MAX_STEP, delta))
+
+        if is_fatigue:
+            cur = fatigue
+            # 生理上限之上不许再降 —— 硬门槛，不是感觉
+            if cur > HARD_CAP and delta < 0:
+                continue
+            fatigue = _clamp(cur + delta)
+        else:
+            arousal = _clamp(arousal + delta)
+
+        seen.append(f"{axis_name}{key}")
+
+    return fatigue, arousal, seen, reset
 
 
 # 困倦档位。五档，和协议里那五个增量词一一对应：
