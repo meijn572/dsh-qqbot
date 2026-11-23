@@ -52,21 +52,31 @@ DSH 会话、文件监听）留在桥接。2026-11-23 把最后两个纯闹钟
 
 ## 二、服务调度器的 10 个 tick
 
-`scheduler.py` 每轮 `_tick()` 顺序跑这 8 个，每个自己判断到没到点：
+`scheduler.py` 每轮 `_tick()` 顺序跑这 10 个，每个自己判断到没到点：
 
 ```
-_tick_wake            唤醒（随机间隔）
-_tick_l3_review       L3 生命周期复查        l3_review.days = 7
-_tick_l3_digest       L3 归并               每天 hour=6 之后
-_tick_profile         画像刷新               小时级闹钟，任务按 72 小时节流
-_tick_style           风格复盘               6 小时闹钟，任务按 3 天节流
-_tick_relationship    关系刷新               2 小时闹钟，任务按 72 小时节流
-_tick_backup          备份记忆库             每天 3 点，留 7 份
-_tick_review          人格复盘               6 小时闹钟，任务按 5 天节流
+tick                  闹钟频率        实际周期
+_tick_batch           5 分钟          5 分钟      ← 真周期
+_tick_core_review     1 小时          3 天        L4 核心
+_tick_profile         1 小时          72 小时     画像
+_tick_relationship    2 小时          72 小时     关系两节
+_tick_style           6 小时          3 天        风格
+_tick_review          6 小时          5 天        人格复盘
+_tick_l3_digest       每天 06:00 后   每天一次    L3 归并
+_tick_l3_review       1 天            7 天        生命周期复查
+_tick_backup          每天 03:00      每天一次    备份
+_tick_wake            随机间隔        按配置      唤醒
 ```
 
-**分工要点：闹钟只负责叫醒，跑不跑由任务自己判**（读 meta 里的 `last_run`）。
-所以闹钟频率比周期密，是为了「失败了能早点重试」。
+**两列不是一回事。** 闹钟只负责叫醒，跑不跑由端点自己读 `meta` 判断。
+
+为什么闹钟比周期密：
+
+```
+一、后端重启会丢计时器。写「3 天」的话重启后从 0 重新等，实际可能拖到 6 天
+二、密一点失败了能早点重试
+三、空探很便宜 —— 就读一行 meta，不查库不调模型
+```
 
 ### 实际运行状态（2026-11-23 21:40 查 meta）
 
@@ -123,7 +133,7 @@ TASKS = {
        所有 tick 都走 HTTP 调自己的端点
 
 桥接进程（bridge.py）
-  └─ 只调两个：/batch/run（每 5 分钟）、/core/review（每 10 分钟）
+  └─ 不调任何记忆维护端点 —— 最后两个闹钟 2026-11-23 挪进后端了
 
 Windows 计划任务
   └─ QQBot_L3Shadow（05:40，独立的一次性会话）
@@ -132,19 +142,19 @@ Windows 计划任务
 **调度和端点没有交叉：**
 
 ```
-端点              谁在定时叫
-/batch/run        bridge（5 分钟）
-/core/review      bridge（10 分钟）
-/l3/digest        scheduler
-/l3/review        scheduler
-/task/profile     scheduler
-/task/style       scheduler
-/task/relationship scheduler
-/task/review      scheduler
-/backup           scheduler
+端点                谁在定时叫
+/batch/run          scheduler（_tick_batch，5 分钟）
+/core/review        scheduler（_tick_core_review，1 小时闹钟 / 3 天执行）
+/l3/digest          scheduler（_tick_l3_digest，每天 6 点后）
+/l3/review          scheduler（_tick_l3_review，1 天闹钟 / 7 天执行）
+/task/profile       scheduler（_tick_profile，1 小时闹钟 / 72 小时执行）
+/task/style         scheduler（_tick_style，6 小时闹钟 / 3 天执行）
+/task/relationship  scheduler（_tick_relationship，2 小时闹钟 / 72 小时执行）
+/task/review        scheduler（_tick_review，6 小时闹钟 / 5 天执行）
+/backup             scheduler（_tick_backup，每天 3 点）
 ```
 
-每个端点只有一个定时调用方。
+**全部在 scheduler，每个端点只有一个定时调用方。**
 
 ## 三、聊天相关的循环（bridge）
 

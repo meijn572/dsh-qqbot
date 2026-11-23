@@ -162,11 +162,11 @@ activity_log  2379 行     她做过什么
 **内部再分：**
 
 ```text
-server.py (157KB)       HTTP 端点 + 业务逻辑（该拆还没拆）
+server.py (150KB)       HTTP 端点 + 业务逻辑（该拆还没拆）
 memory_core.py (137KB)  存储层，SQLite 读写
 extractor.py (55KB)     模型调用（蒸馏、复盘、标注）
 inputs.py (39KB)        素材配方（取数 + 渲染，不调模型）
-scheduler.py (20KB)     定时线程，8 个 tick
+scheduler.py (24KB)    定时线程，10 个 tick
 tasks/                  四个任务：画像 / 风格 / 关系 / 人格
 ```
 
@@ -196,19 +196,35 @@ L3 归并     几天没成功 / 是否正在连败 / 最近哪天跳过了
 
 ## 五、调度全在后端
 
+**注意：闹钟频率 ≠ 实际执行周期。** 每个 tick 只是「到点叫一声」，
+跑不跑由端点自己读 `meta` 决定。
+
 ```text
-服务的 scheduler 线程（全部）
-  _tick_batch           5 分钟            L0 → L1
-  _tick_core_review     10 分钟闹钟       服务端按 3 天节流
-  _tick_l3_digest       每天 06:00 后     L3 归并
-  _tick_l3_review       7 天              生命周期复查
-  _tick_profile         72 小时           画像刷新
-  _tick_style           3 天              风格复盘
-  _tick_relationship    72 小时           关系刷新
-  _tick_review          5 天              人格复盘
-  _tick_backup          每天 03:00        备份记忆库
-  _tick_wake            随机间隔          唤醒
+tick                  闹钟频率        实际执行周期
+_tick_batch           5 分钟          5 分钟      ← 真周期，蒸馏本该勤
+_tick_core_review     1 小时          3 天        L4 核心
+_tick_profile         1 小时          72 小时     画像
+_tick_relationship    2 小时          72 小时     关系两节
+_tick_style           6 小时          3 天        风格
+_tick_review          6 小时          5 天        人格复盘
+_tick_l3_digest       每天 06:00 后   每天一次    L3 归并
+_tick_l3_review       1 天            7 天        生命周期复查
+_tick_backup          每天 03:00      每天一次    备份
+_tick_wake            随机间隔        按配置      唤醒
 ```
+
+**为什么闹钟比周期密：**
+
+```text
+一、后端重启会丢计时器。写「3 天」的话，重启后从 0 重新等，
+   实际可能拖到 6 天。节流数字存在 meta 里，重启不影响。
+二、密一点失败了能早点重试。
+三、空探很便宜 —— 就读一行 meta，不查库不调模型。
+```
+
+**代价是日志多，所以统一在 1 小时左右就够。**
+原来 `_tick_core_review` 是 10 分钟探一次，和别的不一致，
+2026-11-23 统一成 1 小时。
 
 **全部在后端 scheduler 一个线程里。**
 

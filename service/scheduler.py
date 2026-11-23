@@ -78,6 +78,36 @@ class Scheduler:
             time.sleep(30)
 
     def _tick(self) -> None:
+        """每秒跑一次，把下面所有 tick 过一遍。
+
+        ## 设计：闹钟密，节流在任务自己那边
+
+        每个 _tick_xxx 都只是**闹钟** —— 到点就叫一声
+        `POST /<端点>`，跑不跑由端点自己判断（读 meta 里的 last_run）。
+
+        所以这里的频率和实际周期**不是一回事**：
+
+            tick 频率        实际周期
+            _tick_profile       1 小时    →  72 小时
+            _tick_style         6 小时    →  3 天
+            _tick_relationship  2 小时    →  72 小时
+            _tick_review        6 小时    →  5 天
+            _tick_core_review   1 小时    →  3 天
+            _tick_batch         5 分钟    →  5 分钟（真的是这个周期）
+            _tick_l3_digest     每天 6 点后 → 每天一次
+            _tick_backup        每天 3 点  → 每天一次
+            _tick_l3_review     1 天      →  7 天
+
+        为什么不直接把频率设成实际周期：
+
+            一、后端重启会丢计时器。写「3 天」的话，重启后从 0 重新等，
+               实际可能拖到 6 天。节流数字存在 meta 里，重启不影响。
+            二、密一点失败了能早点重试。
+            三、空探很便宜 —— 就读一行 meta，不查库不调模型。
+
+        代价是日志会多。所以别把频率设得过分密：1 小时左右就够，
+        没必要像以前那样某个 tick 每 10 分钟探一次。
+        """
         now = time.time()
         st = self._load_state()
         changed = False
@@ -131,7 +161,10 @@ class Scheduler:
             _log(f"{path} failed: {exc}")
 
     def _tick_l3_digest(self, st: dict, now: float) -> bool:
-        """每天在锚点时刻之后叫一次，让 /l3/digest 自己判断今天跑过没有。
+        """闹钟：每天在锚点时刻之后叫一次。
+
+        **实际周期每天一次** —— 这是少数几个闹钟周期和实际周期一致的。
+        让 /l3/digest 自己判断今天跑过没有。
 
         间隔和上次跑到哪都在服务端的 meta 里，两边别各记一份。
         这里只保证「每天至少醒一次，而且是在 hour 点之后」——
@@ -155,7 +188,10 @@ class Scheduler:
         return True
 
     def _tick_profile(self, st: dict, now: float) -> bool:
-        """每小时叫一次 /task/profile，真正的节流在那边（按 meta 里的 last_run + hours）。
+        """闹钟：每小时叫一次 /task/profile。
+
+        **实际周期 72 小时**（schedule.profile_refresh）。真正的节流在那边，
+        按 meta 里的 last_run + hours 判断。
 
         以前这个闹钟在桥接里（profile_refresh_loop 每 30 分钟一次）。
         画像的执行早就搬到后端了，闹钟留着就意味着桥接还在替一个不归它管的任务计时。
@@ -171,7 +207,9 @@ class Scheduler:
         return True
 
     def _tick_style(self, st: dict, now: float) -> bool:
-        """每 6 小时叫一次 /task/style，节流在那边（meta 里的 last_run + days）。
+        """闹钟：每 6 小时叫一次 /task/style。
+
+        **实际周期 3 天**（schedule.style_review.days），节流在那边。
 
         和 profile 一样的形状：这边是闹钟，跑不跑由任务自己判。
         探测频率比 3 天的周期密得多，是为了失败之后能早点重试 ——
@@ -187,7 +225,9 @@ class Scheduler:
         return True
 
     def _tick_relationship(self, st: dict, now: float) -> bool:
-        """每 2 小时叫一次 /task/relationship，节流在那边（meta + hours）。
+        """闹钟：每 2 小时叫一次 /task/relationship。
+
+        **实际周期 72 小时**（schedule.relationship.hours），节流在那边。
 
         它要重写「最近关系」那节，而那一节决定她此刻用什么姿态接话 ——
         所以探测频率比 profile/style 密一点，状态旧了能早点换。
@@ -252,9 +292,12 @@ class Scheduler:
             _log(f"backup 失败：{exc}")
 
     def _tick_batch(self, st: dict, now: float) -> bool:
-        """定时叫 /batch/run：L0 提炼成 L1 便签。
+        """闹钟：叫 /batch/run，把 L0 提炼成 L1 便签。
 
-        每 5 分钟一次（schedule.memory_batch.every_minutes）。
+        **实际周期就是 5 分钟**（schedule.memory_batch.every_minutes）——
+        这是少数几个闹钟周期等于真实周期的，因为蒸馏本来就该勤。
+        没有「等 3 天」那层节流；服务端只判「有没有新 L0」，
+        没有就返回 waiting，不调模型。
 
         以前这个闹钟在桥接里（memory_batch_loop）。它只调后端接口，
         不碰 QQ 也不碰 DSH，放在桥接里等于让 QQ 那侧替后端计时 ——
@@ -274,15 +317,20 @@ class Scheduler:
         return True
 
     def _tick_core_review(self, st: dict, now: float) -> bool:
-        """定时叫 /core/review：从已结束的 L3 里挑核心记忆写 L4。
+        """闹钟：叫 /core/review 一次。
 
-        每 10 分钟探一次，服务端按 schedule.core_review.days（默认 3 天）
-        节流。空探只读 meta，不调模型。
+        **实际周期不是这里决定的。** 这里每 1 小时问一次
+        「该跑了没」，真正的节流在 /core/review 里读
+        schedule.core_review.days（默认 3 天）。
+
+        所以 L4 核心记忆是 3 天复盘一次，不是 1 小时一次 ——
+        没到日子的时候，这个调用只读一行 meta 就返回 not-due，
+        不查库、不调模型。
 
         同样是从桥接挪过来的（core_review_loop）。
         """
         last = float(st.get("core_review_poke") or 0)
-        if now - last < 600:
+        if now - last < 3600:
             return False
         st["core_review_poke"] = now
         threading.Thread(target=self._post, args=("/core/review", {}),
@@ -291,7 +339,9 @@ class Scheduler:
         return True
 
     def _tick_review(self, st: dict, now: float) -> bool:
-        """每 6 小时叫一次 /task/review，节流在那边（meta + persona_review.days）。
+        """闹钟：每 6 小时叫一次 /task/review。
+
+        **实际周期 5 天**（schedule.persona_review.days），节流在那边。
 
         人格复盘 5 天才该跑一次，探测密一点是为了失败能早重试。
         它只产候选，不写人格 —— 空探就是读个 meta，很便宜。
