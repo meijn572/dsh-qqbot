@@ -298,7 +298,23 @@ async function load(){
   // 换成身体档位 —— 那个每轮在变。
   $('#quick').textContent = `困倦 ${s.fatigue_level||'—'} · 性欲 ${s.libido_level||'—'} · 记忆 ${s.memory_count} 条 · 收藏表情 ${s.stickers_user} 张 · B站 ${s.bili_logged_in?'已登录':'未登录'}`;
   if(!$('#overview').hidden){
-    let h='<div class="card"><div class="k">服务端口</div><div class="grid" style="margin-top:8px">';
+    // 异常栏：只在有问题时出现。空的绿条没人看，久了连红条也一起忽略。
+    let h='';
+    const alerts=(s.alerts||[]);
+    if(alerts.length){
+      h+='<div class="card" style="border-color:#d29922"><div class="k">需要看一眼</div>';
+      for(const a of alerts){
+        const cls=a.level==='bad'?'bad':'warn';
+        h+=`<div class="alert-row">`
+          +`<span class="badge ${cls}">${a.level==='bad'?'异常':'注意'}</span> `
+          +`<b>${esc(a.what||'')}</b> `
+          +`<span>${esc(a.detail||'')}</span>`
+          +(a.hint?` <span class="mut">（${esc(a.hint)}）</span>`:'')
+          +`</div>`;
+      }
+      h+='</div>';
+    }
+    h+='<div class="card"><div class="k">服务端口</div><div class="grid" style="margin-top:8px">';
     for(const [k,v] of Object.entries(s.ports)) h+=`<div><div class="k">${k}</div><div class="v">${badge(v)}</div></div>`;
     h+='</div></div>';
     h+=`<div class="card"><div class="k">她现在的状态</div><div class="grid" style="margin-top:8px">

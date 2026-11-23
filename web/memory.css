@@ -38,3 +38,37 @@
 .bhrow:last-child{border-bottom:none}
 .bhrow .bt{color:#c9d4de;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bhrow .br{color:#a9b7c4;text-align:right;white-space:nowrap;font-size:12.5px}
+
+.alert-row{
+  margin:7px 0;
+  font-size:13px;
+  line-height:1.6;
+}
+.alert-row b{
+  font-weight:600;
+}
+.alert-row /* 徽章：原来只有 margin，没有任何配色 —— 页面上所有
+   「在线/离线」「开/关」「L1-L4 状态」都是浏览器默认样子，看不出区别。 */
+.badge{
+  display:inline-block;
+  padding:1px 6px;
+  border-radius:3px;
+  font-size:12px;
+  line-height:1.5;
+  border:1px solid transparent;
+}
+.badge.ok{
+  background:rgba(63,185,80,.15);
+  border-color:rgba(63,185,80,.4);
+  color:#3fb950;
+}
+.badge.bad{
+  background:rgba(248,81,73,.15);
+  border-color:rgba(248,81,73,.4);
+  color:#f85149;
+}
+.badge.warn{
+  background:rgba(210,153,34,.15);
+  border-color:rgba(210,153,34,.4);
+  color:#d29922;
+}

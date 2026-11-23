@@ -221,8 +221,10 @@ PORTS = {
     "记忆服务": 8081,
     "OneBot WS": 3001,
     "OneBot HTTP": 3000,
-    "AstrBot 面板": 6185,
-    "AstrBot WS": 6199,
+    # 原来这里是 AstrBot 时代的 6185 / 6199，那两个服务早就没了 ——
+    # 异常栏因此一直报「没在跑：AstrBot 面板」，是假警报。
+    # 假警报会让人习惯性忽略整栏，所以删掉。
+    "面板": 6080,
 }
 
 
@@ -1127,6 +1129,81 @@ def qr_status() -> dict:
     }
 
 
+def alerts_payload() -> list[dict]:
+    """系统里需要人看一眼的事。空列表 = 一切正常。
+
+    只报异常，不报正常 —— 常驻的绿条没人看，久了连红条也一起忽略。
+
+    阈值写在这里，前端只管显示。
+    """
+    out: list[dict] = []
+
+    # ---- L3 归并 ----
+    # 单点：05:40 的计划任务没产出，这一天就不归并（跳过而不是兜底，
+    # 因为两套写法混着写会让库里的文风掺起来）。所以要能一眼看见漏了没。
+    try:
+        l3 = cmem_post("/l3/status", {}) or {}
+        days = l3.get("days_since_ok")
+        fails = int(l3.get("consecutive_fails") or 0)
+        if fails >= 1:
+            out.append({
+                "level": "bad",
+                "what": "L3 归并",
+                "detail": f"连续失败 {fails} 次；上次成功 {l3.get('last_ok_at') or '未知'}",
+                "hint": "L1 便签留 10 天，可以手动补",
+            })
+        elif days is not None and days > 1.5:
+            out.append({
+                "level": "warn",
+                "what": "L3 归并",
+                "detail": f"{days:.1f} 天没有成功归并；上次 {l3.get('last_ok_at') or '未知'}",
+                "hint": "检查 05:40 的计划任务有没有产出",
+            })
+        # 最近哪天跳过了
+        for rec in (l3.get("recent") or [])[-2:]:
+            if rec.get("last_skipped"):
+                out.append({
+                    "level": "warn",
+                    "what": f"L3 归并 {rec.get('date')}",
+                    "detail": f"跳过：{rec.get('last_skipped')}",
+                    "hint": "",
+                })
+    except Exception as exc:  # noqa: BLE001
+        out.append({
+            "level": "warn", "what": "L3 状态",
+            "detail": f"读不到：{str(exc)[:80]}", "hint": "",
+        })
+
+    # ---- 桥接心跳 ----
+    try:
+        h = health()
+        age = int(h.get("age") or 0)
+        if not h.get("alive"):
+            out.append({"level": "bad", "what": "桥接",
+                        "detail": "没有心跳文件，进程可能没起",
+                        "hint": "面板下方有「重启桥接」"})
+        elif age > 120:
+            out.append({"level": "bad", "what": "桥接",
+                        "detail": f"心跳停在 {age} 秒前",
+                        "hint": "进程可能卡住了"})
+    except Exception:  # noqa: BLE001
+        pass
+
+    # ---- 端口 ----
+    try:
+        with ThreadPoolExecutor(max_workers=len(PORTS)) as pool:
+            port_status = dict(zip(PORTS, pool.map(port_open, PORTS.values())))
+        down = [k for k, v in port_status.items() if not v]
+        if down:
+            out.append({"level": "bad", "what": "端口",
+                        "detail": "没在跑：" + "、".join(down),
+                        "hint": ""})
+    except Exception:  # noqa: BLE001
+        pass
+
+    return out
+
+
 def status_payload() -> dict:
     st = read_json(STATE_FILE)
     bindings = {}
@@ -1153,4 +1230,6 @@ def status_payload() -> dict:
         "stickers_user": sum(1 for _ in STICKERS.rglob("u_*")) if STICKERS.is_dir() else 0,
         "bili_logged_in": bili_payload()["logged_in"],
         "memory_count": memory_payload()["count"],
+        # 需要人看一眼的事；空列表表示一切正常
+        "alerts": alerts_payload(),
     }
