@@ -42,6 +42,7 @@ def _interval_hours() -> float:
 
 
 def run(store, llm, embedder, body: dict) -> dict:
+    import inputs
     now = time.time()
     last_run = store.meta_get_float(META_LAST_RUN, 0.0)
     hours = _interval_hours()
@@ -55,9 +56,10 @@ def run(store, llm, embedder, body: dict) -> dict:
     until = float(body.get("until") or 0) or now
 
     old = store.get_relationships()
-    bond = str((old.get("bond") or {}).get("text") or "").strip()
+    # 任务书不再贴「我们之间」（system prompt 里逐字都有），改成给 L3 事件
+    events = inputs.events_in_window(store, since, until)
     prompt = (RELATIONSHIP_SYSTEM + "\n\n"
-              + build_task_prompt(bond, since, until))
+              + build_task_prompt(events, since, until))
     result = run_session("relationship", prompt, timeout=900, expect="recent")
     if not result.get("ok"):
         return {"ok": False, "task": "relationship",

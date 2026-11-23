@@ -90,46 +90,32 @@ reason 一句话说清依据，别把内容复述一遍
 """
 
 
-def build_task_prompt(constitution: str, profile: str,
-                      recent: str, bond: str, history: str,
+def build_task_prompt(history: str, events: str,
                       since: float, until: float,
                       budget_chars: int = 60000) -> str:
     """拼这次的任务书（会话的 user 消息）。
 
-    和以前拼素材的差别只有「记录从哪来」：不再由后端筛好塞进来，
-    改成告诉它会话窗口、让它自己读。
+    2026-11-24 改：不再贴核心设定 / 画像 / 关系两节 —— 都逐字在 system prompt
+    里。以前这里贴了 3,857 字，等于把人格抄第二遍。
 
-    「要改的三节在最前，别动的东西在中间，记录放最后」这个顺序保留 ——
-    素材放前面会把模型带着走，那是踩过的。
+    只留两样：上一次没被采纳的候选（system 里没有），和这段时间的 L3 事件。
     """
     import time as _time
 
     def stamp(ts: float) -> str:
         return _time.strftime("%m-%d %H:%M", _time.localtime(ts))
 
-    parts = [
-        "【核心设定 —— 你要改的是其中三节，别处不许动】\n"
-        + (constitution or "（空的）")
-    ]
-    if profile:
-        parts.append("【我眼中的主人 —— 只是背景，不要改它】\n" + profile)
-    if recent or bond:
-        lines = ["【关系两节 —— 不归你管，一个字都不要碰】"]
-        if recent:
-            lines.append("最近关系：\n" + recent)
-        if bond:
-            lines.append("我们之间：\n" + bond)
-        parts.append("\n".join(lines))
-    if history:
+    parts = []
+    if history.strip():
         parts.append("【上一次你提过、还没被采纳的候选 —— 别重复提】\n" + history)
+    if events.strip():
+        parts.append("【这几天发生的事 —— 挑可疑的那几件去查原话】\n" + events)
 
     hours = max(1, int((until - since) / 3600))
     parts.append(
-        "【这几天的记录】\n"
-        f"截止到 {stamp(until)}，往回约 {hours} 小时"
-        f"（{stamp(since)} 起）。\n"
-        "用 read_window 读这段时间的原话，一次读不完就分几次，"
-        f"总共别超过 {budget_chars} 字。\n"
-        "要查某件事的来龙去脉，用 search_events / read_event。"
+        "【本次窗口】\n"
+        f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
+        "要看某件事当时怎么说的，用 read_window 读原话（一次读不完就分几次，"
+        f"总共别超过 {budget_chars} 字），或者拿上面事件里的 id 用 read_event。"
     )
     return "\n\n".join(parts)

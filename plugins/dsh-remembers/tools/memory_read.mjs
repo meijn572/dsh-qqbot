@@ -274,6 +274,7 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
       hours: { type: "number", description: "往回读多少小时，默认 24" },
       until: { type: "number", description: "截止时间（unix 秒），不填就是现在" },
       with_l0: { type: "boolean", description: "要不要带原话 L0，默认带" },
+      with_l3: { type: "boolean", description: "要不要带事件 L3，默认不带（复盘才需要）" },
     },
     output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
     execute: async (args) => {
@@ -283,7 +284,12 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
       const withL0 = args.with_l0 === undefined ? true : Boolean(args.with_l0);
       const until = Number(args.until) > 0 ? Number(args.until) : Date.now() / 1000;
       const since = until - hours * 3600;
-      const tiers = withL0 ? "L1,L0" : "L1";
+      // L3 只在要的时候带：它是提炼过的事件（三天约 2,772 字），
+      // 平常对话里用不上，读了纯占上下文。
+      const withL3 = Boolean(args.with_l3);
+      const tiers = withL3
+        ? (withL0 ? "L1,L3,L0" : "L1,L3")
+        : (withL0 ? "L1,L0" : "L1");
       try {
         const url = endpoint + "/window?since=" + Math.floor(since)
           + "&until=" + Math.floor(until) + "&tiers=" + tiers + "&limit=400"

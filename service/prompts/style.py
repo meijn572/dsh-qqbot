@@ -72,20 +72,15 @@ STYLE_SYSTEM = """你在调整自己「说话的方式」。
 """
 
 
-def build_task_prompt(current: str, since: float, until: float,
+def build_task_prompt(events: str, since: float, until: float,
                       budget_chars: int = 60000) -> str:
-    """拼这次的任务书（作为会话的 user 消息）。
+    """拼这次的任务书（会话的 user 消息）。
 
-    和以前「后端把素材全塞进去」的区别：**不再塞原话了**。
-    会话自己用 read_window 读，读几次、重点看哪儿，由它定。
-    后端只负责告诉它三件事：
+    2026-11-24 改：**不再贴当前风格**。它已经在 system prompt 的人格段里了
+    （逐字都在），贴一遍纯属重复。改成给这段时间的 L3 事件 —— 那是提炼过的
+    「发生了什么」，同样是几百到几千字，但信息密度高得多。
 
-        现在这一段是什么   要改的就是它
-        看哪一段时间       窗口由后端算（上次复盘到现在）
-        结果长什么样       沿用原来的 JSON 契约
-
-    人格不贴 —— 会话的 system prompt 里已经有人格了，
-    以前那份「【完整人格】只用来定边界」是给单次调用补的，这里纯重复。
+    原话仍然不给：要查证哪件事，它自己 read_window / read_event。
     """
     import time as _time
 
@@ -93,22 +88,20 @@ def build_task_prompt(current: str, since: float, until: float,
         return _time.strftime("%m-%d %H:%M", _time.localtime(ts))
 
     hours = max(1, int((until - since) / 3600))
-    parts = [
-        "【当前风格 —— 要改的就是这一段】\n" + (current or "（空）"),
-        (
-            "【本次窗口】\n"
-            f"截止到 {stamp(until)}，往回约 {hours} 小时"
-            f"（{stamp(since)} 起）。\n"
-            "用 read_window 读这段时间的原话。一次读不完就分几次，"
-            f"总共别超过 {budget_chars} 字；读的时候优先看"
-            "「他说我说话方式」和「我答应了怎么说话」的地方。\n"
-            "想查某件事的细节，可以用 search_events 搜。"
-        ),
-        (
-            "【输出】\n"
-            "只输出一个 JSON，不要解释、不要代码块：\n"
-            '{"style":"- …\\n- …","reason":"为什么改，一句话"}\n'
-            "不用改就返回 {\"style\":\"\",\"reason\":\"没变化\"}。"
-        ),
-    ]
+    parts = []
+    if events.strip():
+        parts.append("【这段时间发生的事 —— 挑你要说的那几件去查原话】\n" + events)
+    parts.append(
+        "【本次窗口】\n"
+        f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
+        "要看某件事当时怎么说的，用 read_window 读原话（一次读不完就分几次，"
+        f"总共别超过 {budget_chars} 字），或者拿上面事件里的 id 用 read_event。\n"
+        "也可以用 search_quotes 只搜原话。"
+    )
+    parts.append(
+        "【输出】\n"
+        "只输出一个 JSON，不要解释、不要代码块：\n"
+        '{"style":"- …\\n- …","reason":"为什么改，一句话"}\n'
+        '不用改就返回 {"style":"","reason":"没变化"}。'
+    )
     return "\n\n".join(parts)

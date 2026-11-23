@@ -191,6 +191,7 @@ def _seed_last_run(store) -> float:
 # ---------------------------------------------------------------------------
 
 def run(store, llm, embedder, body: dict) -> dict:
+    import inputs
     now = time.time()
     last_run = store.meta_get_float(META_LAST_RUN, 0.0)
     if not last_run:
@@ -206,16 +207,11 @@ def run(store, llm, embedder, body: dict) -> dict:
     since = float(body.get("since") or 0) or last_run or (now - 7 * 86400)
     until = float(body.get("until") or 0) or now
 
-    persona = store.get_persona()
-    rel = store.get_relationships()
-    prompt = (REVIEW_SYSTEM + "\n\n" + build_task_prompt(
-        str(persona.get("constitution") or ""),
-        str(store.get_user_profile() or ""),
-        str(rel.get("recent") or "") if not isinstance(
-            rel.get("recent"), dict) else str((rel["recent"] or {}).get("text") or ""),
-        str((rel.get("bond") or {}).get("text") or "")
-        if isinstance(rel.get("bond"), dict) else str(rel.get("bond") or ""),
-        _history(), since, until))
+    # 任务书只带「没被采纳的候选」和 L3 事件 ——
+    # 核心设定/画像/关系两节都逐字在 system prompt 里，不再抄第二遍
+    events = inputs.events_in_window(store, since, until)
+    prompt = (REVIEW_SYSTEM + "\n\n"
+              + build_task_prompt(_history(), events, since, until))
     result = run_session("review", prompt, timeout=900, expect="refs")
     if not result.get("ok"):
         return {"ok": False, "task": "review",

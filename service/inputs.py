@@ -976,6 +976,38 @@ RECIPES = {
 }
 
 
+
+def events_in_window(store, since: float, until: float,
+                     max_chars: int = 8000) -> str:
+    """渲染窗口内的 L3 事件，给复盘会话当骨架。
+
+    为什么是 L3 不是 L0：L0 是原话（三天三万多字），L3 是提炼过的事件
+    （三天约 2,772 字）。复盘要的是「发生了什么」，原话留到它自己要查证时
+    再用 read_window / read_event 去取。
+
+    带 id：出现要看细节的，可以拿 id 去 read_event。
+    """
+    import time as _time
+
+    rows = store.conn.execute(
+        "SELECT id, ts, thread_title, text FROM memory "
+        "WHERE tier='L3' AND ts>=? AND ts<? ORDER BY ts ASC",
+        (float(since), float(until))).fetchall()
+
+    out: list[str] = []
+    used = 0
+    for r in rows:
+        stamp = _time.strftime("%m-%d %H:%M", _time.localtime(float(r["ts"])))
+        title = str(r["thread_title"] or "").strip()
+        body = " ".join(str(r["text"] or "").split())
+        line = f"- [{stamp}] {title}：{body}（id:{r['id']}）"
+        if used + len(line) > max_chars:
+            out.append(f"- （还有 {len(rows) - len(out)} 条没放下，需要就看 search_events）")
+            break
+        out.append(line)
+        used += len(line)
+    return "\n".join(out)
+
 def run(store, name: str, body: dict, embedder=None) -> dict:
     fn = RECIPES.get(str(name or "").strip().lower())
     if fn is None:

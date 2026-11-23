@@ -158,15 +158,14 @@ PROFILE_TAIL = (
 MAX_EVIDENCE_CHARS = 24000
 
 
-def build_task_prompt(existing: str, since: float, until: float,
+def build_task_prompt(events: str, since: float, until: float,
                       budget_chars: int = 60000) -> str:
     """拼这次的任务书（会话的 user 消息）。
 
-    和以前拼素材的差别：记录不再由后端筛好塞进来，改为告诉它会话窗口，
-    让它自己用 read_window 读、用 search_events 查证。
+    2026-11-24 改：不再贴现有画像 —— 它逐字都在 system prompt 的人格段里。
+    ops 里要按原句匹配的那些行，从 system prompt 里照抄就行（已核对是原样）。
 
-    「现有画像放前面、素材放后面」那条注意仍然成立，只是素材换成了
-    「去哪里读」的说明 —— 画像还是主体。
+    改成给这段时间的 L3 事件当骨架；要找原话再自己 read_window。
     """
     import time as _time
 
@@ -175,17 +174,12 @@ def build_task_prompt(existing: str, since: float, until: float,
 
     hours = max(1, int((until - since) / 3600))
     parts = []
-    if existing:
-        parts.append("【现有画像 —— 这是主体，你只挑要改的几条】\n" + existing)
-    else:
-        parts.append("【现有画像 —— 还是空的，只做 add】")
-
+    if events.strip():
+        parts.append("【上次刷新以来发生的事 —— 只用来找新特征】\n" + events)
     parts.append(
-        "【上次刷新以来的记录 —— 只用来找新特征，不要照着它写】\n"
-        f"截止到 {stamp(until)}，往回约 {hours} 小时"
-        f"（{stamp(since)} 起）。\n"
-        "用 read_window 读这段时间的原话，一次读不完就分几次，"
-        f"总共别超过 {budget_chars} 字。\n"
-        "要确认某件事的来龙去脉，用 search_events / read_event。"
+        "【本次窗口】\n"
+        f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
+        "要看某件事当时怎么说的，用 read_window 读原话（一次读不完就分几次，"
+        f"总共别超过 {budget_chars} 字），或者拿上面事件里的 id 用 read_event。"
     )
     return "\n\n".join(parts) + PROFILE_TAIL

@@ -86,8 +86,10 @@ def run(store, llm, embedder, body: dict) -> dict:
         since = now - 3 * 86400
     until = float(body.get("until") or 0) or now
 
+    # 任务书不再贴当前风格（system prompt 里逐字都有），改成给 L3 事件
+    events = inputs.events_in_window(store, since, until)
     prompt = (STYLE_SYSTEM + "\n\n"
-              + build_task_prompt(current, since, until))
+              + build_task_prompt(events, since, until))
     result = run_session("style", prompt, timeout=900, expect="style")
     if not result.get("ok"):
         return {"ok": False, "task": "style", "error": result.get("error"),
