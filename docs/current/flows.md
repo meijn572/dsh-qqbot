@@ -1,17 +1,23 @@
 > 版本：2026-11-23
-> 对应代码：service/server.py, service/scheduler.py, bridge.py @ 4822268
+> 对应代码：service/server.py, service/scheduler.py, bridge.py @ c2496eb
 > 状态：当前有效
 
 # 现在的流程总览
 
 2026-11-23
 
-## 〇、两套调度器
+## 〇、调度器只有一个
 
-**桥接（bridge.py）**：`asyncio.create_task` 起的一批循环，偏聊天和采集。
-**服务（service/scheduler.py）**：独立线程，8 个 tick，偏记忆维护和人格。
+**服务（service/scheduler.py）**：独立线程，10 个 tick。
 
-两边分工不同，不要以为只有一处。
+记忆管线、人格复盘、备份、唤醒全在这里。
+
+**桥接（bridge.py）**：`asyncio.create_task` 起的循环，偏聊天和采集 ——
+轮询唤醒文件、转发 DSH 冒出来的话、心跳、表情、归档。
+
+**分工：** 纯计时器在后端 scheduler；依赖桥接自己东西的（OneBot 连接、
+DSH 会话、文件监听）留在桥接。2026-11-23 把最后两个纯闹钟
+（`memory_batch_loop` / `core_review_loop`）挪进了后端。
 
 ## 一、记忆管线
 
@@ -44,7 +50,7 @@
   plan_core：从已结束的 L3 里挑构成性事件，写 L4
 ```
 
-## 二、服务调度器的 8 个 tick
+## 二、服务调度器的 10 个 tick
 
 `scheduler.py` 每轮 `_tick()` 顺序跑这 8 个，每个自己判断到没到点：
 
@@ -181,7 +187,36 @@ search_segments   按话题搜一段过去的对话（归并流程在用）
 read_window       按时间窗口取便签 + 原话（归并流程在用）
 ```
 
-## 七、这次删掉的死代码
+**给运维看的：**
+
+```
+POST /l3/status   上次 L3 归并什么时候成功的、有没有连败、最近跳过哪些天
+```
+
+## 七、异常怎么被发现
+
+**不用兜底，只要第二天能看见。**
+
+```text
+面板概览页顶部   异常栏，只在有问题时出现
+  检查            L3 归并几天没成功 / 桥接心跳 / 端口
+  空列表 = 正常   整栏不出现
+
+POST /l3/status  L3 归并的详细状态
+  last_ok_at           上次成功
+  days_since_ok        距今几天
+  consecutive_fails    连败次数
+  recent[]             最近几天的记录，含 skipped 原因
+```
+
+**为什么不做自动重试：** 之前为在正式库试 shadow 把游标退回旧窗口，
+JSON 对不上，按设计退回 legacy，而 legacy 拿着错位窗口把 29 条 L1
+连同历史事件重归并了一遍，17 条老事件被顺带更新。
+
+重试要处理「窗口怎么对齐」，搞不好就是踩过的那个坑。
+L1 便签留 10 天，漏一天随时 force 补。
+
+## 八、这次删掉的死代码
 
 ```
 sleep_consolidate   extractor.py  零调用
@@ -190,16 +225,16 @@ summarize_episode   extractor.py  _episode 端点第 2581 行就 return
 mark_lifecycle 的 L3 机械规则      和模型的每日判断打架
 ```
 
-## 八、悬空点
+## 九、悬空点
 
-### 8.1 L4 的约定抽取断了
+### 9.1 L4 的约定抽取断了
 
 `extract_rules` 删了（零调用），L4 的「约定/底线」不再有自动来源。
 `plan_core` 只从「已结束的 L3」里挑构成性事件，不抽规则。
 
 **影响**：核心设定里的那几条底线，以后不会自动变多。
 
-### 8.2 bridge 里两个死函数
+### 9.2 bridge 里两个死函数
 
 ```
 review_cfg()         bridge.py:1880   零调用
@@ -207,7 +242,7 @@ review_cfg()         bridge.py:1880   零调用
                      service/tasks/review.py:168，不是这个函数
 ```
 
-### 8.3 一次失败的老错误
+### 9.3 一次失败的老错误
 
 ```
 meta.batch_last_error      "llm returned no parseable JSON"
@@ -216,7 +251,7 @@ meta.batch_last_error_at   11-14 15:38
 
 11-14 那次批量抽取失败过，之后没再失败（时间戳没更新）。
 
-### 8.4 05:40 的 shadow 计划任务
+### 9.4 05:40 的 shadow 计划任务
 
 独立于 bridge 的 Windows 计划任务（`QQBot_L3Shadow`），
 用 `l3-shadow` profile 起一次性会话。
