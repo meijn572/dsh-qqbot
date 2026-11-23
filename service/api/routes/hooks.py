@@ -117,10 +117,16 @@ def pre_step(store, embedder, body: dict) -> dict:
     if query:
         got = inputs.run(store, "recall", {
             "query": query,
-            "tiers": ["L1", "L3"],
-            # L1 现在是索引（一条 30 字），命中时还会带 1–2 句原话；
-            # L3 是事件。两者信息密度差不多，所以配额对半。
-            "limits": {"L1": 10, "L3": 10},
+            # 只搜 L3，不再搜 L1。
+            #
+            # L1 是 50 字级的摘要，L3 是 200 字级的叙事（起因、转折、
+            # 各方反应、边界在哪都写着）。两个一起召回等于同一件事说两遍，
+            # 而配额是有限的。
+            #
+            # 原话不缺：L3 底下直接挂着 L0（derived_from），
+            # recipe_recall 命中 L3 时会挑 2-3 句附在下面。
+            "tiers": ["L3"],
+            "limits": {"L3": 12},
             "scope": body.get("scope") or "",
             "max_chars": 3000,
             # 这是真实对话里的召回 —— 只有这条路径算「她想起来了」

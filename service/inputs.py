@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 from render import (cut_lines, render_batches, render_diary, render_diary_row,
@@ -653,6 +654,85 @@ RECALL_HEADER = ("以下是你记得的事（不是刚听到的话）。\n"
 RECENT_HEADER = "以下是最近的对话原话（按时间从早到晚）："
 
 
+def _l3_quotes(store, l3_id: int, l3_text: str = "", *,
+               max_lines: int = 3, max_chars: int = 240) -> list[str]:
+    """取一条 L3 底下最值得看的几句原话。
+
+    挑法不是「取前几条」——那些常常是开场寒暄。也不是「首尾 + 最长」——
+    实测那样会挑到收尾的「结束了，抱着你躺着」，而叙事里最重的
+    「害羞不是不敢，是不好意思」挑不到。
+
+    真正该挑的是「被这条叙事采纳过的原话」：把那句原话切成人话片段，
+    看有多少片段出现在 L3 正文里。命中多的说明 L3 就是靠它写的，
+    附上去她才能想起当时怎么说出口的。
+
+    兜底（一句都没命中）：她说的最长那句 + 第一条，保证不为空。
+    """
+    try:
+        rows = store.conn.execute(
+            "SELECT m.text AS text, m.ts AS ts "
+            "FROM memory_links l JOIN memory m ON m.id = l.parent_id "
+            "WHERE l.child_id = ? AND m.tier = 'L0' ORDER BY m.ts",
+            (int(l3_id),),
+        ).fetchall()
+    except Exception:  # noqa: BLE001
+        return []
+    if not rows:
+        return []
+
+    def one(raw) -> str:
+        return " ".join(str(raw or "").split())
+
+    body = one(l3_text)
+
+    def score(raw: str) -> int:
+        """这句原话有多少片段被写进了叙事。"""
+        if not body:
+            return 0
+        # 按标点切片段，只留 4 字以上的 —— 太短的（「嗯」「好」）到处都命中
+        parts = [p for p in re.split(r"[，。！？；、,.!?;\s]+", raw) if len(p) >= 4]
+        return sum(1 for p in parts if p in body)
+
+    scored = []
+    for r in rows:
+        t = one(r["text"])
+        if t:
+            scored.append((score(t), len(t), t))
+
+    picked: list[str] = []
+    seen: set[str] = set()
+
+    def take(t: str) -> None:
+        if not t or t in seen or len(picked) >= max_lines:
+            return
+        seen.add(t)
+        picked.append(t)
+
+    # 一、按「被叙事采纳的程度」挑
+    for sc, _ln, t in sorted(scored, key=lambda x: (-x[0], -x[1])):
+        if sc <= 0:
+            break
+        take(t)
+
+    # 二、兜底：她说的最长那句 + 第一条
+    if not picked:
+        mine = [t[2:].strip() for _sc, _ln, t in scored if t.startswith("我：")]
+        if mine:
+            take(max(mine, key=len))
+        take(scored[0][2])
+
+    # 三、压字数
+    out: list[str] = []
+    used = 0
+    for t in picked:
+        room = max_chars - used
+        if room <= 20:
+            break
+        out.append(t[:room])
+        used += min(len(t), room)
+    return out
+
+
 def recipe_recall(store, body: dict, embedder=None) -> dict:
     """对话/主动说用的召回。
 
@@ -794,6 +874,12 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
         # 再补一遍原话等于同一条内容出现两次。
         if tier == "L1" and len(text) <= 60:
             got = quotes_by.get(int(item.get("id") or 0)) or []
+            if got:
+                lines.append("    当时：" + " ／ ".join(got))
+        # L3 也补原话。原来只有 L1 会带，而 L3 才是叙事主体 ——
+        # 不带原话的话，她只知道「那晚聊了恋人这件事」，不知道当时怎么说出口的。
+        elif tier == "L3" and item.get("id"):
+            got = _l3_quotes(store, int(item["id"]), text)
             if got:
                 lines.append("    当时：" + " ／ ".join(got))
 
