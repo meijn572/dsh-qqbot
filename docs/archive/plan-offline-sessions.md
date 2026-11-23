@@ -177,6 +177,29 @@ L3 现在已经转正了（`/l3/digest` 读的就是每天 05:40 影子写出来
                              所以 system 侧要稳定，素材放 user 侧
 ```
 
+## 六之二、踩到的坑：完整性级别（2026-11-24 已解）
+
+起会话一直报 `EPERM: open profiles\review\cordis.yml`，查下来不是权限配置：
+
+```text
+C:\Users\12152\.dsh-qqbot                        Mandatory Label\Low (OI)(CI)(NW)
+  └ reminders-service\.venv-win\Scripts\python.exe   继承 Low
+        → 它起的任何进程都是 Low → 写不了 Medium 标记的 profiles\*
+```
+
+**当初「服务进程起不来 dsh」的判断是对的，但原因是进程级别，不是文件权限。**
+
+解法：
+
+```powershell
+icacls C:\Users\12152\.dsh-qqbot\remembers-service\.venv-win\Scripts\python.exe /setintegritylevel Medium
+```
+
+只改这个 exe 就够（进程级别看镜像文件，不看 venv 里别的 dll）。
+改完**必须重启记忆服务** —— 级别在进程启动时就定了。
+
+⚠ 重建 venv 会让 `python.exe` 重新继承 Low，这个坑会再来一次。
+
 ## 七、不做的
 
 ```text

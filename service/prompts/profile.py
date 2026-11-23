@@ -158,28 +158,34 @@ PROFILE_TAIL = (
 MAX_EVIDENCE_CHARS = 24000
 
 
-def build_user_message(blocks: dict) -> str:
-    """拼给模型的素材。
+def build_task_prompt(existing: str, since: float, until: float,
+                      budget_chars: int = 60000) -> str:
+    """拼这次的任务书（会话的 user 消息）。
 
-    顺序有讲究：现有画像放前面且标成主体，素材放后面标成补充。
-    之前素材 13k 排在前、画像 2k 挤在中间，模型自然被素材带走。
+    和以前拼素材的差别：记录不再由后端筛好塞进来，改为告诉它会话窗口，
+    让它自己用 read_window 读、用 search_events 查证。
+
+    「现有画像放前面、素材放后面」那条注意仍然成立，只是素材换成了
+    「去哪里读」的说明 —— 画像还是主体。
     """
-    parts: list[str] = []
+    import time as _time
 
-    existing = str(blocks.get("profile") or "").strip()
+    def stamp(ts: float) -> str:
+        return _time.strftime("%m-%d %H:%M", _time.localtime(ts))
+
+    hours = max(1, int((until - since) / 3600))
+    parts = []
     if existing:
-        parts.append(
-            "【现有画像 —— 这是主体，你只挑要改的几条】\n" + existing
-        )
+        parts.append("【现有画像 —— 这是主体，你只挑要改的几条】\n" + existing)
     else:
         parts.append("【现有画像 —— 还是空的，只做 add】")
 
-    evidence = str(blocks.get("evidence") or "").strip()
-    if evidence:
-        parts.append(
-            "【上次刷新以来的记录 —— 只用来找新特征，不要照着它写】\n"
-            + evidence[:MAX_EVIDENCE_CHARS]
-        )
-
-    text = "\n\n".join(parts) + PROFILE_TAIL
-    return text
+    parts.append(
+        "【上次刷新以来的记录 —— 只用来找新特征，不要照着它写】\n"
+        f"截止到 {stamp(until)}，往回约 {hours} 小时"
+        f"（{stamp(since)} 起）。\n"
+        "用 read_window 读这段时间的原话，一次读不完就分几次，"
+        f"总共别超过 {budget_chars} 字。\n"
+        "要确认某件事的来龙去脉，用 search_events / read_event。"
+    )
+    return "\n\n".join(parts) + PROFILE_TAIL

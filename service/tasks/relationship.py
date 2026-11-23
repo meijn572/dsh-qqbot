@@ -13,8 +13,8 @@ import json
 import os
 import time
 
-from prompts.relationship import RELATIONSHIP_SYSTEM, build_user_message
-from session import TaskSession
+from prompts.relationship import RELATIONSHIP_SYSTEM, build_task_prompt
+from session_run import run as run_session
 
 META_LAST_RUN = "relationship.last_run"
 
@@ -42,8 +42,6 @@ def _interval_hours() -> float:
 
 
 def run(store, llm, embedder, body: dict) -> dict:
-    import inputs
-
     now = time.time()
     last_run = store.meta_get_float(META_LAST_RUN, 0.0)
     hours = _interval_hours()
@@ -52,29 +50,24 @@ def run(store, llm, embedder, body: dict) -> dict:
         return {"ok": True, "task": "relationship", "skipped": "too-soon",
                 "next_in_min": int((hours * 3600 - (now - last_run)) / 60)}
 
-    req_body = dict(body)
-    if last_run and "since" not in req_body:
-        req_body["since"] = last_run
-    data = inputs.run(store, "relationship", req_body, embedder)
-    blocks = data.get("blocks") or {}
+    # 窗口：上次跑到现在；第一次跑退 3 天。
+    since = float(body.get("since") or 0) or last_run or (now - 3 * 86400)
+    until = float(body.get("until") or 0) or now
 
-    user = build_user_message(blocks)
-
-    sess = TaskSession(store, "relationship")
-    result = sess.turn(llm, RELATIONSHIP_SYSTEM, user, max_tokens=1500, json_mode=True)
+    old = store.get_relationships()
+    bond = str((old.get("bond") or {}).get("text") or "").strip()
+    prompt = (RELATIONSHIP_SYSTEM + "\n\n"
+              + build_task_prompt(bond, since, until))
+    result = run_session("relationship", prompt, timeout=900, expect="recent")
     if not result.get("ok"):
-        out = {"ok": False, "error": result.get("error"), "task": "relationship",
-               "usage": result.get("usage")}
-        raw = str(result.get("raw") or "")
-        if raw:
-            out["raw"] = raw[:600]
-        return out
+        return {"ok": False, "task": "relationship",
+                "error": result.get("error"),
+                "seconds": round(float(result.get("seconds") or 0), 1),
+                "raw_tail": result.get("raw_tail")}
 
     payload = result.get("data")
     if not isinstance(payload, dict):
-        return {"ok": False, "error": "bad-shape", "task": "relationship",
-                "usage": result.get("usage"),
-                "raw": str(result.get("raw") or "")[:600]}
+        return {"ok": False, "error": "bad-shape", "task": "relationship"}
 
     # 模型跑通了就算处理过这一窗，哪怕它说没东西要改
     if not body.get("dry_run"):
@@ -85,7 +78,6 @@ def run(store, llm, embedder, body: dict) -> dict:
     adds = [str(x) for x in bond_add] if isinstance(bond_add, list) else []
     reason = str(payload.get("reason") or "").strip()
 
-    old = store.get_relationships()
     old_recent = str((old.get("recent") or {}).get("text") or "")
     bond_new, bond_added = store.append_relationship(
         "bond", adds, dry_run=True)
@@ -95,15 +87,13 @@ def run(store, llm, embedder, body: dict) -> dict:
 
     if not changed_recent and not changed_bond:
         return {"ok": True, "task": "relationship", "changed": False,
-                "reason": "nothing-to-change", "usage": result.get("usage"),
-                "turns": sess.turns()}
+                "reason": "nothing-to-change", "seconds": round(float(result.get("seconds") or 0), 1)}
 
     if body.get("dry_run"):
         return {"ok": True, "task": "relationship", "dry_run": True, "changed": True,
                 "recent_chars": len(recent_new), "bond_added": bond_added,
                 "reason": reason, "preview_recent": recent_new,
-                "preview_bond": bond_new, "usage": result.get("usage"),
-                "turns": sess.turns()}
+                "preview_bond": bond_new, "seconds": round(float(result.get("seconds") or 0), 1)}
 
     try:
         if changed_recent:
@@ -116,4 +106,4 @@ def run(store, llm, embedder, body: dict) -> dict:
     return {"ok": True, "task": "relationship", "changed": True,
             "recent_chars": len(recent_new), "bond_added": bond_added,
             "chars_before": len(old_recent), "reason": reason,
-            "usage": result.get("usage"), "turns": sess.turns()}
+            "seconds": round(float(result.get("seconds") or 0), 1)}

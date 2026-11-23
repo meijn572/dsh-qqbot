@@ -88,7 +88,7 @@ def run(store, llm, embedder, body: dict) -> dict:
 
     prompt = (STYLE_SYSTEM + "\n\n"
               + build_task_prompt(current, since, until))
-    result = run_session("style", prompt, timeout=900)
+    result = run_session("style", prompt, timeout=900, expect="style")
     if not result.get("ok"):
         return {"ok": False, "task": "style", "error": result.get("error"),
                 "seconds": round(float(result.get("seconds") or 0), 1),

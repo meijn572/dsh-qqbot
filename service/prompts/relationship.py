@@ -158,54 +158,46 @@ RELATIONSHIP_SYSTEM = """你在回看你和主人之间现在是什么样子。
 """
 
 
-def build_user_message(blocks: dict) -> str:
-    """拼素材。
+def build_task_prompt(bond: str, since: float, until: float,
+                      budget_chars: int = 60000) -> str:
+    """拼这次的任务书（会话的 user 消息）。
 
-    顺序是「素材在前、旧文在后」，这个顺序有讲究：
-    以前把【最近关系】放在最前面，模型一上来就看到它，
-    后面全变成「对照检查有没有新东西」，于是常常原样返回。
-    现在先把素材摆完，最后才给旧文，注意力就从「有什么变化」
-    转到「这些材料说明我们之间是什么样」。
+    和以前拼素材的差别：
+
+        原话不再由后端筛好塞进来  —— 会话自己用 read_window 读，
+                                    读几次、先看哪段，由它定
+        人格不再贴                —— 会话的 system prompt 里已经有人格
+        【最近关系】仍然不给      —— 这一条没变，也没打算变，
+                                    它是输出不是输入，给了它就变校对
+
+    【我们之间】要给：那一节只往后加，不看就会重复添加。
     """
-    parts: list[str] = []
+    import time as _time
 
-    rel = blocks.get("relationship") or {}
-    recent = str((rel.get("recent") or {}).get("text") or "").strip()
-    bond = str((rel.get("bond") or {}).get("text") or "").strip()
+    def stamp(ts: float) -> str:
+        return _time.strftime("%m-%d %H:%M", _time.localtime(ts))
 
-    # 1) 素材先上
-    for key, title in (
-        ("about_us", "【关于我们的事】"),
-        ("about_him", "【关于他自己的事】"),
-        ("notes", "【这几天的便签】"),
-    ):
-        body = str(blocks.get(key) or "").strip()
-        if body:
-            parts.append(title + "\n" + body)
-
-    evidence = str(blocks.get("evidence") or "").strip()
-    if evidence:
-        parts.append("【这几天的记录】\n" + evidence)
-
-    recent_l0 = str(blocks.get("recent") or "").strip()
-    if recent_l0:
-        parts.append("【最近的原话 —— 状态要从这里看出来】\n" + recent_l0)
-
-    # 2) 我们之间（只追加，要看）
-    parts.append(
-        "【我们之间 —— 这一节只往后加，不要改动已有条目】\n"
-        + (bond or "（还是空的）")
-    )
-
-    # 3) 不给旧文。
-    # 试过两个位置：放最前（它对照，判 nothing-to-change）、
-    # 放最后（仍然对照，判 0 件、越写越短）。
-    # 只要旧文在场，它就去做「校对增量」，而不是「重新描述」。
-    # 所以这一节不喂给模型 —— 它是输出，不是输入。
-    _ = recent  # 保留变量以便将来需要时恢复
-
-    persona = str(blocks.get("persona") or "").strip()
-    if persona:
-        parts.append("【你是谁 —— 用来判断什么口气，不要照着它重写】\n" + persona)
-
+    hours = max(1, int((until - since) / 3600))
+    parts = [
+        (
+            "【我们之间 —— 这一节只往后加，不要改动已有条目】\n"
+            + (bond or "（还是空的）")
+        ),
+        (
+            "【本次窗口】\n"
+            f"截止到 {stamp(until)}，往回约 {hours} 小时"
+            f"（{stamp(since)} 起）。\n"
+            "用 read_window 读这段时间的原话，一次读不完就分几次，"
+            f"总共别超过 {budget_chars} 字。\n"
+            "这段时间的便签也可以用 read_event / search_events 找来看。"
+        ),
+        (
+            "【输出】\n"
+            "只输出一个 JSON，不要解释、不要代码块：\n"
+            '{"recent":"这段关系现在什么样子",'
+            '"bond_add":["要新加的一条"],"changes":0,'
+            '"reason":"这一窗有几件该进最近关系的事；一件都没有就写 0"}\n'
+            "没有要加的条目，bond_add 给空数组。"
+        ),
+    ]
     return "\n\n".join(parts)

@@ -15,8 +15,8 @@ import json
 import os
 import time
 
-from prompts.review import REVIEW_SYSTEM, build_user_message
-from session import TaskSession
+from prompts.review import REVIEW_SYSTEM, build_task_prompt
+from session_run import run as run_session
 
 META_LAST_RUN = "review.last_run"
 
@@ -191,8 +191,6 @@ def _seed_last_run(store) -> float:
 # ---------------------------------------------------------------------------
 
 def run(store, llm, embedder, body: dict) -> dict:
-    import inputs
-
     now = time.time()
     last_run = store.meta_get_float(META_LAST_RUN, 0.0)
     if not last_run:
@@ -204,36 +202,30 @@ def run(store, llm, embedder, body: dict) -> dict:
         return {"ok": True, "task": "review", "skipped": "too-soon",
                 "next_in_min": int((days * 86400 - (now - last_run)) / 60)}
 
-    req_body = dict(body)
-    if last_run and "since" not in req_body:
-        req_body["since"] = last_run
-    data = inputs.run(store, "review", req_body, embedder)
-    if not data.get("ok"):
-        return {"ok": False, "task": "review", "error": data.get("error")}
+    # 窗口：上次跑到现在；第一次跑退 7 天。
+    since = float(body.get("since") or 0) or last_run or (now - 7 * 86400)
+    until = float(body.get("until") or 0) or now
 
-    blocks = dict(data.get("blocks") or {})
-    blocks["history"] = _history()
-    if not str(blocks.get("evidence") or "").strip():
-        # 这段时间确实没记录。不推进 last_run —— 等有东西了再看。
-        return {"ok": True, "task": "review", "skipped": "no-material",
-                "since": last_run or None}
-
-    user = build_user_message(blocks)
-    sess = TaskSession(store, "review")
-    result = sess.turn(llm, REVIEW_SYSTEM, user, max_tokens=1200, json_mode=True)
+    persona = store.get_persona()
+    rel = store.get_relationships()
+    prompt = (REVIEW_SYSTEM + "\n\n" + build_task_prompt(
+        str(persona.get("constitution") or ""),
+        str(store.get_user_profile() or ""),
+        str(rel.get("recent") or "") if not isinstance(
+            rel.get("recent"), dict) else str((rel["recent"] or {}).get("text") or ""),
+        str((rel.get("bond") or {}).get("text") or "")
+        if isinstance(rel.get("bond"), dict) else str(rel.get("bond") or ""),
+        _history(), since, until))
+    result = run_session("review", prompt, timeout=900, expect="refs")
     if not result.get("ok"):
-        out = {"ok": False, "task": "review", "error": result.get("error"),
-               "usage": result.get("usage")}
-        raw = str(result.get("raw") or "")
-        if raw:
-            out["raw"] = raw[:600]
-        return out
+        return {"ok": False, "task": "review",
+                "error": result.get("error"),
+                "seconds": round(float(result.get("seconds") or 0), 1),
+                "raw_tail": result.get("raw_tail")}
 
     payload = result.get("data")
     if not isinstance(payload, dict):
-        return {"ok": False, "task": "review", "error": "bad-shape",
-                "usage": result.get("usage"),
-                "raw": str(result.get("raw") or "")[:600]}
+        return {"ok": False, "task": "review", "error": "bad-shape"}
 
     # 模型跑通了就算看过这一窗，哪怕它一条都没提
     if not body.get("dry_run"):
@@ -253,13 +245,12 @@ def run(store, llm, embedder, body: dict) -> dict:
     if body.get("dry_run"):
         return {"ok": True, "task": "review", "dry_run": True,
                 "proposals": cleaned, "ignored_ops": junk,
-                "usage": result.get("usage"), "turns": sess.turns(),
-                "prompt_chars": len(user)}
+                "seconds": round(float(result.get("seconds") or 0), 1)}
 
     if not total:
         return {"ok": True, "task": "review", "changed": False,
-                "reason": "nothing-to-change", "usage": result.get("usage"),
-                "turns": sess.turns(), "prompt_chars": len(user)}
+                "reason": "nothing-to-change", "seconds": round(float(result.get("seconds") or 0), 1),
+}
 
     items = _load_items()
     before = len(items)
@@ -276,4 +267,4 @@ def run(store, llm, embedder, body: dict) -> dict:
     return {"ok": True, "task": "review", "changed": added > 0,
             "added": added, "by_target": counts, "ignored_ops": junk,
             "duplicates": total - added,
-            "usage": result.get("usage"), "turns": sess.turns()}
+            "seconds": round(float(result.get("seconds") or 0), 1)}

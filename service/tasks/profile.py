@@ -21,8 +21,8 @@ import os
 import re
 import time
 
-from prompts.profile import PROFILE_SYSTEM, build_user_message
-from session import TaskSession
+from prompts.profile import PROFILE_SYSTEM, build_task_prompt
+from session_run import run as run_session
 
 # 上次成功跑完的时间。窗口从这里开始，所以它只在前进的路上。
 META_LAST_RUN = "profile.last_run"
@@ -76,8 +76,6 @@ ALIASES = {
 
 
 def run(store, llm, embedder, body: dict) -> dict:
-    import inputs
-
     now = time.time()
     last_run = store.meta_get_float(META_LAST_RUN, 0.0)
     hours = _interval_hours()
@@ -87,35 +85,23 @@ def run(store, llm, embedder, body: dict) -> dict:
         return {"ok": True, "task": "profile", "skipped": "too-soon",
                 "next_in_min": int((hours * 3600 - (now - last_run)) / 60)}
 
-    req_body = dict(body)
-    if last_run and "since" not in req_body:
-        req_body["since"] = last_run
-    data = inputs.run(store, "profile", req_body, embedder)
-    blocks = data.get("blocks") or {}
-    if not str(blocks.get("evidence") or "").strip():
-        # 这段时间确实没素材。不推进 last_run —— 等有了再一起看。
-        return {"ok": True, "task": "profile", "skipped": "no-material",
-                "since": last_run or None}
+    # 窗口：上次跑到现在；第一次跑退 3 天。
+    since = float(body.get("since") or 0) or last_run or (now - 3 * 86400)
+    until = float(body.get("until") or 0) or now
 
     old_text = str(store.get_user_profile() or "").strip()
-    user = build_user_message(blocks)
-
-    sess = TaskSession(store, "profile")
-    result = sess.turn(llm, PROFILE_SYSTEM, user, max_tokens=1200, json_mode=True)
+    prompt = (PROFILE_SYSTEM + "\n\n"
+              + build_task_prompt(old_text, since, until))
+    result = run_session("profile", prompt, timeout=900, expect="ops")
     if not result.get("ok"):
-        out = {"ok": False, "error": result.get("error"), "task": "profile",
-               "usage": result.get("usage")}
-        raw = str(result.get("raw") or "")
-        if raw:
-            out["raw"] = raw[:600]          # 出问题时最有用的就是这段
-        return out
+        return {"ok": False, "task": "profile",
+                "error": result.get("error"),
+                "seconds": round(float(result.get("seconds") or 0), 1),
+                "raw_tail": result.get("raw_tail")}
 
-    # turn() 只管「解析出 JSON 了吗」，形状对不对是这边的事：这个任务的契约是 dict
     payload = result.get("data")
     if not isinstance(payload, dict):
-        return {"ok": False, "error": "bad-shape", "task": "profile",
-                "usage": result.get("usage"),
-                "raw": str(result.get("raw") or "")[:600]}
+        return {"ok": False, "error": "bad-shape", "task": "profile"}
 
     ops, junk = _clean_ops(payload.get("ops"))
     # 模型跑通了就算处理过这一窗素材，哪怕它说没东西要改。
@@ -125,8 +111,7 @@ def run(store, llm, embedder, body: dict) -> dict:
 
     if not ops:
         return {"ok": True, "task": "profile", "changed": False,
-                "reason": "nothing-to-change", "usage": result.get("usage"),
-                "turns": sess.turns(), "prompt_chars": len(user),
+                "reason": "nothing-to-change", "seconds": round(float(result.get("seconds") or 0), 1),
                 "ignored_ops": junk}
 
     new_text, stats = apply_ops(old_text, ops)
@@ -135,13 +120,12 @@ def run(store, llm, embedder, body: dict) -> dict:
         return {"ok": True, "task": "profile", "dry_run": True,
                 "changed": new_text != old_text, "ops": stats,
                 "ignored_ops": junk, "preview": new_text,
-                "usage": result.get("usage"), "turns": sess.turns(),
-                "prompt_chars": len(user)}
+                "seconds": round(float(result.get("seconds") or 0), 1)}
 
     if new_text == old_text:
         return {"ok": True, "task": "profile", "changed": False,
                 "reason": "no-op", "ops": stats, "ignored_ops": junk,
-                "usage": result.get("usage"), "turns": sess.turns()}
+                "seconds": round(float(result.get("seconds") or 0), 1)}
 
     try:
         store.set_user_profile(new_text)
@@ -151,7 +135,7 @@ def run(store, llm, embedder, body: dict) -> dict:
     return {"ok": True, "task": "profile", "changed": True,
             "ops": stats, "ignored_ops": junk,
             "chars_before": len(old_text), "chars_after": len(new_text),
-            "usage": result.get("usage"), "turns": sess.turns()}
+            "seconds": round(float(result.get("seconds") or 0), 1)}
 
 
 def _interval_hours() -> float:

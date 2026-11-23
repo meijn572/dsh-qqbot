@@ -53,29 +53,55 @@ def _env(as_of: float | None = None) -> dict[str, str]:
     return env
 
 
+_QUOTE_MAP = str.maketrans({
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"',
+    "\u2018": "'", "\u2019": "'",
+})
+
+
 def extract_json(text: str, key: str | None = None) -> dict | None:
     """从模型最后那段输出里挖出 JSON。
 
-    从尾部往前扫第一个能解析的 `{` —— 推理和工具调用都会打到 stdout，
-    真正要的结果在最后。`key` 给了就要求对象里有这个键，
-    免得把中间某个工具的返回当成结果。
+    两条规矩，缺一条都会拿错东西：
+
+    一、**必须吃到结尾**。从尾往前扫 `{` 时，数组里最后一个元素的
+       `{"op": "add", ...}` 也能解析成功 —— 不要求「后面没有别的内容」
+       就会把最后一个元素当成结果（画像复盘第一版就是这么错的：
+       7 条 ops 被读成 1 条，然后判成「没变化」）。
+    二、**中文引号**。它经常把 JSON 写成 `“recent”: “…”`，
+       合法 JSON 不认，原样解析失败时换成半角再试一次。
+
+    `key` 给了就要求对象里有这个键，能再挡掉一类误取。
     """
     s = (text or "").strip()
     if not s:
         return None
+    variants = (s, s.translate(_QUOTE_MAP))
+    strict = None      # 吃到结尾的候选
+    loose = None       # 退路：不要求吃到结尾
     for start in range(len(s) - 1, -1, -1):
         if s[start] != "{":
             continue
-        try:
-            obj, _ = json.JSONDecoder().raw_decode(s, start)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        if key and key not in obj:
-            continue
-        return obj
-    return None
+        for variant in variants:
+            if start >= len(variant):
+                continue
+            try:
+                obj, end = json.JSONDecoder().raw_decode(variant, start)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if key and key not in obj:
+                continue
+            if variant[end:].strip():
+                if loose is None:
+                    loose = obj
+                continue
+            strict = obj
+            break
+        if strict is not None:
+            return strict
+    return loose
 
 
 def run(task: str, prompt: str, *, timeout: int = 600,
