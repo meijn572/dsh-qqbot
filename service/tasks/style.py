@@ -1,4 +1,7 @@
-"""风格复盘：取素材 → 调模型 → 写一份提议等人确认。
+"""风格复盘：取当前这一段 → 起一次性会话 → 写一份提议等人确认。
+
+和以前单次调用的区别：**素材不再由后端拼**。会话自己用 read_window 读那几天
+的原话、自己决定重点看哪儿，然后输出同样形状的 JSON。
 
 和 profile 的区别在最后一步：profile 直接改画像，风格只产提议。
 风格改的是「她说话的方式」，改错了会连着影响每一句话，所以要先看一眼。
@@ -9,8 +12,8 @@ import json
 import os
 import time
 
-from prompts.style import STYLE_SYSTEM, build_user_message
-from session import TaskSession
+from prompts.style import STYLE_SYSTEM, build_task_prompt
+from session_run import run as run_session
 
 META_LAST_RUN = "style.last_run"
 MIN_CHARS = 120
@@ -69,34 +72,31 @@ def run(store, llm, embedder, body: dict) -> dict:
         return {"ok": True, "task": "style", "skipped": "too-soon",
                 "next_in_min": int((days * 86400 - (now - last_run)) / 60)}
 
-    # 窗口就是「上次跑到现在的全部」。第一次跑没有游标，配方自己退 3 天。
-    req_body = dict(body)
-    if last_run and "since" not in req_body:
-        req_body["since"] = last_run
-    data = inputs.run(store, "style", req_body, embedder)
-    blocks = data.get("blocks") or {}
-    current = str(blocks.get("style") or "").strip()
+    # 当前风格段：constitution 里 <!-- style:begin --> 到 end 之间
+    persona = inputs.persona_block(store)
+    current = str(inputs._style_block(
+        str(persona.get("constitution") or "")) or "").strip()
     if not current:
-        # 核心设定里没有 style 标记 —— 这时不该让模型凭空造一段
+        # 核心设定里没有 style 标记 —— 这时不该让会话凭空造一段
         return {"ok": True, "task": "style", "skipped": "no-style-block"}
 
-    user = build_user_message(blocks)
+    # 窗口：上次跑到现在。第一次跑（没游标）退 3 天。
+    since = float(body.get("since") or 0) or last_run
+    if not since:
+        since = now - 3 * 86400
+    until = float(body.get("until") or 0) or now
 
-    sess = TaskSession(store, "style")
-    result = sess.turn(llm, STYLE_SYSTEM, user, max_tokens=1200, json_mode=True)
+    prompt = (STYLE_SYSTEM + "\n\n"
+              + build_task_prompt(current, since, until))
+    result = run_session("style", prompt, timeout=900)
     if not result.get("ok"):
-        out = {"ok": False, "error": result.get("error"), "task": "style",
-               "usage": result.get("usage")}
-        raw = str(result.get("raw") or "")
-        if raw:
-            out["raw"] = raw[:600]
-        return out
+        return {"ok": False, "task": "style", "error": result.get("error"),
+                "seconds": round(float(result.get("seconds") or 0), 1),
+                "raw_tail": result.get("raw_tail")}
 
     payload = result.get("data")
     if not isinstance(payload, dict):
-        return {"ok": False, "error": "bad-shape", "task": "style",
-                "usage": result.get("usage"),
-                "raw": str(result.get("raw") or "")[:600]}
+        return {"ok": False, "error": "bad-shape", "task": "style"}
 
     # 跑通了就算处理过这一窗，哪怕结论是「不用改」
     if not body.get("dry_run"):
@@ -104,32 +104,31 @@ def run(store, llm, embedder, body: dict) -> dict:
 
     style = str(payload.get("style") or "").strip()
     reason = str(payload.get("reason") or "").strip()
+    seconds = round(float(result.get("seconds") or 0), 1)
 
     if not style:
         return {"ok": True, "task": "style", "changed": False,
-                "reason": "nothing-to-change", "usage": result.get("usage"),
-                "turns": sess.turns()}
+                "reason": "nothing-to-change", "seconds": seconds}
 
     # 长度和条数是这一节的硬约束 —— 它要嵌进人格，太长了会撑爆
     bullets = [line for line in style.splitlines() if line.strip().startswith("- ")]
     if not (MIN_CHARS <= len(style) <= MAX_CHARS):
-        return {"ok": False, "task": "style", "error": f"bad-length: {len(style)}",
-                "usage": result.get("usage")}
+        return {"ok": False, "task": "style",
+                "error": f"bad-length: {len(style)}", "seconds": seconds}
     if not (MIN_BULLETS <= len(bullets) <= MAX_BULLETS):
-        return {"ok": False, "task": "style", "error": f"bad-bullets: {len(bullets)}",
-                "usage": result.get("usage")}
+        return {"ok": False, "task": "style",
+                "error": f"bad-bullets: {len(bullets)}", "seconds": seconds}
 
     if _same_ish(style, current):
         return {"ok": True, "task": "style", "changed": False,
-                "reason": "too-similar", "usage": result.get("usage")}
+                "reason": "too-similar", "seconds": seconds}
 
     proposal = {"style": style, "reason": reason, "base": current,
                 "ts": int(now)}
     if body.get("dry_run"):
         return {"ok": True, "task": "style", "dry_run": True, "changed": True,
                 "ops": {"bullets": len(bullets)}, "preview": style,
-                "reason": reason, "usage": result.get("usage"),
-                "turns": sess.turns()}
+                "reason": reason, "seconds": seconds}
 
     path = _proposal_path()
     try:
@@ -142,4 +141,4 @@ def run(store, llm, embedder, body: dict) -> dict:
     return {"ok": True, "task": "style", "changed": True,
             "chars_before": len(current), "chars_after": len(style),
             "bullets": len(bullets), "reason": reason,
-            "usage": result.get("usage"), "turns": sess.turns()}
+            "seconds": seconds}

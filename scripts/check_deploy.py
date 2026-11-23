@@ -136,8 +136,17 @@ def main() -> int:
             print("  加 --fix 用仓库覆盖。")
         return 1
     if only_repo:
-        print("△ 仓库有而运行目录没有 —— 不影响运行"
-              "（启动脚本跑的是仓库），但可能有地方依赖这个文件存在。")
+        print("△ 仓库有而运行目录没有（新文件）。")
+        if fix:
+            print("  正在补过去…")
+            for rel in only_repo:
+                dst = os.path.join(LIVE_SVC, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(repo[rel], dst)
+                print(f"    新增 {rel}")
+            print("  完成。重启服务后生效。")
+            return 0
+        print("  加 --fix 补过去。跑起来的其实是仓库那份，不影响运行。")
         return 0
     print("✓ 一致。运行目录的核心文件和仓库完全相同。")
     return 0

@@ -72,34 +72,43 @@ STYLE_SYSTEM = """你在调整自己「说话的方式」。
 """
 
 
-def build_user_message(blocks: dict) -> str:
-    """拼素材。
+def build_task_prompt(current: str, since: float, until: float,
+                      budget_chars: int = 60000) -> str:
+    """拼这次的任务书（作为会话的 user 消息）。
 
-    锚点放最前面：命中的事件等于先告诉模型「去哪几段找」，
-    再让它带着这个注意力去读全量原话。
+    和以前「后端把素材全塞进去」的区别：**不再塞原话了**。
+    会话自己用 read_window 读，读几次、重点看哪儿，由它定。
+    后端只负责告诉它三件事：
+
+        现在这一段是什么   要改的就是它
+        看哪一段时间       窗口由后端算（上次复盘到现在）
+        结果长什么样       沿用原来的 JSON 契约
+
+    人格不贴 —— 会话的 system prompt 里已经有人格了，
+    以前那份「【完整人格】只用来定边界」是给单次调用补的，这里纯重复。
     """
-    parts: list[str] = []
+    import time as _time
 
-    current = str(blocks.get("style") or "").strip()
-    if current:
-        parts.append("【当前风格 —— 要改的就是这一段】\n" + current)
-    else:
-        parts.append("【当前风格 —— 核心设定里没有 style 标记，只能新建】")
+    def stamp(ts: float) -> str:
+        return _time.strftime("%m-%d %H:%M", _time.localtime(ts))
 
-    persona = str(blocks.get("persona") or "").strip()
-    if persona:
-        parts.append("【完整人格 —— 只用来定边界，不要照着重写】\n" + persona)
-
-    anchors = str(blocks.get("anchors") or "").strip()
-    if anchors:
-        parts.append(
-            "【和「表现」有关的事件 —— 从这几段找表态，再往下对照原话】\n" + anchors
-        )
-
-    recent = str(blocks.get("recent") or "").strip()
-    if recent:
-        parts.append(
-            "【上一次复盘以来的全部原话 —— 表态就散在这里面，别只看开头】\n" + recent
-        )
-
+    hours = max(1, int((until - since) / 3600))
+    parts = [
+        "【当前风格 —— 要改的就是这一段】\n" + (current or "（空）"),
+        (
+            "【本次窗口】\n"
+            f"截止到 {stamp(until)}，往回约 {hours} 小时"
+            f"（{stamp(since)} 起）。\n"
+            "用 read_window 读这段时间的原话。一次读不完就分几次，"
+            f"总共别超过 {budget_chars} 字；读的时候优先看"
+            "「他说我说话方式」和「我答应了怎么说话」的地方。\n"
+            "想查某件事的细节，可以用 search_events 搜。"
+        ),
+        (
+            "【输出】\n"
+            "只输出一个 JSON，不要解释、不要代码块：\n"
+            '{"style":"- …\\n- …","reason":"为什么改，一句话"}\n'
+            "不用改就返回 {\"style\":\"\",\"reason\":\"没变化\"}。"
+        ),
+    ]
     return "\n\n".join(parts)
