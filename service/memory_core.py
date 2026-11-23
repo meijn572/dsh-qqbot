@@ -206,6 +206,9 @@ class Hit:
     vec: float
     recency: float
     tags: list[str]
+    # L3 的标题。不是检索依据，是给她指认用的把手 ——
+    # 拿到标题就能 read_event(title=…) 精确取原话。
+    title: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -221,6 +224,7 @@ class Hit:
                 "recency": round(self.recency, 4),
             },
             "tags": self.tags,
+            "title": self.title,
         }
 
 
@@ -1690,6 +1694,7 @@ class MemoryStore:
                 vec=v_raw,
                 recency=rec,
                 tags=json.loads(r["tags"] or "[]"),
+                title=str(r["thread_title"] or ""),
             ))
 
         if not kept and log:
@@ -3036,6 +3041,7 @@ class MemoryStore:
                 summary=r["summary"], ts=r["ts"], score=b, bm25=b, vec=0.0,
                 recency=_recency(r["ts"], r["half_life_days"], time.time()),
                 tags=json.loads(r["tags"] or "[]"),
+                title=str(r["thread_title"] or ""),
             ))
         return out
 
