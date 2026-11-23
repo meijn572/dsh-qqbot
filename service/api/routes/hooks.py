@@ -22,8 +22,25 @@ _SPACES = re.compile(r"\s+")
 # 但 BM25 会拿「表情包」这种高频词凑满几十条。
 MIN_QUERY_CHARS = 8
 
-# 这两种消息不是「他说的话」：时间快照，以及回灌的「她刚才说过的」。
-_SKIP_SOURCES = {"time-context", "host:bridge-outbound"}
+# 这些消息不是「他说的话」，不进召回输入：
+#   time-context          时间快照
+#   host:bridge-outbound  回灌的「她刚才说过的」
+#   recall / state / person  插件自己注入的块（记忆召回、身体状态、说话人）
+#
+# 后三个以前漏了，于是每轮 query 都被「以下是你记得的事」「身体：有点困」
+# 这种固定文本占掉，上一轮的召回还被当成新话题去搜，越滚越偏。
+_SKIP_SOURCES = {
+    "time-context", "host:bridge-outbound",
+    "recall", "state", "person", "agent-instructions", "runtime-context",
+}
+
+# 内容层面的保险：插件注入都包在 <dsh-remembers …> 里，
+# source.kind 万一漏网，按内容再剥一次。
+_INJECT_BLOCK = re.compile(r"<dsh-remembers[\s\S]*?</dsh-remembers>")
+
+# 她自己的情绪/身体标记。会话历史里留着（下一轮她要看得见），
+# 但那不是话题内容 —— 拼 query 时带着会把「无」「笑着」这种词喂给 BM25。
+_SELF_REPORT = re.compile(r"\[\[(?:mood|state):[^\]]*\]\]")
 
 
 def _log(event: dict) -> None:
@@ -51,7 +68,11 @@ def _content_text(content) -> str:
 
 
 def _clean(text: str) -> str:
-    return _SPACES.sub(" ", _PLACEHOLDER.sub(" ", _NOTE_BLOCK.sub(" ", str(text or "")))).strip()
+    out = _NOTE_BLOCK.sub(" ", str(text or ""))
+    out = _INJECT_BLOCK.sub(" ", out)
+    out = _SELF_REPORT.sub(" ", out)
+    out = _PLACEHOLDER.sub(" ", out)
+    return _SPACES.sub(" ", out).strip()
 
 
 def _query(messages, *, max_chars: int = 1000,
