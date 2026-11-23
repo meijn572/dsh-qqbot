@@ -8,14 +8,17 @@
 
 ## 一、现在 system prompt 里有什么
 
-实测（`qqbot2` profile，7129 字）：
+实测（`qqbot2` profile，7293 字）：
 
 ```
   preset 前缀                        28 字    「你在和人聊天。用自然的口气…」
-  【每轮最后两行】                  1072 字    mood + state 协议
-  <dsh-remembers source="persona">  3950 字    画像 + 设定 + 关系两节
-  【对话预检流程】                   2079 字    预检协议
+  【QQ 接口约定】                  1642 字    气泡 + 三种标记 + mood/state
+  <dsh-remembers source="persona">  5623 字    画像 + 设定 + 关系两节
 ```
+
+**「【对话预检流程】」2026-11-23 关掉了**（独立插件 `dsh-conversation`）。
+理由见 [architecture.md](architecture.md) 第六节：46 轮里只调了 5 次、
+全是 action=answer，从没改变过行为。
 
 **另外有两处不在 system 里，走 user 消息：**
 
@@ -78,15 +81,18 @@ AGENTS.md 里写着：
 
 ```
   preset 前缀                        28 字   不动
-  【QQ 接口约定】                  约 1400 字  合并后的（含原 SELF_REPORT + AGENTS.md）
-  <dsh-remembers source="persona">  3950 字    不动
-  【对话预检流程】                   2079 字    不动
+  【QQ 接口约定】                  1642 字    合并后的（含原 SELF_REPORT + AGENTS.md）
+  <dsh-remembers source="persona">  5623 字    画像 + 设定 + 关系两节
 ```
 
 **AGENTS.md 清空**，留一行说明内容已移到 system。
 
-**总字数**：7129 − 1072 − 600 + 1400 ≈ 6857 字（净减少约 270 字，
-因为合并不再重复「标记不放正文」这类话）。
+**实测总字数 7293 字。** 当时预估 6857，实际多了 —— 因为接口约定写得比
+原 SELF_REPORT + AGENTS.md 更细（拆了小节、加了标记汇总表），
+而且 persona 段里的画像/关系是自动重写的、长度会变。
+
+**「【对话预检流程】」不在这张表里** —— 那个插件 2026-11-23 关掉了，
+详见第一节。
 
 ## 五、要动的地方
 

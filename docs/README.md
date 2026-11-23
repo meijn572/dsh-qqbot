@@ -45,7 +45,6 @@ archive/   历史记录 —— 不改了，查旧决策时看
 
 **对话相关**
 
-- [conversation-preflight.md](guides/conversation-preflight.md) 对话预检
 - [proactive.md](guides/proactive.md) 主动说
 - [prompt-audit.md](guides/prompt-audit.md) 提示词盘点
 - [reference-daily-prompts.md](guides/reference-daily-prompts.md) 日常向提示词摘录

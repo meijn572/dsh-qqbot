@@ -43,7 +43,7 @@
 
 ### 1.5 对话与表达
 
-- [对话预检](../guides/conversation-preflight.md)
+- [对话预检](conversation-preflight.md)
 - [主动说](../guides/proactive.md)
 - [B 站视频与复盘感悟](../guides/bili-insights.md)
 - [小本子](../guides/notebook.md)
