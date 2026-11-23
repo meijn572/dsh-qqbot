@@ -218,6 +218,12 @@ def turn_end(store, lock, gate, embedder, body: dict) -> dict:
             try:
                 got = store.apply_body(state_text)
                 before = got.get("before") or {}
+                # 记到这条 L0 上 —— 面板现在把身体变动直接显示在那一轮原话下面，
+                # 不再单独列一张变动表（脱离那一轮看不出这句话干了什么）。
+                try:
+                    store.set_body_delta(mid, state_text, got)
+                except Exception:  # noqa: BLE001
+                    pass
                 _log({
                     "event": "body",
                     # 她原话（「困比刚才困点」），面板上要显示这个

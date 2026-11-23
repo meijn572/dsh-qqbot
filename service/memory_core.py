@@ -346,6 +346,11 @@ class MemoryStore:
             ("expires_at", "REAL DEFAULT NULL"),
             ("l2_status", "TEXT DEFAULT ''"),
             ("promoted_to", "INTEGER DEFAULT NULL"),
+            # 这一轮她报的身体变动（[[state:...]]）：原文 + 折算后的前后值。
+            # 放 L0 行上而不是单独一张表 —— 面板要看的是「那句话当时把身体
+            # 推到哪儿」，脱离那一轮就没有意义了。
+            ("body_text", "TEXT DEFAULT ''"),
+            ("body_delta", "TEXT DEFAULT ''"),
         ):
             if col not in mem_cols:
                 try:
@@ -481,7 +486,7 @@ class MemoryStore:
         sql = ("SELECT id, tier, text, summary, tags, source_ids, source_status, "
                "thread_status, thread_title, thread_aliases, thread_opened_at, thread_last_seen_at, thread_closed_at, "
                "stale_at, relationship_impact, insight_target, behavior_relevant, "
-               "emotion_label, mood_actual, mood_shown, "
+               "emotion_label, mood_actual, mood_shown, body_text, body_delta, "
                "emotion_valence, emotion_arousal, ask_him, "
                "source_activity_id, "
                "memorability, dominant, last_recalled_at, active_until, recall_count, stability_days, "
@@ -531,6 +536,9 @@ class MemoryStore:
                 # emotion_label 是 L1 抽的标签，这两个是当场写的 —— 面板要分开显示。
                 "mood_actual": str(r["mood_actual"] or ""),
                 "mood_shown": str(r["mood_shown"] or ""),
+                # 这一轮的身体变动（只有 L0 有）：原文 + 折算后的前后值
+                "body_text": str(r["body_text"] or ""),
+                "body_delta": str(r["body_delta"] or ""),
                 "emotion_valence": float(r["emotion_valence"]) if r["emotion_valence"] is not None else None,
                 "emotion_arousal": float(r["emotion_arousal"]) if r["emotion_arousal"] is not None else None,
                 "ask_him": str(r["ask_him"] or ""),
@@ -2034,6 +2042,40 @@ class MemoryStore:
             "fatigue_level": _body.fatigue_level(f),
             "libido_level": _body.libido_level(a),
         }
+
+    def set_body_delta(self, mem_id: int, body_text: str, got: dict) -> None:
+        """把这一轮的身体变动记到那条 L0 上。
+
+        面板要看的是「她那句话把身体推到哪儿」—— 脱离那一轮就看不懂了，
+        所以存在 L0 行上，不单独开一张变动表。
+
+        只记真有变化的轴：她报「无」或者只报了一个轴时，另一个轴不该出现
+        0.00→0.00 这种噪音。
+        """
+        before = got.get("before") or {}
+        delta: dict[str, Any] = {}
+        f_after = float(got.get("fatigue") or 0)
+        f_before = float(before.get("fatigue") or 0)
+        if abs(f_after - f_before) > 0.004:
+            delta["fatigue"] = {
+                "before": round(f_before, 3), "after": round(f_after, 3),
+                "level": str(got.get("level") or ""),
+            }
+        a_after = float(got.get("arousal_d") or 0)
+        a_before = float(before.get("arousal_d") or 0)
+        if abs(a_after - a_before) > 0.004:
+            delta["libido"] = {
+                "before": round(a_before, 3), "after": round(a_after, 3),
+                "level": str(got.get("libido_level") or ""),
+            }
+        if not delta:
+            return
+        self.conn.execute(
+            "UPDATE memory SET body_text=?, body_delta=? WHERE id=?",
+            (str(body_text or "")[:200],
+             json.dumps(delta, ensure_ascii=False), int(mem_id)),
+        )
+        self.conn.commit()
 
     def bump_interaction(self, delta: float = 1.0) -> float:
         cur = self.get_state()

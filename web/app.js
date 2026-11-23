@@ -108,11 +108,26 @@ function renderMem(){
         ? `<span class="badge" style="background:#1f6feb;color:#fff">${esc(it.emotion_label)}</span> `
         : '');
     const id=Number(it.id)||0;
+    // 身体变动：只在她这一轮真报了 [[state:...]] 且数值有变化时才显示。
+    // 以前是状态页单独一张「最近的变动」表 —— 离开那一轮的原话就看不懂
+    // 「0.40→0.42」是在说什么，挪到这里，有变化的那条 L0 自己带着。
+    let bodyLine='';
+    if(it.body_text||it.body_delta){
+      let d=null;
+      try{ d=it.body_delta?JSON.parse(it.body_delta):null; }catch(_e){ d=null; }
+      const bits=[];
+      if(d&&d.fatigue) bits.push(`困倦 <span class="mut">${Number(d.fatigue.before).toFixed(2)}→</span>${esc(d.fatigue.level||'')}`);
+      if(d&&d.libido) bits.push(`性欲 <span class="mut">${Number(d.libido.before).toFixed(2)}→</span>${esc(d.libido.level||'')}`);
+      bodyLine=`<div class="moodline"><span class="k">身体</span>`
+        + `<span class="a">${esc(it.body_text||'')}</span>`
+        + (bits.length?`<span class="arrow">·</span><span class="s">${bits.join('　')}</span>`:'')
+        + `</div>`;
+    }
     const editing=window.__memEdit===id;
     // L3 的操作收进一个下拉，不再并排两个按钮
     const ops=it.type==='L3'&&id?`<span style="float:right"><select onchange="memAction(${id},this.value);this.value=''" style="background:#0b0f13;border:1px solid #232a33;color:#8b949e;border-radius:6px;padding:2px 4px;font-size:12px"><option value="">操作…</option><option value="edit">改字</option><option value="open">标 open</option><option value="dormant">标 dormant</option><option value="standalone">标 standalone</option><option value="closed">标 closed</option></select></span>`:'';
     const content=editing?`<div style="margin-top:6px"><textarea id="memEditText" style="width:100%;height:160px;background:#0b0f13;border:1px solid #232a33;color:#e6edf3;border-radius:8px;padding:10px;font-size:13px;line-height:1.6">${esc(it.content)}</textarea><div style="margin-top:6px"><button onclick="saveMemText(${id})">保存</button> <button onclick="cancelMemText()">取消</button></div></div>`:`<div class="mem-content" style="margin-top:3px">${esc(it.content)}</div>`;
-    h+=`<div id="mem-${id}" style="margin:8px 0;border-bottom:1px solid #1e252e;padding-bottom:8px"><span class="badge ok">${esc(MEM_TIER_LABEL[it.type]||it.type)}</span> ${status} ${stale}${title}<span class="mut">${esc(t)}</span>${ops}${content}${emo}${memo}${insight}${l2}<div style="margin-top:3px">${src}</div></div>`;
+    h+=`<div id="mem-${id}" style="margin:8px 0;border-bottom:1px solid #1e252e;padding-bottom:8px"><span class="badge ok">${esc(MEM_TIER_LABEL[it.type]||it.type)}</span> ${status} ${stale}${title}<span class="mut">${esc(t)}</span>${ops}${content}${emo}${bodyLine}${memo}${insight}${l2}<div style="margin-top:3px">${src}</div></div>`;
   }
   const statusRow=document.getElementById('memstatus');
   if(statusRow) statusRow.style.display=memTier==='L3'?'block':'none';
@@ -364,26 +379,9 @@ async function load(){
       <div class="mut" style="margin-top:8px">点档位直接设成那一档；她下次开口看到的就是这个词。</div>
     </div>`;
 
-    // 最近的变动：她每报一次 [[state:...]] 就是一行。
-    // 她报「无」的轮次不进这个列表 —— 那等于没变化，不必重复展示。
-    const hist=(b.history||[]).slice().reverse();
-    let rows='';
-    for(const e of hist){
-      const t=e.ts?new Date(e.ts*1000).toLocaleTimeString('zh-CN',{hour12:false}):'';
-      const bits=[];
-      if(e.fatigue!=null&&e.fatigue_before!=null&&Math.abs(e.fatigue-e.fatigue_before)>0.004)
-        bits.push(`困倦 <span class="mut">${Number(e.fatigue_before).toFixed(2)}→</span>${esc(e.level||'')} `);
-      if(e.libido!=null&&e.libido_before!=null&&Math.abs(e.libido-e.libido_before)>0.004)
-        bits.push(`性欲 <span class="mut">${Number(e.libido_before).toFixed(2)}→</span>${esc(e.libido_level||'')} `);
-      rows+=`<div class="bhrow"><span class="mut">${esc(t)}</span>`
-        + `<span class="bt">${esc(e.text||'').slice(0,40)}</span>`
-        + `<span class="br">${bits.join('　')||'<span class="mut">未识别</span>'}</span></div>`;
-    }
-    if(rows){
-      h+=`<div class="card"><div class="k">最近的变动（${hist.length} 次）</div><div class="bhist">${rows}</div></div>`;
-    }else{
-      h+=`<div class="card"><div class="k">最近的变动</div><div class="mut">还没有记录。她报过之后这里会出现。</div></div>`;
-    }
+    // 变动明细不在这里列了 —— 挪到记忆页，跟着那一轮 L0 一起显示。
+    // 脱离原话的「0.40→0.42」看不出发生了什么，留个指路就行。
+    h+=`<div class="card"><div class="k">身体变动</div><div class="mut">她每报一次 <code>[[state:...]]</code>，就会记在那一轮 L0 上。去「记忆」页看某条 L0，下面会多一行「身体」。</div></div>`;
     h+=`<div class="card"><div class="k">她正在做什么</div><div>${esc(b.activity||'—')}</div></div>`;
     $('#mood').innerHTML=h;
   }

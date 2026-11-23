@@ -29,16 +29,6 @@
   background:#2a3b4d;border-color:#4a6b8a;color:#e3eaf1;font-weight:600}
 
 
-/* ---- 状态页：最近的变动 ---------------------------------------------
-   每行：时间 · 她报的词 · 变化结果。三列对齐，扫一眼能看出在往哪边走。 */
-.bhist{margin-top:8px}
-.bhrow{display:grid;grid-template-columns:58px minmax(0,1fr) auto;
-  gap:10px;align-items:baseline;
-  padding:5px 0;border-bottom:1px solid #1e252e;font-size:13px}
-.bhrow:last-child{border-bottom:none}
-.bhrow .bt{color:#c9d4de;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bhrow .br{color:#a9b7c4;text-align:right;white-space:nowrap;font-size:12.5px}
-
 .alert-row{
   margin:7px 0;
   font-size:13px;

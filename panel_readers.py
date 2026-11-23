@@ -305,66 +305,6 @@ def session_events_payload(limit: int = 20) -> dict:
 
 
 
-def body_history(limit: int = 24) -> list[dict]:
-    """最近的身体变动。读 hook-events.jsonl 里的 body 事件。
-
-    每行对应她报了一次 [[state:...]]。没有 body 事件的轮次（她报「无」）不出现 ——
-    那就等于「没变化」，不需要重复展示。
-    """
-    path = HOME / "hook-events.jsonl"
-    if not path.exists():
-        return []
-    rows: list[dict] = []
-    try:
-        # 文件可能很大，只读尾部
-        with path.open("rb") as fh:
-            fh.seek(0, 2)
-            size = fh.tell()
-            fh.seek(max(0, size - 512 * 1024))
-            chunk = fh.read().decode("utf-8", errors="replace")
-    except OSError:
-        return []
-    for line in chunk.splitlines():
-        line = line.strip()
-        if not line or '"event": "body"' not in line:
-            continue
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
-        if d.get("event") != "body":
-            continue
-        f_now = d.get("fatigue")
-        f_before = d.get("fatigue_before")
-        l_now = d.get("libido")
-        l_before = d.get("libido_before")
-        # 她没认出任何词（比如报「无」）就不进历史 ——
-        # 那种轮次数值仍会因时间漂移而变，但那是时间，不是她的报告。
-        if not (d.get("seen") or []):
-            continue
-        # 两个轴都没动 = 她报的就是「没变」，也不进历史
-        moved = (
-            (f_now is not None and f_before is not None
-             and abs(float(f_now) - float(f_before)) > 0.004)
-            or (l_now is not None and l_before is not None
-                and abs(float(l_now) - float(l_before)) > 0.004)
-        )
-        if not moved:
-            continue
-        rows.append({
-            "ts": float(d.get("ts") or 0),
-            "text": str(d.get("text") or ""),
-            "seen": d.get("seen") or [],
-            "fatigue": d.get("fatigue"),
-            "fatigue_before": d.get("fatigue_before"),
-            "level": str(d.get("level") or ""),
-            "libido": d.get("libido"),
-            "libido_before": d.get("libido_before"),
-            "libido_level": str(d.get("libido_level") or ""),
-        })
-    return rows[-limit:]
-
-
 def body_payload() -> dict:
     """状态页：她现在的身体。
 
@@ -385,8 +325,7 @@ def body_payload() -> dict:
     libido_level = str(render.get("libido_level") or "")
     return {
         "ok": bool(state),
-        "history": body_history(),
-        "fatigue": round(fatigue, 3),
+            "fatigue": round(fatigue, 3),
         "fatigue_level": fatigue_level,
         "libido": round(libido, 3),
         "libido_level": libido_level,
@@ -637,6 +576,10 @@ def memory_payload(per_tier: int = 150) -> dict:
             # 她自己每轮报的情绪。emotion_label 是 L1 抽的标签，这个是当场写的。
             "mood_actual": str(item.get("mood_actual") or ""),
             "mood_shown": str(item.get("mood_shown") or ""),
+            # 这一轮的身体变动（只有 L0 有）：原文 + 折算后的前后值。
+            # 面板把变动直接显示在那一轮原话下面，不再单独列一张变动表。
+            "body_text": str(item.get("body_text") or ""),
+            "body_delta": str(item.get("body_delta") or ""),
             "memorability": item.get("memorability"),
             "dominant": str(item.get("dominant") or ""),
             "last_recalled_at": item.get("last_recalled_at") or "",
