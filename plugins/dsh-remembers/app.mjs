@@ -328,6 +328,8 @@ const soft = (key) => {
         turnMood: null,        // {actual, shown}，从 [[mood:...]] 解析出来
         turnState: "",         // [[state:...]] 的原始文本，后面才解析档位
         internalTurn: false,
+        contextOnlyTurn: false,    // 本轮用户输入全是注入块（回灌/附注），她对着旧对话说的话不进 L0
+        sawWake: false,            // 本轮见过唤醒提示 —— 唤醒轮她的回复是要进 L0 的
         recentUser: [],           // 最近几条用户输入，给惊讶度门控做参照
         episodeTurns: [],         // 攒着等压成 episode 的轮次
         episodeStartedAt: 0,      // 这一段从什么时候开始（ms）
@@ -558,7 +560,17 @@ const soft = (key) => {
     // 纯图片轮没有文字，但这一轮确实发生过 —— 之前这里一律 return，
     // 于是「他发来一张图」这类对话在记忆里根本不存在。
     // 有图就记一笔占位，让他之后发来的话能接上「刚才那张」。
-    if (!text && !imageCount) return;
+    if (!text && !imageCount) {
+      // 整条消息都是注入块（bridge-note 里的回灌/附注），剥完一点不剩。
+      //
+      // 这一轮她的回复**不能**进 L0 —— 那是在对着重新注入的旧对话自言自语，
+      // 不是和主人真的聊过。存下去会变成幽灵对话，而且会自我繁殖：
+      //   回灌把旧 L0 读出来 → 她接一句 → 那句又进 L0 → 下次回灌再读出来…
+      // #3143「告诉老大？行啊，你去告」就是这么来的（它接的是 #3140 那条
+      // 漏进来的唤醒词残片；#3144「告完了没」又接的 #3143）。
+      if (String(withNotes || "").trim()) state.contextOnlyTurn = true;
+      return;
+    }
     if (message.role === "assistant") {
       // 先解析情绪/身体，再剥标记 —— 顺序不能反，剥完就没了。
       // 解析结果暂存在 state 上，flushTurn 里跟 L0 一起写。
@@ -596,7 +608,13 @@ const soft = (key) => {
       // cleanNudge 靠开头判断，认不出，第 2、3 行当成主人说的话进了 L0。
       // #3117 就是这样：只剩「3. 想撒个娇（…）」一行。
       const cleanedBody = cleanNudge(body);
-      if (!cleanedBody) return;   // 纯唤醒词，这一轮没有用户内容
+      if (!cleanedBody) {
+        // 剥完什么都不剩 = 这条是唤醒提示（或内部提示）。记一下见过唤醒，
+        // 这样即使同一轮里先有回灌、后有唤醒，她对着唤醒说的话也不会被
+        // contextOnlyTurn 误跳过。
+        state.sawWake = true;
+        return;
+      }
       state.turnUser = clip(`${state.turnUser}\n${cleanedBody}`.trim(), 800);
     }
   });
@@ -656,6 +674,22 @@ const soft = (key) => {
         + " user=" + JSON.stringify(user.slice(0, 120)));
       return;
     }
+    if (state.contextOnlyTurn && !state.sawWake) {
+      // 这一轮的用户输入只有注入块（回灌的旧对话 / 附注），她接的那句不算真对话。
+      // 存下去会变成幽灵对话并自我繁殖 —— 详见 capture 里那段注释。
+      // 例外：这一轮还见过唤醒提示（sawWake），那她是对唤醒开口的，要留。
+      state.contextOnlyTurn = false;
+      state.sawWake = false;
+      state.turnUser = "";
+      state.turnAssistant = "";
+      state.turnMood = null;
+      state.turnState = "";
+      console.log("[dsh-remembers-debug] skip context-only session=" + state.id
+        + " asstLen=" + assistant.length);
+      return;
+    }
+    state.contextOnlyTurn = false;
+    state.sawWake = false;
     const nickname = String(state.nickname || "").trim();
     // 剥掉系统唤醒片段，只留真实内容
     let keptUser = cleanNudge(user);
