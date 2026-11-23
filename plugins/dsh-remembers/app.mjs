@@ -576,14 +576,16 @@ const soft = (key) => {
     } else {
       const body = text || (imageCount ? "（图片）" : "");
       if (!body) return;
-      // 「内部轮」= 维护/抽取/复盘这类提示，整轮不该进记忆。
+      // 「内部轮」= 维护/抽取/复盘/交接这类提示，整轮不该进记忆。
+      //
+      // 判据统一用「（内部…」开头 —— 以前的清单是手写枚举
+      //（内部维护|内部记录|内部探索），交接那条「（内部整理…」不在里面，
+      // 于是整个交接提示连同她的便条一起进了 L0（#3104、#3124）。
+      // 现在用「内部」兜住全部变体，add 新的内部提示不用再改这里。
       //
       // 这里**不能**把「系统提醒」算进来 —— 唤醒轮也是「（系统提醒：」开头，
       // 但唤醒轮里她主动开口那句话是要进 L0 的（否则她下次不记得自己说过）。
-      // 以前靠 extractText 把「系统提醒」开头剥掉来绕过这个判断，
-      // 结果剥得不干净、残片反而进了 L0。现在唤醒词交给 cleanNudge 剥干净，
-      // 安静轮由「两边都空」那条兜住（下面 flushTurn 里）。
-      if (/(内部维护|内部记录|内部探索|没人说话|抽到：|只输出\s*JSON)/.test(body)) {
+      if (INTERNAL_HEAD.test(body) || INTERNAL_HINT.test(body)) {
         state.internalTurn = true;
       }
       // 先剥唤醒词再进 turnUser。
@@ -1253,6 +1255,24 @@ function parseSelfReport(text) {
   return out;
 }
 
+/** 内部提示的开头标记。
+ *
+ * 凡是让她干活（维护 / 抽取 / 复盘 / 交接 / 词库）的提示，都不是主人说的话，
+ * 整轮不该进 L0。
+ *
+ * 用「内部」兜住全部变体：内部维护、内部记录、内部探索、内部整理（交接）、
+ * 内部表情复盘、内部主动说、内部词库维护……
+ *
+ * 以前这里是手写枚举，只列了 内部维护|内部记录|内部探索，
+ * 于是「（内部整理，不要回复用户…」那条交接提示漏了进来，
+ * 连同她的交接便条一起被存成 L0（#3104、#3124）—— 面板上看起来就像
+ * 「她回了一段被主人要求写报告的话」。
+ */
+const INTERNAL_HEAD = /^[\s]*[（(]?\s*内部/;
+
+/** 不是靠开头区分的内部提示：要求她只回标记、不说话的。 */
+const INTERNAL_HINT = /只输出\s*JSON|只回\s*SKIP|回复\s*DONE/;
+
 function cleanNudge(text) {
   let s = String(text || "");
   // 整段唤醒提示。唤醒词是多行的，所以必须剥到最后一个「）」，不能按行尾裁。
@@ -1285,9 +1305,10 @@ function cleanNudge(text) {
   s = s.replace(/\[\[bridge-note\]\][\s\S]*?\[\[\/bridge-note\]\]/g, "");
   // 只剩一半的标记：块被截断后常见（turnUser 有 800 字上限）
   s = s.replace(/\[\[\/?bridge-note\]\]/g, "");
-  // 维护/主动/抽取类内部提示，整条都不该进记忆
-  if (/^[（(]?(内部维护|内部记录|系统提醒|没人说话的时候|抽到)/.test(s.trim())) return "";
-  if (s.length < 1200 && /(只输出\s*JSON|只回\s*SKIP|回复\s*DONE)/.test(s)) return "";
+  // 维护/主动/抽取/交接类内部提示，整条都不该进记忆。
+  // 和 capture 那边用同一份判据（INTERNAL_HEAD / INTERNAL_HINT），
+  // 两处各写一份清单就会一边拦住一边漏 —— 交接那条就是这么漏的。
+  if (INTERNAL_HEAD.test(s.trim()) || INTERNAL_HINT.test(s)) return "";
   // 残留的括号碎片
   s = s.replace(/^[，,。.）)]+/, "");
   s = s.replace(/<dsh-remembers[\s\S]*?<\/dsh-remembers>/g, "");
