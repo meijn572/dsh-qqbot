@@ -2780,7 +2780,11 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, self._lifecycle_review(force=True))
 
     def _batch_run(self) -> None:
-        """按会话段提取：L0 → L1；L3 事件线程续写/新建。"""
+        """按会话段切批，把 L0 提炼成 L1 便签。
+
+        **只做 L0 → L1。** L3 不在这里产 —— 它按时间窗走 /l3/digest
+        （见下面第 2860 行附近的注释）。L2 那一层也已经停用了。
+        """
         seg = _load_config().get("segment") or {}
         idle_seconds = float(seg.get("idle_seconds", 300))
         max_minutes = float(seg.get("max_minutes", 10))
@@ -2791,7 +2795,8 @@ class Handler(BaseHTTPRequestHandler):
             store.l2_expire()
         except Exception:  # noqa: BLE001
             pass
-        stats = {"ok": True, "l1": 0, "l2": 0, "l3": 0, "waiting": "",
+        # 只留 l1：l2 已停用，l3 不归这里管（走 /l3/digest）。
+        stats = {"ok": True, "l1": 0, "waiting": "",
                  "stale": lifecycle.get("stale", 0), "dormant": lifecycle.get("dormant", 0)}
 
         last_l0 = int(self._meta_get("batch_l0_last", "0") or 0)

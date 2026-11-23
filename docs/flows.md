@@ -22,9 +22,12 @@
 每 5 分钟（bridge.memory_batch_loop）
   POST /batch/run
     L0 → L1：按会话段切批（idle 20 分 / 跨度 40 分 / 最多 80 条）
-    L3 续写或新建（THREAD_SYSTEM）
     mark_lifecycle：只管 L1 过期（机械规则）
     l2_expire：L2 已退役，留个空壳
+
+    ⚠ L3 不在这里产。_batch_run 的注释写着「L3 也不在这里做 ——
+      它按时间窗走 /l3/digest」。以前这里是 L3 生产线，改了归并方案后
+      只剩 L0→L1。
 
 每天 06:00（scheduler._tick_l3_digest → POST /l3/digest）
   mode = shadow：读 05:40 计划任务生成的 JSON，找不到就退 legacy
