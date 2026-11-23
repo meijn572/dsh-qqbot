@@ -1,0 +1,14 @@
+{
+  "name": "dsh-profile-review",
+  "private": true,
+  "dependencies": {},
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-headless",
+        "dsh-remembers"
+      ]
+    }
+  }
+}

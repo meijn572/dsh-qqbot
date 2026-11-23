@@ -229,7 +229,20 @@ const soft = (key) => {
     service && typeof service[name] === "function" ? service[name].bind(service) : null
   );
   const registerSection = methodOf(systemPrompt, "section");
-  const registerTool = methodOf(tools, "register");
+  const rawRegisterTool = methodOf(tools, "register");
+  // toolAllow 非空 = 只注册名单里的。复盘会话只需要读记忆那几个，
+  // 聊天那套（写便签、派任务、表情包、词库）白白占着一万多字工具定义。
+  const TOOL_ALLOW = Array.isArray(config.toolAllow) ? config.toolAllow : [];
+  const registerTool = TOOL_ALLOW.length
+    ? (tool) => {
+        const name = String(tool?.name || tool?.tool?.name || "");
+        if (!TOOL_ALLOW.includes(name)) return undefined;
+        return rawRegisterTool(tool);
+      }
+    : rawRegisterTool;
+  if (TOOL_ALLOW.length) {
+    console.log("[dsh-remembers] toolAllow=" + TOOL_ALLOW.join(","));
+  }
   console.log("[dsh-remembers] tools bound=" + String(!!registerTool) + " hasTools=" + String(!!tools));
 
   // -------------------------------------------------------------------------

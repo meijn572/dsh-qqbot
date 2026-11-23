@@ -1,0 +1,97 @@
+# 「复盘」专用 profile —— 2026-11-24
+#
+# 目的：给后端起一次性 headless 会话。四个复盘（画像 / 风格 / 关系 / 人格复盘）
+# 都跑在这里：一次运行一个任务，自己用 read_window 读窗口、自己找证据、
+# 最后输出一段 JSON。
+#
+# 组成 = dsh-base + dsh-headless + dsh-remembers + 这一层 patch。
+# 和 l3-shadow 同一套配置，差别是：
+#   · toolBudget 16 → 24（复盘读得更多）
+#   · 关掉了 6 个复盘用不上的 DSH 插件（原来有 33 个工具，光定义就 19,467 字）
+#   · dsh-remembers 只注册 9 个记忆读工具
+#
+# 为什么单开一个 profile、不复用 qqbot2：
+#   qqbot2 没装 dsh-headless，位置参数直接报 "too many arguments"；
+#   而且那套配置带着 hooks（会注入召回、写 L0），一次性会话不该碰这些。
+
+# ── 模型：走 API key（deepseek-official）────────────────────────────
+# 不用 deepseek-account —— 那个要交互登录，headless 里直接
+# ACCOUNT_SIGN_IN_REQUIRED（2026-11-20 第一次跑就是栽在这）。
+- id: credentials
+  disabled: true
+- id: authorization
+  disabled: true
+- id: deepseek-account
+  disabled: true
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+
+# ── 文件系统 / 命令 / 联网 / 委派：一个都不留 ───────────────────────
+- id: tool-bash
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: jobs
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: skill
+  disabled: true
+- id: tool-subagent
+  disabled: true
+
+# ── 复盘用不上的 agent 工具（2026-11-24 一个个试出来的 id）─────────
+# 这些留着只会让工具定义白占一万多字，还容易把一次复盘带偏成
+# 「建个目标」「派个子代理」「写个 workflow 脚本」。
+#
+#   tool-workflow             workflow            3,475 字
+#   tool-todo                 todo_write            893 字
+#   tool-goal                 create/update/get     1,805 字
+#   plan-mode                 exit_plan_mode        486 字
+#   subagent                  subagent_fork / list_agents /
+#                             interrupt_agent / send_message  3,044 字
+#   tool-working-directory    working_directory     372 字
+#
+# ⚠ 别照抄一条 guessed id 叫 `agent` —— 那条是 fatal，整个 profile 起不来。
+- id: tool-workflow
+  disabled: true
+- id: tool-todo
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: plan-mode
+  disabled: true
+- id: subagent
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+
+# ── 记忆服务：给工具、给底子，不要钩子 ─────────────────────────────
+- id: dsh-remembers
+  config:
+    enabled: true
+    endpoint: http://127.0.0.1:8081
+    # 复盘写的是「她自己认下什么」——偏好、价值取向、弱点、说话方式。
+    # 这些需要知道她是谁：性格、边界、在意什么。所以人格要带上。
+    personaEnabled: true
+    # 但不给 QQ 接口约定（怎么发消息、mood/state 怎么写、别写前缀）——
+    # 那是对话格式规则，复盘只输出 JSON，纯噪音。
+    protocolEnabled: false
+    # hooks 关：不注入召回、不写 L0。这一轮是离线复盘，不该留下记忆。
+    hooks: false
+    extract: false
+    # 工具预算：一次运行最多调 24 次记忆读工具，超了工具直接拒绝。
+    toolBudget: 24
+    # 只注册这 9 个。另外 13 个（写便签、派任务、表情包、词库、记约定、
+    # 更新活动）是聊天时用的，复盘一个都不需要 —— 它们合计约 5,700 字定义。
+    toolAllow: >-
+      read_window,search_events,read_event,search_quotes,search_segments,
+      list_open_threads,get_open_thread,read_diary,read_activities

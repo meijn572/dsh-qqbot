@@ -200,6 +200,32 @@ icacls C:\Users\12152\.dsh-qqbot\remembers-service\.venv-win\Scripts\python.exe 
 
 ⚠ 重建 venv 会让 `python.exe` 重新继承 Low，这个坑会再来一次。
 
+## 六之三、工具太多（2026-11-24 已砍）
+
+第一次跑通后看会话的工具清单：**33 个，光定义 19,467 字（约 11,700 token）**，
+比人格（5,623 字）还贵。分类：
+
+```text
+复盘真用得上      7 个   2,708 字   read_window / search_events / read_event
+                                   search_quotes / search_segments / 两个 thread
+聊天用、复盘不用   7 个   2,341 字   写便签 / 派任务 / 记约定 / 活动 / 日记
+表情包、词库      8 个   4,343 字   sticker_* / learn_* / lexicon_*
+DSH 自带的 agent 11 个  10,075 字   workflow 3,475 单它一个顶半个人格
+```
+
+砍完：**9 个 / 3,333 字**，省 16,134 字。
+
+怎么砍的：
+
+```text
+dsh-remembers  加 toolAllow 配置（app.mjs 里把 registerTool 包一层）
+               空 = 全注册，所以 qqbot2 不受影响
+DSH 插件       一个个试 id —— 关掉 tool-workflow / tool-todo / tool-goal /
+               plan-mode / subagent / tool-working-directory
+```
+
+⚠ **`agent` 这个 id 是 fatal**，写了整个 profile 起不来。正确的是 `subagent`。
+
 ## 七、不做的
 
 ```text

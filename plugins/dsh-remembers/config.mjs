@@ -33,6 +33,7 @@ const ENV = {
   hooks: ["CMEM_HOOKS"],
   // 影子归并那类一次性会话的工具预算：0 = 不限（聊天会话永远用 0）
   toolBudget: ["CMEM_TOOL_BUDGET"],
+  toolAllow: ["CMEM_TOOL_ALLOW"],
   // 定格：只看这个时刻之前就存在、且没被之后改过的记忆（0 = 不定格）
   asOf: ["CMEM_AS_OF"],
 };
@@ -86,6 +87,11 @@ export function resolveConfig(input = {}, env = process.env) {
     // 超过之后工具直接拒绝，只让模型输出结果 —— 2026-11-20 有一轮
     // 因为反复自我核对把预算耗光，最后什么都没输出。
     toolBudget: toInt(value("toolBudget"), 0, 0, 200),
+    // 只注册这些工具（逗号分隔）。空 = 全注册。
+    // review profile 用它把聊天那套工具摘掉 —— 33 个里 22 个用不上，
+    // 光工具定义就一万多字。
+    toolAllow: String(value("toolAllow") ?? "")
+      .split(",").map((x) => x.trim()).filter(Boolean),
     asOf: toInt(value("asOf"), 0, 0, 4000000000),
 
     // 人格设定：走 systemPrompt 独立段，每轮必带
