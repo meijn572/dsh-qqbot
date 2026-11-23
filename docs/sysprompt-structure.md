@@ -101,3 +101,18 @@ config.json
 ## 六、顺带记一条待办
 
 **L3 归并要带人格** —— 详见 `notes/l3-persona-todo.md`。
+
+## 七、AGENTS.md 已清空
+
+原 AGENTS.md 的内容（meme / 气泡 / 输出结构，600 字）已合进
+system prompt 的【QQ 接口约定】段。
+
+文件本身清空了，原因：
+
+- `dsh-agent-instructions` 只要有内容就会注入成 user 消息，
+  留一段「内容已移走」的说明反而是噪音 —— 她读到只会困惑该看哪里。
+- 接口约定现在只有一处（system），不会再打架。
+
+**以后往工作区放东西要注意**：AGENTS.md 为空时，
+任何写进 `D:\QQBot\dshbot-workspace\AGENTS.md` 的内容都会被注入成
+user 消息。接口类的放 system（`QQ_PROTOCOL`），别放这里。
