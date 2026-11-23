@@ -3227,225 +3227,23 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, stats)
                 return
 
-            # 连续两天没东西 —— 退回旧流程保住记忆，但留明确警告。
-            stats["shadow_fallback"] = True
+            # 一直失败也不退回旧流程 —— 旧流程已删（2026-11-23）。
+            # 代码里原来就写着为什么不建议退回：
+            #   「两套写法和判断标准不同，同一天交替会让库里出现两种文风，
+            #     以后回查『这条为什么这么写』都难分辨。
+            #     少一天不归并代价很小，L1 便签留十天，随时能补。」
+            # 现在只留警告，等下一次重试。
+            stats["skipped"] = "shadow-failed-persistent"
             stats["shadow_fails"] = fails
-            stats["warn"] = "影子连续失败，这一次用旧流程归并"
-            self._meta_set("l3_shadow_fails", "0")
-
-        # 候选给少一点：给十条它就想重写十条，输出必然被截断。
-        # 但也只靠相似度不够 —— 这窗口里刚建的那条，按「和六十六条便签的相似度」
-        # 排不进前六，模型就会把同一件事再新建一遍。所以窗口内动过的事件补进来。
-        open_threads: list[dict] = []
-        seen_ids: set[int] = set()
-        for item in store.thread_candidates(text, open_limit=6, recall_limit=6):
-            tid = int(item.get("id") or 0)
-            if tid and tid not in seen_ids:
-                seen_ids.add(tid)
-                open_threads.append(item)
-        for item in store.open_threads(12):
-            tid = int(item.get("id") or 0)
-            if not tid or tid in seen_ids:
-                continue
-            touched = float(item.get("last_seen_at") or 0)
-            if touched and touched >= since:
-                seen_ids.add(tid)
-                open_threads.append(item)
-        plan = extractor.plan_threads(text, facts, open_threads, source_rows=ref_rows)
-        if not isinstance(plan, dict):
-            # 解析失败时不留白：把模型原始输出带出来，否则只看到「0 条」查不出原因
-            stats["error"] = extractor.last_error or "plan-failed"
-            stats["raw"] = (extractor.last_raw or "")[:800]
+            stats["warn"] = "影子连续失败，这一天不归并；L1 便签留十天，能补"
+            _keep_digest_trace({
+                "at": now, "since": since, "mode": "shadow",
+                "l1_rows": len(ref_rows),
+                "skipped": "shadow-failed-persistent",
+                "shadow": stats.get("shadow"),
+            })
             self._json(200, stats)
             return
-
-        def _memo(item) -> float | None:
-            try:
-                return max(0.0, min(1.0, float(item.get("memorability"))))
-            except (TypeError, ValueError):
-                return None
-
-        def _aliases(item) -> list[str]:
-            value = item.get("aliases")
-            if not isinstance(value, list):
-                return []
-            return [str(x).strip()[:60] for x in value if str(x).strip()][:8]
-
-        def _insight(item) -> str:
-            """这条事件关于谁：him / me / us，可以多选，存成逗号串。
-
-            模型可能给数组也可能给字符串；'none' 当没填。
-            多选是因为一条事件常常同时关于他、也关于我们。
-            """
-            value = item.get("insight_target")
-            if isinstance(value, str):
-                raw = value.replace("，", ",").replace("/", ",").split(",")
-            elif isinstance(value, list):
-                raw = value
-            else:
-                raw = []
-            allowed = ("him", "me", "us")
-            picked = []
-            for x in raw:
-                key = str(x).strip().lower()
-                if key in allowed and key not in picked:
-                    picked.append(key)
-            return ",".join(picked)[:20]
-
-        def _behavior_flag(item) -> int:
-            """这件事和「她怎么说话」有没有关系：1 / 0。
-
-            风格复盘拿它当注意力锚点 —— 命中的事件排前面，
-            再去全量原话里找对应段落。不靠它过滤素材。
-            """
-            value = item.get("behavior_relevant")
-            if isinstance(value, bool):
-                return 1 if value else 0
-            try:
-                return 1 if int(value or 0) else 0
-            except (TypeError, ValueError):
-                return 0
-
-        def _event_time(pairs):
-            """事件的真实时间 + 它覆盖的批。
-
-            时间 = 引用的 L0 里最早那句；只引 L1 时退到那条便签的时间。
-            正常归并时 ≈ now，补跑历史时才是那天。
-
-            批 = 点名的 L0 所在批 + 点名的 L1 记的批 —— 存下来供查原话。
-            原来这条路径压根没算 event_ts（只在新建分支里算，更新的分支直接用），
-            是个一直没暴露的 bug：日常走 shadow 路径，force 跑 legacy 才炸。
-            """
-            ts = 0.0
-            for tier_name in ("L0", "L1"):
-                ids = [rid for tier, rid in pairs if tier == tier_name]
-                if not ids:
-                    continue
-                marks = ",".join("?" for _ in ids)
-                row = store.conn.execute(
-                    f"SELECT MIN(ts) AS a FROM memory WHERE id IN ({marks})",
-                    ids).fetchone()
-                if row and row["a"]:
-                    ts = float(row["a"])
-                    break
-            if not ts:
-                ts = now
-            segs: list[int] = []
-            l0_refs = [rid for tier, rid in pairs if tier == "L0"]
-            l1_refs = [rid for tier, rid in pairs if tier == "L1"]
-            try:
-                idx = BatchIndex(store.conn, _load_config())
-                segs = resolve_segments(idx, store.conn, l0_refs, l1_refs)
-            except Exception as exc:  # noqa: BLE001
-                _log(f"resolve_segments failed: {exc}")
-            return ts, segs
-
-        def _target(item):
-            try:
-                tid = int(item.get("thread_id") or 0)
-            except (TypeError, ValueError):
-                tid = 0
-            if tid:
-                return next((x for x in open_threads if int(x.get("id") or 0) == tid), None)
-            return store.resolve_thread(str(item.get("title") or ""), open_threads)
-
-        updates = plan.get("updates") if isinstance(plan.get("updates"), list) else []
-        new_items = plan.get("new") if isinstance(plan.get("new"), list) else []
-        # 模型给了几条 vs 真写进去几条。只报后者分不清「模型没写」和「写了没落地」
-        stats["plan"] = {"updates": len(updates), "new": len(new_items)}
-
-        # 更新和新建分开限额，不共用一个池子。
-        # 共用时：3 条更新占掉额度，新建只剩 1 个 —— 18:34 那次计划 7 件
-        # 只落 4 件，被砍的三条都是 60/97/122 字的短条目，留下的是 172/209 字的长条目。
-        # 于是形成坏偏向：长的写得下，短而重要的写不下。
-        MAX_UPDATES = 4     # 同一条线一天不太可能有 5 个新进展
-        MAX_NEW = 6         # 一天 6 件新事是合理的
-        for item in updates[:MAX_UPDATES]:
-            if not isinstance(item, dict):
-                continue
-            target = _target(item)
-            summary = str(item.get("summary") or "").strip()[:2000]
-            if target is None or not summary:
-                continue
-            status = str(item.get("status") or "standalone").lower()
-            if status not in ("open", "closed", "standalone"):
-                status = "standalone"
-            ref_pairs = _tier_of_refs(item.get("source_refs"), ref_rows)
-            if not ref_pairs:
-                ref_pairs = [("L1", x) for x in [r["id"] for r in ref_rows][:3]]
-            _ev_ts, _segs = _event_time(ref_pairs)
-            store.update_thread(
-                int(target["id"]), summary, status, source_ids=None,
-                last_seen_at=_ev_ts,
-                memorability=_memo(item),
-                aliases=_aliases(item),
-                insight_target=_insight(item),
-                behavior_relevant=_behavior_flag(item),
-                segments=_segs or None,
-            )
-            for tier, rid in ref_pairs:
-                store.link(int(target["id"]), rid, "derived_from", role_for.get(tier, "fact"))
-            _link_quotes(store, int(target["id"]),
-                         [rid for tier, rid in ref_pairs if tier == "L1"])
-            # 被这条事件吸收的便签，继承它的难忘度（只升不降）
-            store.inherit_memorability(
-                [rid for tier, rid in ref_pairs if tier == "L1"], _memo(item))
-            stats["updated"] += 1
-
-        new_items = plan.get("new") if isinstance(plan.get("new"), list) else []
-        # 新建走自己的额度，不受更新用掉多少影响
-        for item in new_items[:MAX_NEW]:
-            if not isinstance(item, dict):
-                continue
-            title = str(item.get("title") or "").strip()[:120]
-            summary = str(item.get("summary") or "").strip()[:2000]
-            if not title or not summary:
-                continue
-            status = str(item.get("status") or "standalone").lower()
-            if status not in ("open", "closed", "standalone"):
-                status = "standalone"
-            ref_pairs = _tier_of_refs(item.get("source_refs"), ref_rows)
-            if not ref_pairs:
-                ref_pairs = [("L1", x) for x in [r["id"] for r in ref_rows][:3]]
-            event_ts, _segs = _event_time(ref_pairs)
-            mid = store.add(MemoryInput(
-                text=summary,
-                tier="L3",
-                summary=summary,
-                tags=["thread", "episode"],
-                source_ids=None,
-                source_status="unverified",
-                thread_status=status,
-                thread_title=title,
-                thread_aliases=_aliases(item),
-                ts=event_ts,
-                thread_opened_at=event_ts,
-                thread_last_seen_at=event_ts,
-                thread_closed_at=now if status == "closed" else None,
-                insight_target=_insight(item),
-                behavior_relevant=_behavior_flag(item),
-                memorability=_memo(item) if _memo(item) is not None else 0.5,
-                # _event_time 算出来的批号。之前算了但没传 ——
-                # 于是这条路径产生的 L3 永远没有 segment_ids。
-                segment_ids=_segs or None,
-            ))
-            for tier, rid in ref_pairs:
-                store.link(mid, rid, "derived_from", role_for.get(tier, "fact"))
-            _link_quotes(store, mid, [rid for tier, rid in ref_pairs if tier == "L1"])
-            store.inherit_memorability(
-                [rid for tier, rid in ref_pairs if tier == "L1"], _memo(item))
-            stats["new"] += 1
-
-        self._meta_set("l3_digest_at", f"{now:.3f}")
-        _keep_digest_trace({
-            "at": now,
-            "since": since,
-            "l1_rows": len(ref_rows),
-            "plan": {"updates": len(updates), "new": len(new_items)},
-            "written": {"updates": stats.get("updated", 0), "new": stats.get("new", 0)},
-            "raw": str(getattr(extractor, "last_raw", "") or "")[:20000],
-        })
-        self._json(200, stats)
 
     def _update_memory_text(self) -> None:
         body = self._body()

@@ -23,7 +23,7 @@
   落 L0       turn/end → 判断值不值得存
   交接检查    > 150000 tok 就让她写三块便条，换新会话
 
-每 5 分钟（bridge.memory_batch_loop）
+每 5 分钟（scheduler._tick_batch，2026-11-23 从桥接挪来）
   POST /batch/run
     L0 → L1：按会话段切批（idle 20 分 / 跨度 40 分 / 最多 80 条）
     mark_lifecycle：只管 L1 过期（机械规则）
@@ -40,7 +40,7 @@
   _lifecycle_review：模型判断 open/closed/dormant
   写 L3（正文 + 标题 + 状态）
 
-每 3 天（bridge.core_review_loop → POST /core/review）
+每 3 天（scheduler._tick_core_review → POST /core/review，2026-11-23 从桥接挪来）
   plan_core：从已结束的 L3 里挑构成性事件，写 L4
 ```
 

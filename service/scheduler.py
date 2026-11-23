@@ -94,6 +94,10 @@ class Scheduler:
             changed = True
         if self._tick_l3_digest(st, now):
             changed = True
+        if self._tick_batch(st, now):
+            changed = True
+        if self._tick_core_review(st, now):
+            changed = True
         if self._tick_profile(st, now):
             changed = True
         if self._tick_style(st, now):
@@ -246,6 +250,45 @@ class Scheduler:
             _log(f"backup: {os.path.basename(dst)}（留最近 7 份）")
         except Exception as exc:  # noqa: BLE001
             _log(f"backup 失败：{exc}")
+
+    def _tick_batch(self, st: dict, now: float) -> bool:
+        """定时叫 /batch/run：L0 提炼成 L1 便签。
+
+        每 5 分钟一次（schedule.memory_batch.every_minutes）。
+
+        以前这个闹钟在桥接里（memory_batch_loop）。它只调后端接口，
+        不碰 QQ 也不碰 DSH，放在桥接里等于让 QQ 那侧替后端计时 ——
+        桥接重启一次，积压就晚 5 分钟才被蒸馏。
+
+        服务端自己也会判：没有新 L0 就返回 waiting，不调模型。
+        """
+        every = max(1, int(self._schedule_cfg("memory_batch",
+                                              "every_minutes", 5) or 5))
+        last = float(st.get("batch_poke") or 0)
+        if now - last < every * 60:
+            return False
+        st["batch_poke"] = now
+        threading.Thread(target=self._post, args=("/batch/run", {}),
+                         name="dsh-batch", daemon=True).start()
+        _log("batch: poke")
+        return True
+
+    def _tick_core_review(self, st: dict, now: float) -> bool:
+        """定时叫 /core/review：从已结束的 L3 里挑核心记忆写 L4。
+
+        每 10 分钟探一次，服务端按 schedule.core_review.days（默认 3 天）
+        节流。空探只读 meta，不调模型。
+
+        同样是从桥接挪过来的（core_review_loop）。
+        """
+        last = float(st.get("core_review_poke") or 0)
+        if now - last < 600:
+            return False
+        st["core_review_poke"] = now
+        threading.Thread(target=self._post, args=("/core/review", {}),
+                         name="dsh-core-review", daemon=True).start()
+        _log("core_review: poke")
+        return True
 
     def _tick_review(self, st: dict, now: float) -> bool:
         """每 6 小时叫一次 /task/review，节流在那边（meta + persona_review.days）。

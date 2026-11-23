@@ -3210,33 +3210,8 @@ async def qzone_loop(dsh: Dsh, onebot: OneBot) -> None:
         lambda: [],
     )
 
-async def core_review_loop() -> None:
-    """到期就跑；服务端按 schedule.core_review.days 节流。"""
-    await asyncio.sleep(120)
-    while True:
-        try:
-            result = await cmem_call("POST", "/core/review", {})
-            if result.get("created"):
-                log.info("核心记忆复盘：新增 %s 条", result.get("created"))
-        except Exception as exc:  # noqa: BLE001
-            log.warning("core_review_loop err: %s", exc)
-        await asyncio.sleep(600)
 
 
-async def memory_batch_loop() -> None:
-    """批量蒸馏：L0→L1，多条 L1→L3。"""
-    every = max(1, int(sched("memory_batch", "every_minutes", 5)))
-    await asyncio.sleep(every * 60)
-    while True:
-        try:
-            result = await cmem_call("POST", "/batch/run", {})
-            if result.get("l1") or result.get("l3"):
-                log.info("批量记忆：L1+%s L3+%s", result.get("l1"), result.get("l3"))
-            elif result.get("waiting") == "l1-failed":
-                log.warning("批量记忆失败：%s", result.get("reason") or "unknown")
-        except Exception as exc:  # noqa: BLE001
-            log.warning("memory_batch_loop err: %s", exc)
-        await asyncio.sleep(every * 60)
 
 
 async def observation_archive_loop() -> None:
@@ -3270,8 +3245,6 @@ async def run() -> None:
     # 画像刷新、风格复盘、关系复盘、人格复盘的闹钟都已经在服务端
     # scheduler 里了，这边不再起任何复盘循环 —— 那本来就不是桥接的事。
     asyncio.create_task(qzone_loop(dsh, onebot))
-    asyncio.create_task(memory_batch_loop())
-    asyncio.create_task(core_review_loop())
     asyncio.create_task(observation_archive_loop())
     # 日记的开关和时刻都在 schedule.diary 里（原来读顶层 CONFIG["diary"]，
     # 而顶层根本没有这一节，于是 schedule.diary.hour 从来没生效过）。
