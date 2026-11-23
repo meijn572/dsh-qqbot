@@ -2,74 +2,104 @@
 
 2026-11-23
 
-## 一、记忆管线（核心）
+## 〇、两套调度器
+
+**桥接（bridge.py）**：`asyncio.create_task` 起的一批循环，偏聊天和采集。
+**服务（service/scheduler.py）**：独立线程，8 个 tick，偏记忆维护和人格。
+
+两边分工不同，不要以为只有一处。
+
+## 一、记忆管线
 
 ```
 每个对话轮次
-  ├─ 召回        服务端 /hook/pre-step → 只搜 L3（12 条上限 / 3000 字）
-  │              插件按 id 去重：本会话注入过的不再注入
-  ├─ 状态注入    hooks/state.mjs，每轮都带当前身体状态
-  ├─ 落 L0       turn/end → 判断值不值得存 → memory 表
-  └─ 交接检查    > 150000 tok 就让她写三块便条，换新会话
+  召回        服务端 /hook/pre-step → 只搜 L3（12 条上限 / 3000 字）
+              插件按 id 去重：本会话注入过的不再注入
+  状态注入    hooks/state.mjs，每轮都带当前身体状态
+  落 L0       turn/end → 判断值不值得存
+  交接检查    > 150000 tok 就让她写三块便条，换新会话
 
-每 5 分钟（memory_batch_loop）
-  └─ POST /batch/run
-     ├─ L0 → L1：按会话段切批（idle 20 分 / 跨度 40 分 / 最多 80 条）
-     ├─ L3 续写或新建（THREAD_SYSTEM）
-     ├─ mark_lifecycle：只管 L1 过期（机械规则）
-     └─ l2_expire：L2 已退役，留个空壳
+每 5 分钟（bridge.memory_batch_loop）
+  POST /batch/run
+    L0 → L1：按会话段切批（idle 20 分 / 跨度 40 分 / 最多 80 条）
+    L3 续写或新建（THREAD_SYSTEM）
+    mark_lifecycle：只管 L1 过期（机械规则）
+    l2_expire：L2 已退役，留个空壳
 
-每 24 小时（06:00，l3_digest）
-  ├─ mode = shadow：读 05:40 计划任务生成的 JSON，找不到就退 legacy
-  ├─ L3 归并：把一天的便签/原话归成事件
-  ├─ resolve_segments：算出这条事件覆盖哪几批，写 segment_ids
-  ├─ _lifecycle_review：模型判断 open/closed/dormant
-  └─ 写 L3（正文 + 标题 + 状态）
+每天 06:00（scheduler._tick_l3_digest → POST /l3/digest）
+  mode = shadow：读 05:40 计划任务生成的 JSON，找不到就退 legacy
+  L3 归并：把一天的便签/原话归成事件
+  resolve_segments：算这条事件覆盖哪几批，写 segment_ids
+  _lifecycle_review：模型判断 open/closed/dormant
+  写 L3（正文 + 标题 + 状态）
 
-每 3 天（core_review_loop → POST /core/review）
-  └─ plan_core：从已结束的 L3 里挑构成性事件，写 L4
+每 3 天（bridge.core_review_loop → POST /core/review）
+  plan_core：从已结束的 L3 里挑构成性事件，写 L4
 ```
 
-## 二、聊天相关的循环
+## 二、服务调度器的 8 个 tick
+
+`scheduler.py` 每轮 `_tick()` 顺序跑这 8 个，每个自己判断到没到点：
+
+```
+_tick_wake            唤醒（随机间隔）
+_tick_l3_review       L3 生命周期复查        l3_review.days = 7
+_tick_l3_digest       L3 归并               每天 hour=6 之后
+_tick_profile         画像刷新               小时级闹钟，任务按 72 小时节流
+_tick_style           风格复盘               6 小时闹钟，任务按 3 天节流
+_tick_relationship    关系刷新               2 小时闹钟，任务按 72 小时节流
+_tick_backup          备份记忆库             每天 3 点，留 7 份
+_tick_review          人格复盘               6 小时闹钟，任务按 5 天节流
+```
+
+**分工要点：闹钟只负责叫醒，跑不跑由任务自己判**（读 meta 里的 `last_run`）。
+所以闹钟频率比周期密，是为了「失败了能早点重试」。
+
+### 实际运行状态（2026-11-23 21:40 查 meta）
+
+```
+项目              最后运行        距今        周期
+画像刷新         11-21 20:52     2.0 天      72 小时
+风格复盘         11-23 19:33     2.1 小时    3 天
+关系刷新         11-22 03:03     42.6 小时   72 小时
+人格复盘         11-21 21:35     2.0 天      5 天
+L3 归并          11-23 17:22     4.3 小时    24 小时
+L4 核心复盘       11-21 17:22     2.2 天      3 天
+```
+
+### 四个任务模块
+
+```
+service/tasks/profile.py        画像刷新 → 重写「我眼中的他」
+service/tasks/relationship.py   关系刷新 → 重写「最近关系」「我们之间」
+service/tasks/review.py         人格复盘 → 产候选，不直接写人格
+service/tasks/style.py          风格复盘 → 产「表现」段的修改提议
+```
+
+## 三、聊天相关的循环（bridge）
 
 ```
 inject_watch          轮询主动唤醒文件 → 当一条消息喂进对话流程
-                      有 10 分钟节流（LAST_WAKE_TS）
-
-session_watch         8 秒轮询。盯所有绑定会话，DSH 自己冒出来的话
-                      （主动开口）转发到 QQ
-
+                      10 分钟节流（LAST_WAKE_TS）
+session_watch         8 秒轮询。DSH 自己冒出来的话（主动开口）转发到 QQ
 heartbeat             写 health.json 给面板判断桥是否活着
-
 schedule_flush        延迟消息合并发送
 ```
 
-## 三、维护类循环
+## 四、采集和维护类循环（bridge）
 
 ```
-core_review_loop      10 分钟轮询，服务端按 schedule.core_review.days=3 节流
-
-observation_archive   10 分钟轮询，每天凌晨把可观察数据归档到 data/raw
-
-sticker_review_loop   1 分钟轮询，时间窗口内表情按 rel 去重，每张只处理一次
+observation_archive   10 分钟轮询，凌晨把可观察数据归档到 data/raw
+sticker_review_loop   1 分钟轮询，时间窗口内表情按 rel 去重，每张处理一次
 sticker_meta_loop     3 秒轮询，等收藏完成后把图注补进索引
-
 lexicon_review_loop   3 分钟轮询，词库复盘
-
 report_watch          45 秒轮询
-
-group_slang_loop      1 分钟轮询（group_slang.enabled = false，不跑）
-
-growth_diary.loop     每天 7 点后写昨天的日记（diary.enabled = false，不跑）
-
 qzone_loop            QQ 空间发布
-
 autonomy_loop         自主行为
-
 group_proactive_loop  群聊主动说话
 ```
 
-## 四、当前关闭的
+## 五、当前关闭的
 
 ```
 schedule.diary.enabled          = false    日记不写（最后一条 11-15）
@@ -78,16 +108,16 @@ PROACTIVE_SAY_ENABLED           = False    私聊主动说
 PROACTIVE_LOOP_ENABLED          = False    私聊主动循环
 ```
 
-## 五、工具（她可主动调用）
+## 六、工具（她可主动调用）
 
 ```
-search_events   按意思搜 L3，只返回 id/标题/正文，不带原话
-read_event      按标题或 id 取一条事件的完整正文 + 全部原话
-search_segments 按话题搜一段过去的对话（归并流程在用）
-read_window     按时间窗口取便签 + 原话（归并流程在用）
+search_events     按意思搜 L3，只返回 id/标题/正文，不带原话
+read_event        按标题或 id 取一条事件的完整正文 + 全部原话
+search_segments   按话题搜一段过去的对话（归并流程在用）
+read_window       按时间窗口取便签 + 原话（归并流程在用）
 ```
 
-## 六、这次删掉的死代码
+## 七、这次删掉的死代码
 
 ```
 sleep_consolidate   extractor.py  零调用
@@ -96,40 +126,36 @@ summarize_episode   extractor.py  _episode 端点第 2581 行就 return
 mark_lifecycle 的 L3 机械规则      和模型的每日判断打架
 ```
 
-## 七、悬空点和死配置
+## 八、悬空点
 
-### 7.1 L4 的约定抽取断了
+### 8.1 L4 的约定抽取断了
 
 `extract_rules` 删了（零调用），L4 的「约定/底线」不再有自动来源。
 `plan_core` 只从「已结束的 L3」里挑构成性事件，不抽规则。
 
 **影响**：核心设定里的那几条底线，以后不会自动变多。
 
-### 7.2 schedule 里五个配置项没有对应循环
-
-查过 bridge.py 和 server.py：
+### 8.2 bridge 里两个死函数
 
 ```
-l3_review        0 处引用    ← 配置在，代码里没人读
-profile_refresh  0 处引用    ← 同上
-style_review     1 处，只是注释
-relationship     只在读数据时出现，不是循环配置
-persona_review   有个 review_cfg() 读它，但 review_cfg() 没人调用
+review_cfg()         bridge.py:1880   零调用
+                     它读 schedule.persona_review，但真正在用这条配置的是
+                     service/tasks/review.py:168，不是这个函数
 ```
 
-**这些配置是历史遗留。实际在跑的是 `core_review`（3 天）
-和 `sticker_review`（12 小时）。**
+### 8.3 一次失败的老错误
 
-### 7.3 review_cfg() 是死代码
+```
+meta.batch_last_error      "llm returned no parseable JSON"
+meta.batch_last_error_at   11-14 15:38
+```
 
-bridge.py:1880 定义了 `review_cfg()`，全文件零调用。
-它读的是 `schedule.persona_review`，也就是说「人格定期复查」这条链路从来没接上。
+11-14 那次批量抽取失败过，之后没再失败（时间戳没更新）。
 
-### 7.4 05:40 的 shadow 计划任务
+### 8.4 05:40 的 shadow 计划任务
 
 独立于 bridge 的 Windows 计划任务（`QQBot_L3Shadow`），
 用 `l3-shadow` profile 起一次性会话。
 
-刚改过：`personaEnabled: true`（带画像）、`protocolEnabled: false`
+2026-11-23 改过：`personaEnabled: true`（带画像）、`protocolEnabled: false`
 （不给 QQ 接口约定 —— 那是对话格式，归并只输出 JSON）。
-
