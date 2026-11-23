@@ -1250,13 +1250,23 @@ function isSynthetic(message) {
  * 整行匹配，连同行尾换行一起吃掉，免得留下空行。
  */
 function stripSelfReport(text) {
-  return String(text || "")
-    // 行首可能有各种前缀：`> ` 引用符、「我：」「大肥鱼：」。
-    // 她照抄示例时会写成 `> 我：[[mood:...]]`，只认纯标记就漏掉（实测发出去了）。
-    .replace(/^[ \t]*(?:[>-]+[ \t]*)*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[mood:[^\]]*\]\][ \t]*$/gm, "")
-    .replace(/^[ \t]*(?:[>-]+[ \t]*)*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[state:[^\]]*\]\][ \t]*$/gm, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  // 标记可能独占一行，也可能跟在正文后面 —— 她两种写法都会用：
+  //   「…也得真过才到得了。\n[[meme:斜眼]]\n[[mood:…]] [[state:…]]」   ← #3153
+  // 以前要求「整行只有标记」（^…$/gm），后一种写法一个都剥不掉，
+  // 于是 mood/state/meme 全留在 L0 正文里。
+  // 现在不锚行首，出现在哪都剥；剥完把变空的行和行尾空格收掉。
+  let s = String(text || "");
+  s = s.replace(
+    // 前面可能带引用符 / 「我：」这类前缀，一起吃掉
+    /[ \t]*(?:[>\-]+[ \t]*)*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[(?:mood|state|meme):[^\]]*\]\][ \t]*/g,
+    "",
+  );
+  s = s
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n");
+  return s.trim();
 }
 
 /** 从回复里取出 [[mood:实际|表现]] 和 [[state:...]]。
@@ -1271,7 +1281,11 @@ function parseSelfReport(text) {
   const src = String(text || "");
   const out = { mood: null, state: null };
 
-  const moodM = src.match(/^[ \t]*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[mood:([^\]]*)\]\]/m);
+  // 不锚行首 —— 她经常把标记挤在正文同一行末尾：
+  //   「…也得真过才到得了。 [[meme:斜眼]] [[mood:…]] [[state:…]]」
+  // 以前用 ^…/m，只剩独占一行的写法能认出来。结果那一轮 state 没取到，
+  // 面板上的身体状态没更新，而标记还留在 L0 正文里（#3153）。
+  const moodM = src.match(/\[\[mood:([^\]]*)\]\]/);
   if (moodM) {
     const body = String(moodM[1] || "");
     // 按第一个 | 切：后面那段是自由文本，可能自带 |，只取第一刀
@@ -1281,7 +1295,7 @@ function parseSelfReport(text) {
     if (actual) out.mood = { actual, shown };
   }
 
-  const stateM = src.match(/^[ \t]*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[state:([^\]]*)\]\]/m);
+  const stateM = src.match(/\[\[state:([^\]]*)\]\]/);
   if (stateM) {
     out.state = String(stateM[1] || "").trim();
   }

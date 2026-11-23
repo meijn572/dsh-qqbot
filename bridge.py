@@ -380,8 +380,12 @@ class Dsh:
 # 主动开口那一路模型有时自己在标记前写了「我：」，不留这个口子就剥不掉。
 # 行首可能还有 `>` 引用符（她照抄示例时会写 `> 我：[[mood:...]]`）
 _SELF_PREFIX = r"(?:[>-]+[ \t]*)*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)?"
-MOOD_RE = re.compile(rf"(?m)^[ \t]*{_SELF_PREFIX}\[\[mood:[^\]]*\]\][ \t]*\n?")
-STATE_RE = re.compile(rf"(?m)^[ \t]*{_SELF_PREFIX}\[\[state:[^\]]*\]\][ \t]*\n?")
+# 不锚行首 —— 她经常把标记挤在正文同一行末尾：
+#   「…也得真过才到得了。 [[mood:…]] [[state:…]]」
+# 以前带 (?m)^，只有独占一行的写法能剥掉，这种写法会把标记直接发出去。
+# 剥完是空的行留给下面收空行那步处理。
+MOOD_RE = re.compile(rf"[ \t]*{_SELF_PREFIX}\[\[mood:[^\]]*\]\][ \t]*\n?")
+STATE_RE = re.compile(rf"[ \t]*{_SELF_PREFIX}\[\[state:[^\]]*\]\][ \t]*\n?")
 
 
 def strip_self_report(text: str) -> str:
