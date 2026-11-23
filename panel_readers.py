@@ -34,6 +34,12 @@ AUT_INTERESTS = AUT_DIR / "interests.json"
 AUT_STATE = AUT_DIR / "state.json"
 AUT_OUT = AUT_DIR / "out"
 SLANG_DIR = HOME / "persona-roles" / "state"
+# 「表现」段的标记。面板可以用 /api/style 提议改这段，改完写回核心设定。
+# 这三个常量在初始提交里就有，后来被误删，但 10 处引用还在 ——
+# 结果 /api/style 每次 500，前端 await 抛异常，人格栏整块空白。
+STYLE_PROPOSAL = HOME / "persona-roles" / "state" / "style-proposal.json"
+STYLE_BEGIN = "<!-- style:begin -->"
+STYLE_END = "<!-- style:end -->"
 
 
 def groupslang_payload() -> dict:
