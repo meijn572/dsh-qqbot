@@ -2053,6 +2053,11 @@ class MemoryStore:
         0.00→0.00 这种噪音。
         """
         before = got.get("before") or {}
+        # 她报「无」= 这一轮她没让自己的身体变，那就不该在面板上多一行。
+        # 之前还会因为时间漂移算出 0.256→0.26 这种差值，配上「无」看着莫名其妙。
+        text = str(body_text or "").strip()
+        if not text or text in ("无", "没变", "不变"):
+            return
         delta: dict[str, Any] = {}
         f_after = float(got.get("fatigue") or 0)
         f_before = float(before.get("fatigue") or 0)

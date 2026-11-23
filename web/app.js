@@ -112,14 +112,16 @@ function renderMem(){
     // 以前是状态页单独一张「最近的变动」表 —— 离开那一轮的原话就看不懂
     // 「0.40→0.42」是在说什么，挪到这里，有变化的那条 L0 自己带着。
     let bodyLine='';
-    if(it.body_text||it.body_delta){
+    // 她报「无」等于这一轮没动身体 —— 后端也不会记，这里再挡一次老数据
+    const _bt=String(it.body_text||'').trim();
+    if((_bt && _bt!=='无')||it.body_delta){
       let d=null;
       try{ d=it.body_delta?JSON.parse(it.body_delta):null; }catch(_e){ d=null; }
       const bits=[];
       if(d&&d.fatigue) bits.push(`困倦 <span class="mut">${Number(d.fatigue.before).toFixed(2)}→</span>${esc(d.fatigue.level||'')}`);
       if(d&&d.libido) bits.push(`性欲 <span class="mut">${Number(d.libido.before).toFixed(2)}→</span>${esc(d.libido.level||'')}`);
       bodyLine=`<div class="moodline"><span class="k">身体</span>`
-        + `<span class="a">${esc(it.body_text||'')}</span>`
+        + `<span class="a">${esc(_bt)}</span>`
         + (bits.length?`<span class="arrow">·</span><span class="s">${bits.join('　')}</span>`:'')
         + `</div>`;
     }
