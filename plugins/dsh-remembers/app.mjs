@@ -579,7 +579,16 @@ const soft = (key) => {
       if (/(内部维护|内部记录|内部探索|系统提醒|没人说话|抽到：|只输出\s*JSON)/.test(body)) {
         state.internalTurn = true;
       }
-      state.turnUser = clip(`${state.turnUser}\n${body}`.trim(), 800);
+      // 先剥唤醒词再进 turnUser。
+      //
+      // 以前只在 flushTurn 里剥（cleanNudge），但 turnUser 有 800 字上限，
+      // 而 clip 是 slice(-max) —— 留尾巴丢开头。唤醒词一长、又叠了几段
+      // state/recall 注入，开头那个「（系统提醒：」就被砍掉了，
+      // cleanNudge 靠开头判断，认不出，第 2、3 行当成主人说的话进了 L0。
+      // #3117 就是这样：只剩「3. 想撒个娇（…）」一行。
+      const cleanedBody = cleanNudge(body);
+      if (!cleanedBody) return;   // 纯唤醒词，这一轮没有用户内容
+      state.turnUser = clip(`${state.turnUser}\n${cleanedBody}`.trim(), 800);
     }
   });
 
