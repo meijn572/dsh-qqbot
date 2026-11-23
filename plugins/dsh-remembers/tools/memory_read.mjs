@@ -66,9 +66,20 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
         || pathMod.join(process.env.USERPROFILE || ".", ".dsh");
       const dir = pathMod.join(home, "memory");
       fs.mkdirSync(dir, { recursive: true });
+      // 哪个 profile 调的：qqbot2 是她聊天，l3-shadow 是每天归并。
+      // 不区分的话，「她主动用过工具吗」会被归并的记录淹没。
+      const argv = Array.isArray(process.argv) ? process.argv : [];
+      let profile = "";
+      for (let i = 0; i < argv.length; i += 1) {
+        if (argv[i] === "--profile" && i + 1 < argv.length) {
+          profile = String(argv[i + 1]);
+          break;
+        }
+      }
       const row = {
         ts: Date.now() / 1000,
         tool: String(tool),
+        profile: profile || "unknown",
         args: {
           query: args?.query ? String(args.query).slice(0, 120) : undefined,
           title: args?.title ? String(args.title).slice(0, 80) : undefined,
