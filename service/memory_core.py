@@ -887,18 +887,19 @@ class MemoryStore:
                 (now, *doomed),
             )
             stale = int(cur.rowcount or 0)
-        thread_cut = now - max(1.0, float(thread_days)) * 86400
-        cur = self.conn.execute(
-            "UPDATE memory SET thread_status='dormant' "
-            "WHERE tier='L3' AND thread_status='open' "
-            "AND thread_last_seen_at IS NOT NULL AND thread_last_seen_at < ?",
-            (thread_cut,),
-        )
-        dormant = int(cur.rowcount or 0)
+        # L3 的 dormant 状态不再在这里按时间机械标。
+        #
+        # 原来：open 超过 thread_days（7 天）没续写就标 dormant。
+        # 问题：模型每天归并时会重判一次（server._l3_digest 里调 _lifecycle_review），
+        # 两套规则打架 —— 机械规则把还在进行的长线话题误标成 dormant
+        # （「一月开题」这种显然没结束），模型再 reopen，状态来回翻。
+        #
+        # 现在 L3 状态只由模型判断。L1 的 stale 判定留着 ——
+        # 那是纯衰减（新近度掉到阈值就过期），没有模型参与，机械规则是对的。
         self.conn.commit()
-        if stale or dormant:
+        if stale:
             self._invalidate_caches()
-        return {"stale": stale, "dormant": dormant}
+        return {"stale": stale, "dormant": 0}
 
     def l2_expire(self) -> int:
         cur = self.conn.execute(

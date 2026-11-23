@@ -807,22 +807,6 @@ class Extractor:
         except Exception:
             return {}
 
-    def sleep_consolidate(self, date: str = "") -> str | None:
-        """睡眠巩固：把今天的记忆整理成睡前想的事。"""
-        if self.llm is None or not getattr(self.llm, "enabled", False):
-            return None
-        import datetime as _dt
-        today = _dt.date.today()
-        start = _dt.datetime.combine(today, _dt.time.min).timestamp()
-        rows = self.conn.execute(
-            "SELECT text FROM memory WHERE ts >= ? ORDER BY id DESC LIMIT 15", (start,)
-        ).fetchall() if hasattr(self, "conn") else []
-        material = "\n".join(str(r["text"]) for r in rows) if rows else "今天很平静，没什么大事。"
-        try:
-            text = self.llm.chat(SLEEP_SYSTEM, material, max_tokens=220)
-        except Exception:
-            return None
-        return (str(text).strip()[:250]) if text else None
 
     def write_diary(self, notes: str, date: str = "", persona: str = "",
                     memories: str = "", prev_diary: str = "") -> dict | None:
@@ -1042,106 +1026,6 @@ class Extractor:
             facts, source_ids=source_ids,
             allowed_tiers={"L1"}, source_rows=source_rows,
         )
-
-    def extract_rules(self, material: str, current_rules: str, context: str = "") -> list[str]:
-        """从 L1/L3 + 现有 L4 里找真正的约定/底线。"""
-        if self.llm is None or not getattr(self.llm, "enabled", False):
-            return []
-        system = (
-            "你从长期记忆里找「真正需要遵守的约定、底线、称呼/相处要求」。\n"
-            "只收明确、长期、以后还要照做的；观点、感慨、一次性事件、普通偏好都不要。\n"
-            "已经有同类规则的不要重复，只输出新增或需要合并的。\n"
-            '只返回 JSON：{"rules":["..."]}，没有就 {"rules":[]}。'
-        )
-        prompt = (
-            (f"【身份】\n{context}\n\n" if context else "")
-            + f"【现有 L4】\n{current_rules or '（空）'}\n\n"
-            + f"【L1/L3 素材】\n{material[:12000]}"
-        )
-        try:
-            data = self.llm.chat_json(system, prompt, max_tokens=400)
-        except Exception:
-            return []
-        if not isinstance(data, dict):
-            return []
-        rules = data.get("rules")
-        if not isinstance(rules, list):
-            return []
-        return [str(x).strip()[:100] for x in rules if str(x).strip()][:5]
-
-    # -- episode：把一段对话压成事件线 ---------------------------------------
-
-    def summarize_episode(self, turns: list[dict],
-                          window_hint: str = "", context: str = "",
-                          source_ids: list[int] | None = None,
-                          source_rows: list[dict] | None = None) -> dict:
-        """旧路径：把一批对话轮次压成一条 L3 事件记录。
-
-        当前管线用 /batch/run + THREAD_SYSTEM。
-        process_turn 是旧的逐轮抽取，保留兼容；不要再接新流程。
-        summarize_episode 旧版把一段压成一条 L3，当前不再使用。
-
-        任何失败都不抛，返回 degraded，调用方静默跳过。
-        """
-        # 只看 LLM 通不通，不看 extract 开关：逐条抽取按轮算钱，episode 按段算，
-        # 两个开关应该分开。配了 LLM 就能用 episode，哪怕 extract 一直关着。
-        if self.llm is None or not getattr(self.llm, "enabled", False):
-            return {"ok": False, "degraded": "llm-disabled"}
-        if not isinstance(turns, list) or not turns:
-            return {"ok": True, "skipped": "empty"}
-
-        transcript = self._transcript(turns)
-        if not transcript:
-            return {"ok": True, "skipped": "empty-transcript"}
-
-        prompt = (f"时间：{window_hint}\n\n对话：\n{transcript}"
-                  if window_hint else f"对话：\n{transcript}")
-        if context:
-            prompt = f"【身份/现有规则】\n{context[:3000]}\n\n{prompt}"
-        raw = self.llm.chat(EPISODE_SYSTEM, prompt, max_tokens=1000)
-        if not raw:
-            return {"ok": False, "degraded": "llm-failed",
-                    "error": getattr(self.llm, "last_error", None)}
-
-        raw = raw.strip()
-        data = None
-        match = re.search(r"\{.*\}", raw, re.S)
-        if match:
-            try:
-                candidate = json.loads(match.group(0))
-                if isinstance(candidate, dict):
-                    data = candidate
-            except (TypeError, ValueError):
-                data = None
-        text = str((data or {}).get("text") or raw).strip()
-        evidence = (data or {}).get("evidence") or []
-        if len(text) < 10:
-            return {"ok": False, "degraded": "too-short"}
-        text = re.sub(r"^#+\s*", "", text).strip()
-        text = strip_memory_prefix("L3", text)
-        matched, source_status = match_evidence(evidence, source_rows or [])
-
-        vec = None
-        vec_model = None
-        if self.embedder is not None and getattr(self.embedder, "enabled", False):
-            vec = self.embedder.embed_one(text)
-            vec_model = self.embedder.model if vec else None
-
-        from memory_core import MemoryInput  # 延迟导入，避免循环
-        mid = self.store.add(MemoryInput(
-            text=text,
-            tier="L3",
-            tags=["episode", f"turns:{len(turns)}"],
-            source_ids=matched or None,
-            source_status=source_status,
-            vec=vec,
-            vec_model=vec_model,
-        ))
-        for pid in source_ids or []:
-            self.store.link(mid, int(pid), "derived_from", "fact")
-        for sid in matched or []:
-            self.store.link(mid, int(sid), "derived_from", "evidence")
-        return {"ok": True, "id": mid, "text": text, "chars": len(text), "turns": len(turns)}
 
     def extract_l2(self, transcript: str, facts: list[str],
                    source_rows: list[dict] | None = None) -> list[dict]:

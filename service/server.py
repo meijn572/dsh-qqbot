@@ -2571,27 +2571,12 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, **saved})
 
     def _episode(self) -> None:
-        """把一段对话压成一条 L3 事件记录（episode）。
+        """旧端点，保留只为兼容老调用方。
 
-        调用时机由插件决定（攒够 N 轮或超时），这里只负责压缩 + 落库。
-        只要求配了 LLM，不看 extract 开关——逐条抽取按轮算钱，episode 按段算。
-        没配 LLM 时返回 503，插件侧静默跳过：这条链路不能影响对话本身。
+        L3 统一由 /batch/run 从 L1 + L0 生成，插件侧不再直接落 L3。
+        以前的实现（summarize_episode）在 return 之后，永远执行不到，已删。
         """
-        # 新管线：L3 统一由 /batch/run 从 L1 + L0 生成，插件侧不再直接落 L3
         self._json(200, {"ok": True, "deferred": "batch-l3"})
-        return
-        if not bool(cfg.get("episode_enabled", True)):
-            self._json(200, {"ok": True, "skipped": "disabled"})
-            return
-        body = self._body()
-        turns = body.get("turns")
-        if not isinstance(turns, list) or not turns:
-            raise ValueError("turns is required")
-        res = extractor.summarize_episode(
-            turns=turns[:400],
-            window_hint=str(body.get("window") or ""),
-        )
-        self._json(200 if res.get("ok") else 503, res)
 
     def _get_config(self) -> None:
         """给设置页读的配置。密钥一律脱敏，只告诉前端「设了没有」。"""
