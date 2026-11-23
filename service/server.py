@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -2779,6 +2780,55 @@ class Handler(BaseHTTPRequestHandler):
     def _l3_review(self) -> None:
         self._json(200, self._lifecycle_review(force=True))
 
+    def _l3_status(self) -> None:
+        """L3 归并最近怎么样：一眼看出有没有漏。
+
+        L3 归并是单点 —— 05:40 的计划任务没产出，这一天就不归并
+        （不退回兜底，因为两套写法混着写会让库里的文风掺起来）。
+        所以至少要能一眼看见「上次成功是哪天、中间漏了几天」。
+
+        另外列出最近几天 sky 的输出文件，方便对照。
+        """
+        at = float(self._meta_get("l3_digest_at", "0") or 0)
+        fails = int(self._meta_get("l3_shadow_fails", "0") or 0)
+        now = time.time()
+        out = {
+            "ok": True,
+            "last_ok": int(at),
+            "last_ok_at": (time.strftime("%Y-%m-%d %H:%M",
+                                         time.localtime(at)) if at else ""),
+            "days_since_ok": (round((now - at) / 86400, 1) if at else None),
+            "consecutive_fails": fails,
+        }
+        # 最近几天的 trace，看有没有 skipped
+        try:
+            home = os.environ.get("DSH_HOME") or os.path.expanduser("~")
+            tdir = os.path.join(home, "runtime", "l3-digest")
+            recent = []
+            if os.path.isdir(tdir):
+                for f in sorted(os.listdir(tdir))[-4:]:
+                    if not f.endswith(".jsonl"):
+                        continue
+                    p = os.path.join(tdir, f)
+                    rows = []
+                    for line in io.open(p, encoding="utf-8",
+                                        errors="replace").read().splitlines():
+                        try:
+                            rows.append(json.loads(line))
+                        except ValueError:
+                            pass
+                    last = rows[-1] if rows else {}
+                    recent.append({
+                        "date": f[:-6],
+                        "records": len(rows),
+                        "last_skipped": last.get("skipped") or "",
+                        "last_l1_rows": last.get("l1_rows"),
+                    })
+            out["recent"] = recent
+        except Exception as exc:  # noqa: BLE001
+            out["recent_error"] = str(exc)[:120]
+        self._json(200, out)
+
     def _batch_run(self) -> None:
         """按会话段切批，把 L0 提炼成 L1 便签。
 
@@ -3208,6 +3258,13 @@ class Handler(BaseHTTPRequestHandler):
             if err == "window-mismatch":
                 stats["skipped"] = "window-mismatch"
                 stats["hint"] = "影子答的不是这一题；跳过这一天，明天窗口自然接上"
+                # 这条以前没写 trace —— 失败路径里唯一不留痕的一种，
+                # 第二天想知道「昨天为什么没归并」查不到。
+                _keep_digest_trace({
+                    "at": now, "since": since, "mode": "shadow",
+                    "l1_rows": len(ref_rows), "skipped": "window-mismatch",
+                    "shadow": stats.get("shadow"),
+                })
                 self._json(200, stats)
                 return
 

@@ -51,6 +51,7 @@ POST_ROUTES = {
     "/episode": "_episode",
     "/batch/run": "_batch_run",
     "/l3/review": "_l3_review",
+    "/l3/status": "_l3_status",
     "/l3/digest": "_l3_digest",
     "/core/review": "_core_review",
     "/threads/close": "_close_thread",
