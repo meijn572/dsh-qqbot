@@ -6,6 +6,7 @@ POST_ROUTES = {
     "/hook/turn-end": "_hook_turn_end",
     "/ingest": "_ingest",
     "/search": "_search",
+    "/event/read": "_read_event",
     "/consolidate": "_consolidate",
     "/import": "_import",
     "/surprisal": "_surprisal",

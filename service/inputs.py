@@ -789,7 +789,9 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
                 continue
             taken[tier] = taken.get(tier, 0) + 1
             items.append({"id": int(hit.id), "tier": tier,
-                          "text": str(hit.text), "ts": float(hit.ts or 0)})
+                          "text": str(hit.text), "ts": float(hit.ts or 0),
+                          # 标题后面统一补（Hit 不带 title 字段）
+                          "thread_title": ""})
     else:
         for tier in tiers:
             cap = max(1, min(200, int(limits.get(tier, 10))))
@@ -800,10 +802,30 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
             for row in got:
                 items.append({"id": int(row.get("id") or 0), "tier": tier,
                               "text": str(row.get("text") or ""),
-                              "ts": float(row.get("ts") or 0)})
+                              "ts": float(row.get("ts") or 0),
+                              "thread_title": str(row.get("thread_title") or "")})
 
     if not items:
         return {"ok": True, "blocks": {"recall": ""}, "text": "", "count": 0, "counts": {}}
+
+    # ---- 补标题 ----
+    # L3 的标题是她的索引把手，渲染时要带上。
+    # 有 query 的分支里 Hit 不带 title，这里一次性查回来。
+    need = [it["id"] for it in items
+            if it.get("tier") == "L3" and it.get("id") and not it.get("thread_title")]
+    if need:
+        try:
+            marks = ",".join("?" for _ in need)
+            got_titles = {
+                int(r["id"]): str(r["thread_title"] or "")
+                for r in store.conn.execute(
+                    f"SELECT id, thread_title FROM memory WHERE id IN ({marks})", need)
+            }
+            for it in items:
+                if not it.get("thread_title"):
+                    it["thread_title"] = got_titles.get(int(it.get("id") or 0), "")
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---- 跨层去重：同一件事只占一个位置 ----
     # L3 已经在结果里时，把它讲过的来源便签去掉 —— 否则那条便签会以
@@ -869,7 +891,12 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
         counts[tier] = counts.get(tier, 0) + 1
         if tier in ("L1", "L2", "L3") and item.get("id"):
             recalled.append(int(item["id"]))
-        lines.append(render_memory_line({**item, "text": text}, collapse=False))
+        lines.append(render_memory_line(
+            {**item, "text": text}, collapse=False,
+            # L3 带标题：她靠标题指认是哪件事，想细看时按标题精确取。
+            # L1/L0 不带 —— 那边标题是空的，加了也没用。
+            with_title=(tier == "L3"),
+        ))
         # 只有「短索引」才补原话。老的便签本身就是一段转述（六七十字往上），
         # 再补一遍原话等于同一条内容出现两次。
         if tier == "L1" and len(text) <= 60:

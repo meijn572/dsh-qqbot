@@ -32,13 +32,31 @@ import sqlite3
 import time
 
 
-def batch_config(cfg: dict) -> tuple[float, float, int]:
-    """从配置读切批规则。和 _batch_run 用的必须是同一份。"""
-    seg = (cfg or {}).get("segment") or {}
+# 默认值只用于「调用方明确说可以退回」的场景。
+# 注意它和线上实际配置（idle=1200 / span=40）差很多 ——
+# 一旦静默退回，同一个批号指向的就是完全不同的段，
+# 存下来的 segment_ids 全成了错指针。
+_FALLBACK = (300.0, 10.0, 80)
+
+
+def batch_config(cfg: dict, *, strict: bool = True) -> tuple[float, float, int]:
+    """从配置读切批规则。
+
+    和 server._batch_run 用的必须是同一份 —— 它决定「批」怎么切，
+    规则不同批号语义就不同。
+
+    strict=True（默认）：配置里没有 segment 段就抛错。
+    宁可这次不返回原话，也不要按错误规则算出一个看起来正常、实际指错的批号。
+    """
+    seg = (cfg or {}).get("segment")
+    if not isinstance(seg, dict) or not seg:
+        if strict:
+            raise ValueError("配置里没有 segment 段，无法确定切批规则")
+        return _FALLBACK
     return (
-        float(seg.get("idle_seconds", 300)),
-        float(seg.get("max_minutes", 10)),
-        int(seg.get("max_messages", 80)),
+        float(seg.get("idle_seconds", _FALLBACK[0])),
+        float(seg.get("max_minutes", _FALLBACK[1])),
+        int(seg.get("max_messages", _FALLBACK[2])),
     )
 
 
@@ -75,8 +93,9 @@ def replay_batches(conn: sqlite3.Connection, idle: float, max_minutes: float,
 class BatchIndex:
     """一次重放，供本轮所有查询复用。"""
 
-    def __init__(self, conn: sqlite3.Connection, cfg: dict | None = None):
-        idle, mx_min, mx_msg = batch_config(cfg or {})
+    def __init__(self, conn: sqlite3.Connection, cfg: dict | None = None,
+                 *, strict: bool = True):
+        idle, mx_min, mx_msg = batch_config(cfg or {}, strict=strict)
         self.batches = replay_batches(conn, idle, mx_min, mx_msg)
         # L0 id → 批号
         self.of_l0: dict[int, int] = {}

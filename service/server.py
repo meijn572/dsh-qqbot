@@ -49,7 +49,7 @@ from persona.schema import (
     validate_self_sections,
 )
 from api.routes.persona import set_persona
-from api.routes.memory import forget, ingest, search
+from api.routes.memory import forget, ingest, read_event, search
 from api.routes.read import simple_get
 from api.routes.get import handle_get
 from api.routes.hooks import pre_step as hook_pre_step, turn_end as hook_turn_end
@@ -410,6 +410,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _search(self) -> None:
         self._json(200, search(store, embedder, self._body()))
+
+    def _read_event(self) -> None:
+        """按标题或 id 取一条事件的正文和全部原话。"""
+        try:
+            out = read_event(store, self._body())
+        except Exception as exc:  # noqa: BLE001
+            out = {"ok": False, "error": str(exc)[:200]}
+        self._json(200, out)
 
     def _hook_pre_step(self) -> None:
         self._json(200, hook_pre_step(store, embedder, self._body()))

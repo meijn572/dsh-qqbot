@@ -50,14 +50,22 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
   registerTool(defineTool({
     name: "search_events",
     description:
-      "按意思搜已经记下的事件（L3），用来判断「这件事是不是记过了」。"
-      + "支持自然语言，不要求和原话一字不差：问「两点催睡」也能召回「凌晨两点提醒睡觉」。"
-      + "返回按相关性排序的结果，带 score（0–1，越高越相关）和标题、状态、正文。"
-      + "没有足够相关的结果时返回空数组 —— 空数组是有用信息，说明这件事没记过。"
-      + "返回了几条不代表它们都属于同一件事，看正文判断。",
+      "按意思翻旧事。搜的是已经记下的事件，每条带当时的原话（quotes）。"
+      + "自然语言就行，不要求和原话一字不差：问「两点催睡」也能召回「凌晨两点提醒睡觉」。\n"
+      + "什么时候该翻：\n"
+      + "· 他说的事你有点印象但想不起细节（「上次那个体测」「前几天你说想加什么」）\n"
+      + "· 要确认某句话当时到底怎么说的 —— 光看叙事不够，得看 quotes\n"
+      + "· 他问「你还记得吗」而你只有模糊感觉\n"
+      + "· 想提一件旧事，但怕说错日子、说错是谁先提的\n"
+      + "拿不准记没记过的时候也可以搜一下；空数组说明真没记，这本身是有用信息。"
+      + "不相关的结果会带低 score，看 score 判断，别硬往话题上凑。",
     parameters: {
       query: { type: "string", required: true, description: "关键词，例如「体测」「论文」" },
-      limit: { type: "number", description: "最多几条，默认 6" },
+      limit: { type: "number", description: "最多几条，默认 4" },
+      quotes: {
+        type: "boolean",
+        description: "是否带原话，默认 true。只想知道记过没有、不想看原文时传 false。",
+      },
     },
     output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
     execute: async (args) => {
@@ -65,20 +73,69 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
       if (over) return over;
       const q = String(args.query || "").trim();
       if (!q) return { ok: false, error: "query is required" };
-      const limit = Math.max(1, Math.min(12, Number(args.limit) || 6));
+      const limit = Math.max(1, Math.min(12, Number(args.limit) || 4));
+      const wantQuotes = args.quotes !== false;
       try {
-        const url = endpoint + "/search?top_k=" + limit + asOfQuery
-        + "&q=" + encodeURIComponent(q);
-        const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        const resp = await fetch(endpoint + "/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: q,
+            top_k: limit,
+            tiers: ["L3"],
+            with_quotes: wantQuotes,
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
         const data = await resp.json();
-        const items = (data.items || []).slice(0, limit).map((r) => ({
-          id: r.id,
-          title: r.title || "",
-          status: r.status || "",
-          score: r.score,
-          text: String(r.text || "").slice(0, 400),
-        }));
+        const items = (data.hits || []).slice(0, limit).map((r) => {
+          const one = {
+            id: r.id,
+            score: r.score,
+            text: String(r.summary || r.text || "").slice(0, 600),
+          };
+          if (Array.isArray(r.quotes) && r.quotes.length) one.quotes = r.quotes;
+          return one;
+        });
         return note({ ok: true, query: q, count: items.length, items });
+      } catch (error) {
+        return { ok: false, error: String(error?.message ?? error) };
+      }
+    },
+  }));
+
+  registerTool(defineTool({
+    name: "read_event",
+    description:
+      "按标题取一件事的完整记录：正文 + 当时全部原话。"
+      + "它和 search_events 分工不同：\n"
+      + "· 不确定是哪件事 → search_events，按意思搜\n"
+      + "· 已经知道是哪件事（召回时带了标题）→ read_event，按标题精确取，"
+      + "不会混进别的\n"
+      + "标题就是召回里 `[记得的事 · 标题 · 时间]` 中间那一截，比如「恋人这层认了」。"
+      + "记不全也没关系，写关键词就行：「恋人」也能找到「恋人这层认了」。"
+      + "返回里 quotes 是那段时间的全部原话，按时间排。"
+      + "标题是给你自己认路用的，别把它写进回复里念给主人听。",
+    parameters: {
+      title: { type: "string", description: "事件标题，记不全可以只写关键词" },
+      id: { type: "number", description: "也可以直接给编号，二选一" },
+    },
+    output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
+    execute: async (args) => {
+      const over = spend();
+      if (over) return over;
+      const title = String(args.title || "").trim();
+      const id = Number(args.id) || 0;
+      if (!title && !id) return { ok: false, error: "title 或 id 必须给一个" };
+      try {
+        const resp = await fetch(endpoint + "/event/read", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, id: id || undefined }),
+          signal: AbortSignal.timeout(20000),
+        });
+        const data = await resp.json();
+        return note(data);
       } catch (error) {
         return { ok: false, error: String(error?.message ?? error) };
       }

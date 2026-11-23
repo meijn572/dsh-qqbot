@@ -1154,11 +1154,13 @@ class MemoryStore:
                 relationship_impact,
                 memorability, dominant,
                 current_target,
+                *style_args,
                 # segments=批号列表。不传就保持原值（COALESCE）——
                 # 归并时算好传进来；其它调用方不带这个参数，不会把已有的清掉。
+                # 注意位置：SQL 里 style_sql 在 insight_target 之后、
+                # segment_ids 之前，所以这里必须放在 *style_args 后面。
                 (json.dumps(sorted({int(x) for x in segments}), ensure_ascii=False)
                  if segments is not None else None),
-                *style_args,
                 status_reason,
                 memorability, memorability,
                 now, int(mem_id),
