@@ -113,7 +113,6 @@ from qqbot.domains.autonomy import round as autonomy_round
 from qqbot.clients.memory import (
     cmem_call,
     l0_recent as l0_recent_text,
-    recent_batches as recent_dialogue_batches,
     long_term_memory as long_term_memory_text,
     persona_context as full_persona_text,
     recent_dialogue as recent_dialogue_text,
@@ -1280,39 +1279,6 @@ def _matched_slang(items: list[dict], text: str, limit: int = 6) -> list[dict]:
     return hits
 
 
-async def backfill_rebuilt_session(dsh: Dsh, sid: str, chat_key: str) -> None:
-    """新会话是空的：把最近几段对话捞回来喂一遍。
-
-    用 [[bridge-note]] 包住 —— 模型看得到（靠它接上下文），插件会整块剥掉，
-    不会当成主人说的话写进 L0。以前没包，整段回灌被记成一条「主人：…」的 L0。
-
-    以前只在「投影读不出」那条路径上回灌。人格一变（画像/关系/风格一改就会变）
-    走的也是换新会话，但那边没回灌 —— 结果是换完会话她什么都不记得，
-    刚被告知过的事照样再问一遍。
-    """
-    try:
-        prior = await recent_dialogue_batches(chat_key, batches=2)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("取最近对话失败：%s", exc)
-        return
-    if not prior:
-        return
-    try:
-        proj = await dsh.projections(sid)
-        await dsh.prompt(
-            sid,
-            "[[bridge-note]]\n"
-            "（会话重建，前面的对话记录没了。以下是你们刚聊过的原话，"
-            "按时间从早到晚。接着聊就行，不要提「重建」这件事。）\n\n"
-            + prior
-            + "\n[[/bridge-note]]",
-        )
-        await dsh.wait_reply(sid, int(proj.get("asOfSeq") or 0))
-        log.info("会话重建后回灌了最近对话：%s 字", len(prior))
-    except Exception as exc:  # noqa: BLE001
-        log.warning("回灌最近对话失败：%s", exc)
-
-
 async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, chat_key: str, text: str, images: list[str] | None = None) -> str:
     RECENT_TEXT[chat_key] = (text or "")[:500]
     entry = state_entry(chat_key)
@@ -1361,10 +1327,9 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
             except Exception as exc:  # noqa: BLE001
                 log.warning("写交接失败：%s", exc)
 
-        # 换完是空会话，得把刚聊过的捞回来，否则她等于失忆
-        await backfill_rebuilt_session(dsh, sid, chat_key)
-        # 交接的便条也带上 —— 它记的是「还要用的那几件事」，
-        # 比回灌的原话更针对接下来。刚写的最新，没写成用上次的。
+        # 交接的便条带上 —— 它记的是「还要用的那几件事」。
+        # 回灌已经删了：交接是让她自己挑要带走什么，比把最近几段原话
+        # 倒一遍更短、更针对；两者同时注入纯属重复。
         _prior = _note or load_handoff(chat_key)
         if _prior:
             try:
@@ -1415,9 +1380,8 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
             set_state(chat_key, sid, 0, ph=ph)
             proj = await dsh.projections(sid)
             log.info("new dsh session %s for %s (recovered)", sid, chat_key)
-            # 新会话是空的，她不该从零开始：把刚聊过的几段捞回来
-            await backfill_rebuilt_session(dsh, sid, chat_key)
-            proj = await dsh.projections(sid)
+            # 会话坏了（投影连续读不出）就不兜底 —— 旧会话读不出，交接也写不成。
+            # 新会话空着开始，下一轮召回会把相关的旧事带回来。
         await dsh.ensure_title(sid, f"qqbot:{chat_key}")
 
         # 会话快满就先交接、换新的。
@@ -1440,7 +1404,6 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
                     sid = await dsh.create_session()
                     set_state(chat_key, sid, 0, ph=ph)
                     await dsh.ensure_title(sid, f"qqbot:{chat_key}")
-                    await backfill_rebuilt_session(dsh, sid, chat_key)
                     try:
                         _p = await dsh.projections(sid)
                         await dsh.prompt(
@@ -3153,7 +3116,7 @@ async def _wake_turn(dsh: Dsh, onebot: OneBot, chat_key: str, uid: int,
 
     为什么不直接调 process_message：
       它末尾会 onebot.send，静默轮的产出（写便签、刷视频）不该发到 QQ。
-      这里只借它的会话准备部分 —— 人格指纹、投影重试、backfill。
+      这里只借它的会话准备部分 —— 人格指纹、投影重试、交接。
 
     实现上复用 _process_locked 太难（它把发送写死在中间），
     所以这里做一份小的等价物：拿 sid、必要时重建、prompt、等回复。
@@ -3162,15 +3125,45 @@ async def _wake_turn(dsh: Dsh, onebot: OneBot, chat_key: str, uid: int,
         entry = state_entry(chat_key)
         sid = entry.get("sid") or ""
         ph = await persona_fingerprint()
+        old_sid = sid
         if sid and ph and entry.get("ph") and entry["ph"] != ph:
             log.info("唤醒轮：人格已变，换新会话 (%s)", chat_key)
             note_session_event("rebuild", chat_key, sid, "人格变了（唤醒轮）")
             sid = ""
         if not sid:
+            # 重建前先让旧会话写交接 —— 和 _process_locked 那边同一套做法。
+            # 以前这里只有回灌，所以唤醒轮重建后她只拿到几段原话、
+            # 没有「没完的事 / 说定的话 / 没回的那句」这三块。现在回灌删了，
+            # 交接成了唯一的延续来源，这一步不能省。
+            note = ""
+            if old_sid:
+                try:
+                    used = await _pressure_tokens(dsh, old_sid)
+                    note = await build_handoff(dsh, old_sid, chat_key)
+                    if note:
+                        save_handoff(chat_key, note, used)
+                        log.info("唤醒轮换会话前写了交接：%s 字", len(note))
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("唤醒轮写交接失败：%s", exc)
             sid = await dsh.create_session()
             set_state(chat_key, sid, 0, ph=ph)
             await dsh.ensure_title(sid, f"qqbot:{chat_key}")
-            await backfill_rebuilt_session(dsh, sid, chat_key)
+            prior = note or load_handoff(chat_key)
+            if prior:
+                try:
+                    p0 = await dsh.projections(sid)
+                    await dsh.prompt(
+                        sid,
+                        "[[bridge-note]]\n"
+                        "（这是你换会话前给自己留的便条，接着用就行，"
+                        "别提「交接」这件事。）\n\n"
+                        + prior
+                        + "\n[[/bridge-note]]",
+                    )
+                    await dsh.wait_reply(sid, int(p0.get("asOfSeq") or 0))
+                    log.info("唤醒轮新会话已注入交接：%s 字", len(prior))
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("唤醒轮注入交接失败：%s", exc)
 
         proj = await dsh.projections(sid)
         baseline = int(proj.get("asOfSeq") or 0)
