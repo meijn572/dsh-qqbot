@@ -1,5 +1,5 @@
 > 这份文档记录**现状**和历次改动。
-> **目标架构**见 [architecture-three-tiers.md](architecture-three-tiers.md)。
+> **目标架构**见 [architecture-three-tiers.md](../current/architecture-three-tiers.md)。
 > **执行计划**见 [refactor-plan-2026-11.md](refactor-plan-2026-11.md)。
 
 # 当前架构与待办
@@ -10,10 +10,10 @@
 
 相关文档：
 
-- [人格分层](persona-layers.md)
+- [人格分层](../guides/persona-layers.md)
 - [人格与情绪重构](persona-refactor.md)
 - [记忆分层](memory-layers.md)
-- [L1/L3 写法与例子](memory-writing.md)
+- [L1/L3 写法与例子](../current/memory-writing.md)
 
 ---
 

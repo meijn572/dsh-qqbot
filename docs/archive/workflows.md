@@ -727,7 +727,7 @@ autonomy 不再自己发消息。
 说了才 mark shared=1
 ```
 
-详见 [主动说](proactive.md)。
+详见 [主动说](../guides/proactive.md)。
 
 ### 6.4.1 分享频率
 

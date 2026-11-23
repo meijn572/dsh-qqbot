@@ -1,3 +1,7 @@
+> 版本：2026-11-23
+> 对应代码：service/server.py, service/scheduler.py, bridge.py @ 4822268
+> 状态：当前有效
+
 # 现在的流程总览
 
 2026-11-23

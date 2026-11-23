@@ -1,103 +1,107 @@
 # 文档地图
 
-只保留三类：
+> 版本：2026-11-23
+> 对应代码：`service/server.py` @ `4822268`
 
-```text
-1. 目标框架与工作流
-2. 历史改动
-3. 当前改动计划
+三个目录，按「这份文档会不会随代码变」分：
+
+```
+current/   描述现在的系统是什么样 —— 代码一变就要改
+guides/    某个功能怎么用 —— 改动少，看功能本身
+archive/   历史记录 —— 不改了，查旧决策时看
 ```
 
 ---
 
-## 1. 目标框架与工作流
+## current/ —— 当前有效
 
-### 1.1 总览
-
-- [当前架构与待办](architecture-current.md)
-- [架构说明](architecture.md)
-- [工作流与记忆逻辑](workflows.md)
-
-### 1.2 记忆
-
-- [记忆分层](memory-layers.md)
-- [L1/L3 写法与例子](memory-writing.md)
-- [L3 生命周期与合并](l3-lifecycle.md)
-- [忘记机制](forgetting.md)
-- [提取规则](extraction-rules.md)
-- [复盘与合并](reviews.md)
-- [模型层自然语言原则](model-facing-language.md)
-- [提示词规则与范例盘点](prompt-audit.md)
-
-### 1.3 人格
-
-- [人格分层](persona-layers.md)
-- [人格与情绪重构](persona-refactor.md)
-
-### 1.4 情绪与日记
-
-- [情绪与关系指标](emotion.md)
-- [关系与亲密度](relationship.md)
-- [情绪分层](emotion-layers.md)
-- [日记](diary.md)
-
-### 1.5 对话与表达
-
-- [对话预检](conversation-preflight.md)
-- [主动说](proactive.md)
-- [B 站视频与复盘感悟](bili-insights.md)
-- [小本子](notebook.md)
-- [表情包系统](stickers.md)
-- [表情元数据与离线复盘](sticker-metadata.md)
-- [词库系统](lexicon.md)
-
-### 1.6 外部依赖
-
-- [开源与第三方依赖](open-source.md)
-- [第三方版权/许可证](../THIRD_PARTY.md)
+| 文档 | 讲什么 | 状态 |
+|---|---|---|
+| [architecture.md](current/architecture.md) | **现在的系统长什么样**：四个进程、四层记忆、一条消息的路径 | ✅ 2026-11-23 |
+| [flows.md](current/flows.md) | 所有流程：记忆管线、调度器、聊天循环 | ✅ 2026-11-23 |
+| [architecture-three-tiers.md](current/architecture-three-tiers.md) | 三块架构（人格 / 记忆 / 关系） | ✅ 08 天前 |
+| [interface-contract.md](current/interface-contract.md) | 谁调谁、传什么、返回什么 | ⚠ 接口分类要更新 |
+| [sysprompt-structure.md](current/sysprompt-structure.md) | system prompt 由哪几段组成 | ✅ 2026-11-23 |
+| [memory-writing.md](current/memory-writing.md) | L1 / L3 怎么写 | ⚠ 要更新 |
+| [model-facing-language.md](current/model-facing-language.md) | 设计原则：模型看自然语言，存储看结构 | ✅ |
+| [open-source.md](current/open-source.md) | 公开与第三方依赖说明 | ✅ |
 
 ---
 
-## 2. 历史改动
+## guides/ —— 功能手册
 
-- [重构计划与阶段记录](refactor-plan.md)
-- [重构总结](refactor-summary.md)
-- [论文素材：观察、决策、原始数据](thesis/README.md)
+**记忆相关**
 
-历史文档只记录当时为什么这么改，不代表现在的目标。
+- [reviews.md](guides/reviews.md) 复盘与合并
+- [diary.md](guides/diary.md) 日记
+- [notebook.md](guides/notebook.md) 小本子
 
----
+**人格相关**
 
-## 3. 当前改动计划
+- [persona-layers.md](guides/persona-layers.md) 人格分层
+- [relationship.md](guides/relationship.md) 关系与亲密度
+- [emotion.md](guides/emotion.md) 情绪与关系指标
+- [emotion-layers.md](guides/emotion-layers.md) 情绪分层
 
-- [当前改动计划](plan.md)
-- [未解决问题](open-questions.md)
+**对话相关**
 
-当前计划只放：
+- [conversation-preflight.md](guides/conversation-preflight.md) 对话预检
+- [proactive.md](guides/proactive.md) 主动说
+- [prompt-audit.md](guides/prompt-audit.md) 提示词盘点
+- [reference-daily-prompts.md](guides/reference-daily-prompts.md) 日常向提示词摘录
 
-```text
-还没做的
-正在做的
-做完待验证的
-```
+**外部内容**
 
-未解决问题单独放：
-
-```text
-还没定
-还没做
-需要观察
-```
+- [stickers.md](guides/stickers.md) 表情包系统
+- [sticker-metadata.md](guides/sticker-metadata.md) 表情元数据与定时复盘
+- [lexicon.md](guides/lexicon.md) 词库系统
+- [bili-insights.md](guides/bili-insights.md) B 站视频与复盘感悟
 
 ---
 
-## 维护规则
+## archive/ —— 历史记录
 
-```text
-目标框架：写“应该是什么样”
-工作流：写“现在怎么跑”
-历史改动：写“当时为什么改”
-当前计划：写“接下来做什么”
+**架构演进**
+
+- `architecture.md` 最早的架构说明，被 three-tiers 取代
+- `architecture-current.md` 2026-11-11 的现状记录（2658 行），已不代表当前
+- `memory-layers.md` 记忆分层（L2 已退役）
+
+**计划与复盘**
+
+- `refactor-plan.md` / `refactor-plan-2026-11.md` / `plan.md` 三份整改计划
+- `refactor-summary.md` 整改总结
+- `open-questions.md` 当时没想清的问题
+- `persona-refactor.md` 人格重构记录
+
+**已失效的设计**
+
+- `extraction-rules.md` 提取规则 —— `extract_rules` 已删（零调用）
+- `l3-lifecycle.md` L3 生命周期 —— `mark_lifecycle` 的 L3 机械规则已删
+- `forgetting.md` 忘记机制 —— 描述的是旧设计
+- `workflows.md` 工作流与记忆逻辑（旧）
+- `l3-persona-todo.md` 待办：做完了
+- `README.md` 旧文档地图
+- `AGENTS.md.bak` 空备份
+
+---
+
+## 怎么维护
+
+**改代码时判断：**
+
+```
+改了流程 / 调度 / 接口     → 更新 current/ 里对应的
+改了某个功能的用法          → 更新 guides/ 里对应的
+在写计划、复盘、临时方案    → 放 archive/，一开始就标明日期和状态
 ```
 
-不要把这四类混在同一篇里。
+**每份 current 文档开头写清三行：**
+
+```markdown
+> 版本：2026-11-23
+> 对应代码：service/server.py @ <commit>
+> 状态：当前有效 / 部分过时（哪部分）
+```
+
+**这样下次看的时候能立刻判断该不该信。**

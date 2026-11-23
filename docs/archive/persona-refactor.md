@@ -10,10 +10,10 @@
 
 相关文档：
 
-- [人格分层](persona-layers.md)
+- [人格分层](../guides/persona-layers.md)
 - [记忆分层](memory-layers.md)
-- [L1/L3 写法与例子](memory-writing.md)
-- [提示词盘点](prompt-audit.md)
+- [L1/L3 写法与例子](../current/memory-writing.md)
+- [提示词盘点](../guides/prompt-audit.md)
 
 ---
 

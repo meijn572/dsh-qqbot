@@ -212,6 +212,6 @@ L4 复盘是否只在 3 天后触发
 - [未解决问题](open-questions.md)
 - [记忆分层](memory-layers.md)
 - [提取规则](extraction-rules.md)
-- [日记](diary.md)
-- [情绪分层](emotion-layers.md)
+- [日记](../guides/diary.md)
+- [情绪分层](../guides/emotion-layers.md)
 - [人格与情绪重构](persona-refactor.md)

@@ -26,6 +26,14 @@
 !scripts/**
 !docs/
 !docs/**
+!docs/current/
+!docs/current/**
+!docs/guides/
+!docs/guides/**
+!docs/archive/
+!docs/archive/**
+!docs/thesis/
+!docs/thesis/**
 !service/archive/
 !service/archive/**
 !service/

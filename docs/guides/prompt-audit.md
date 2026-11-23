@@ -4,8 +4,8 @@
 
 相关文档：
 
-- [L1/L3 写法与例子](memory-writing.md)
-- [模型层自然语言原则](model-facing-language.md)
+- [L1/L3 写法与例子](../current/memory-writing.md)
+- [模型层自然语言原则](../current/model-facing-language.md)
 
 ## 0. 这份文档要解决什么
 

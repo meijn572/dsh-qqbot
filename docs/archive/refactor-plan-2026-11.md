@@ -1,7 +1,7 @@
 # 架构整理计划
 
 写于 2026-11-15。这是**执行计划**，不是目标形态。
-目标形态见 [architecture-three-tiers.md](architecture-three-tiers.md)。
+目标形态见 [architecture-three-tiers.md](../current/architecture-three-tiers.md)。
 
 ---
 
@@ -72,7 +72,7 @@ L3 的 open 状态会被默认值污染，一次冒进就攒了 19 条
 
 **目标：每一步后续工作都有依据。**
 
-产出：[interface-contract.md](interface-contract.md)（已写）。
+产出：[interface-contract.md](../current/interface-contract.md)（已写）。
 
 包含：
 ```text

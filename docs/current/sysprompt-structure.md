@@ -1,3 +1,7 @@
+> 版本：2026-11-23
+> 对应代码：plugins/dsh-remembers/app.mjs @ 4822268
+> 状态：当前有效
+
 # system prompt 现在的样子，以及接口约定该放哪
 
 2026-11-23
