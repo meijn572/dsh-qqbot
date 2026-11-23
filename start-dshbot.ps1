@@ -96,6 +96,17 @@ if (-not (Get-NetTCPConnection -LocalPort $cmemPort -State Listen -ErrorAction S
     # 仓库里"修好了"，线上一直是旧的）。
     # venv 仍然用 $svcDir 里的，数据/配置/密钥都走环境变量。
     $svcCode = Join-Path $botDir "service"
+    # 启动前校验：运行目录那份拷贝和仓库是否一致。
+    # 不需要"修复"什么 —— 跑的是仓库，但两边不一致说明有人改过运行目录，
+    # 或者同步逻辑本身出了问题。那时候要有人知道。
+    $checkScript = Join-Path $botDir "scripts\check_deploy.py"
+    if (Test-Path $checkScript) {
+        $deployOut = & $svcPy $checkScript 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[dshbot] 警告：运行目录和仓库不一致"
+            $deployOut | Select-Object -First 8 | ForEach-Object { Write-Host "  $_" }
+        }
+    }
     Start-Process -FilePath $svcPy -ArgumentList "$svcCode\server.py" -WorkingDirectory $svcCode `
         -RedirectStandardOutput "$svcData\cmem.out" `
         -RedirectStandardError "$svcData\cmem.err" -WindowStyle Hidden
