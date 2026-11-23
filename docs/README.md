@@ -69,6 +69,7 @@ archive/   历史记录 —— 不改了，查旧决策时看
 **计划与复盘**
 
 - `refactor-plan.md` / `refactor-plan-2026-11.md` / `plan.md` 三份整改计划
+- `plan-offline-sessions.md` 四个复盘改一次性会话（2026-11-24，计划中）
 - `refactor-summary.md` 整改总结
 - `open-questions.md` 当时没想清的问题
 - `persona-refactor.md` 人格重构记录
