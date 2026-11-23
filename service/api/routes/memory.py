@@ -160,19 +160,45 @@ def _l3_quotes_by_batch(store, l3_rows, max_chars: int = 12000) -> dict:
             f"SELECT id, segment_ids FROM memory WHERE id IN ({marks})", ids):
         seg_raw[int(r["id"])] = str(r["segment_ids"] or "")
 
+    # 行号是稳定的，批号不是 —— 先按链接反查，再说别的。
+    # 关系方向：child=派生出来的 L3，parent=它的来源。
+    linked: dict[int, list[int]] = {}
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        for r in store.conn.execute(
+                f"SELECT l.child_id AS cid, m.id AS sid, m.tier AS tier "
+                f"FROM memory_links l JOIN memory m ON m.id = l.parent_id "
+                f"WHERE l.child_id IN ({marks}) ORDER BY m.ts", ids):
+            if str(r["tier"]) == "L0":
+                linked.setdefault(int(r["cid"]), []).append(int(r["sid"]))
+
     out: dict[int, list[str]] = {}
     for row in l3_rows:
         mid = int(row.get("id") or 0)
         if not mid:
             continue
-        raw = seg_raw.get(mid, "").strip()
-        if not raw or raw in ("[]", ""):
-            print(f"[quotes] #{mid} 没有 segment_ids", flush=True)
-            continue
-        try:
-            segs = [int(x) for x in _json.loads(raw)]
-        except Exception:  # noqa: BLE001
-            continue
+
+        # 一、按链接里的 L0 现算批次（正确路径）
+        segs: list[int] = []
+        for l0_id in linked.get(mid) or []:
+            try:
+                b = idx.batch_of(l0_id)
+            except Exception:  # noqa: BLE001
+                b = None
+            if b is not None and b not in segs:
+                segs.append(b)
+
+        # 二、没有链接才退回存的批号（老数据，可能已经错位）
+        if not segs:
+            raw = seg_raw.get(mid, "").strip()
+            if not raw or raw in ("[]", ""):
+                print(f"[quotes] #{mid} 没有 segment_ids 也没链接", flush=True)
+                continue
+            try:
+                segs = [int(x) for x in _json.loads(raw)]
+            except Exception:  # noqa: BLE001
+                continue
+
         l0_ids = idx.l0_of(segs)
         if not l0_ids:
             print(f"[quotes] #{mid} segs={segs} 但取不到 L0", flush=True)
