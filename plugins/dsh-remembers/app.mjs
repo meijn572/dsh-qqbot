@@ -976,7 +976,7 @@ const soft = (key) => {
   // 注入成 user/message 混在对话流里，试了两轮模型都没照做。
   //
   // 内容稳定（只有格式，不随轮次变），放 system 对前缀缓存友好。
-  if (registerSection) {
+  if (registerSection && config.protocolEnabled) {
     const QQ_PROTOCOL = [
       "【QQ 接口约定】",
       "",
