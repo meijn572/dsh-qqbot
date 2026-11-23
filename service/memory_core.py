@@ -165,6 +165,7 @@ class MemoryInput:
     insight_target: str = ""
     behavior_relevant: int = 0
     emotion_label: str = ""
+    segment_ids: Sequence[int] | None = None   # 这条覆盖了哪几批（批号列表）
     mood_actual: str | None = None    # L0：她自己报的实际情绪（[[mood:...]] 前半）
     mood_shown: str | None = None     # L0：她打算怎么表现（后半）
     keywords: Sequence[str] | None = None   # L1 索引的名词/专名，进倒排权重 1.5
@@ -599,9 +600,9 @@ class MemoryStore:
                memorability, dominant, last_recalled_at, anchor_at, active_until,
                recall_count, stability_days,
                confidence, expires_at, l2_status, promoted_to,
-               tags, ts, half_life_days,
+               tags, ts, half_life_days, segment_ids,
                vec, vec_dim, vec_model, created_at, updated_at, user_id, scope)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 item.tier,
@@ -646,6 +647,9 @@ class MemoryStore:
                 json.dumps(list(item.tags or []), ensure_ascii=False),
                 ts,
                 half,
+                # 批号列表：这条记录覆盖了哪几批。归并时算好传进来；
+                # 其它调用方不传就是空列表。
+                json.dumps(list(item.segment_ids or []), ensure_ascii=False),
                 vec_blob,
                 vec_dim,
                 item.vec_model,
@@ -1089,7 +1093,8 @@ class MemoryStore:
                       aliases: Sequence[str] | None = None,
                       status_reason: str | None = None,
                       insight_target: str | None = None,
-                      behavior_relevant: int | None = None) -> bool:
+                      behavior_relevant: int | None = None,
+                      segments: Sequence[int] | None = None) -> bool:
         now = time.time()
         row = self.conn.execute(
             "SELECT source_ids,source_status,thread_status,thread_opened_at,thread_aliases,"
@@ -1136,6 +1141,7 @@ class MemoryStore:
             "relationship_impact=COALESCE(?, relationship_impact), "
             "memorability=COALESCE(?, memorability), dominant=COALESCE(?, dominant), "
             "insight_target=?, " + style_sql +
+            "segment_ids=COALESCE(?, segment_ids), "
             "status_reason=COALESCE(?, status_reason), "
             "stability_days=CASE WHEN ? IS NULL THEN stability_days "
             "ELSE (? + 0.5) * COALESCE(half_life_days, 90.0) END, "
@@ -1148,6 +1154,10 @@ class MemoryStore:
                 relationship_impact,
                 memorability, dominant,
                 current_target,
+                # segments=批号列表。不传就保持原值（COALESCE）——
+                # 归并时算好传进来；其它调用方不带这个参数，不会把已有的清掉。
+                (json.dumps(sorted({int(x) for x in segments}), ensure_ascii=False)
+                 if segments is not None else None),
                 *style_args,
                 status_reason,
                 memorability, memorability,

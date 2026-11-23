@@ -38,6 +38,7 @@ from extractor import (ExtractConfig, Extractor, strip_memory_prefix,
                        _refs_to_ids, _tier_of_refs)
 from evidence_match import match_evidence
 from llm import LLM
+from batch_index import BatchIndex, resolve_segments
 from memory_core import MemoryInput, MemoryStore
 from persona.api import payload as persona_payload
 from persona.schema import (
@@ -2947,6 +2948,13 @@ class Handler(BaseHTTPRequestHandler):
         # ---- 校验 + 写库（复用现有写库路径）----
         # refs 可能是窗口外的（影子自己 search_events / search_quotes 捞到的），
         # 所以这里要按全库判层，不能只看本次窗口的 ref_rows。
+        # 批索引：把全部 L0 按规则重放成批（几毫秒），供下面算每个事件覆盖哪些段。
+        # 重放是确定性的，同样的 L0 顺序 + 同样的阈值 = 同样的切法。
+        try:
+            _batch_idx = BatchIndex(store.conn, _load_config())
+        except Exception as exc:  # noqa: BLE001
+            _log(f"batch index failed: {exc}")
+            _batch_idx = None
         by_id = {int(r["id"]): str(r["tier"]) for r in ref_rows}
         l0_map: dict[int, str] = {}
         for r in store.conn.execute(
@@ -3042,12 +3050,27 @@ class Handler(BaseHTTPRequestHandler):
                 applied["skipped_ref"] += 1
                 continue
 
+            # 这个事件覆盖哪些段：点名的 L0 所在批 + 点名的 L1 记的批。
+            # 存下来，以后查原话时按批取，能拿到那一段完整的对话，
+            # 而不是只有模型点名的零散几条。
+            segs: list[int] = []
+            if _batch_idx is not None:
+                try:
+                    segs = resolve_segments(
+                        _batch_idx, store.conn,
+                        [rid for tier, rid in pairs if tier == "L0"],
+                        [rid for tier, rid in pairs if tier == "L1"],
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"resolve_segments failed: {exc}")
+
             op = str(ev.get("op") or "create").lower()
             tid = int(ev.get("thread_id") or 0)
             if op == "update" and tid:
                 ok = store.update_thread(
                     tid, text, status, source_ids=None, last_seen_at=event_ts,
                     memorability=memo, insight_target=tgt,
+                    segments=segs or None,
                 )
                 if ok:
                     for tier, rid in pairs:
@@ -3064,6 +3087,7 @@ class Handler(BaseHTTPRequestHandler):
                 thread_last_seen_at=event_ts,
                 thread_closed_at=now if status == "closed" else None,
                 insight_target=tgt, memorability=memo,
+                segment_ids=(segs if segs else None),
                 ts=event_ts,
             ))
             for tier, rid in pairs:
@@ -3284,6 +3308,40 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return 0
 
+        def _event_time(pairs):
+            """事件的真实时间 + 它覆盖的批。
+
+            时间 = 引用的 L0 里最早那句；只引 L1 时退到那条便签的时间。
+            正常归并时 ≈ now，补跑历史时才是那天。
+
+            批 = 点名的 L0 所在批 + 点名的 L1 记的批 —— 存下来供查原话。
+            原来这条路径压根没算 event_ts（只在新建分支里算，更新的分支直接用），
+            是个一直没暴露的 bug：日常走 shadow 路径，force 跑 legacy 才炸。
+            """
+            ts = 0.0
+            for tier_name in ("L0", "L1"):
+                ids = [rid for tier, rid in pairs if tier == tier_name]
+                if not ids:
+                    continue
+                marks = ",".join("?" for _ in ids)
+                row = store.conn.execute(
+                    f"SELECT MIN(ts) AS a FROM memory WHERE id IN ({marks})",
+                    ids).fetchone()
+                if row and row["a"]:
+                    ts = float(row["a"])
+                    break
+            if not ts:
+                ts = now
+            segs: list[int] = []
+            l0_refs = [rid for tier, rid in pairs if tier == "L0"]
+            l1_refs = [rid for tier, rid in pairs if tier == "L1"]
+            try:
+                idx = BatchIndex(store.conn, _load_config())
+                segs = resolve_segments(idx, store.conn, l0_refs, l1_refs)
+            except Exception as exc:  # noqa: BLE001
+                _log(f"resolve_segments failed: {exc}")
+            return ts, segs
+
         def _target(item):
             try:
                 tid = int(item.get("thread_id") or 0)
@@ -3317,13 +3375,15 @@ class Handler(BaseHTTPRequestHandler):
             ref_pairs = _tier_of_refs(item.get("source_refs"), ref_rows)
             if not ref_pairs:
                 ref_pairs = [("L1", x) for x in [r["id"] for r in ref_rows][:3]]
+            _ev_ts, _segs = _event_time(ref_pairs)
             store.update_thread(
                 int(target["id"]), summary, status, source_ids=None,
-                last_seen_at=event_ts,
+                last_seen_at=_ev_ts,
                 memorability=_memo(item),
                 aliases=_aliases(item),
                 insight_target=_insight(item),
                 behavior_relevant=_behavior_flag(item),
+                segments=_segs or None,
             )
             for tier, rid in ref_pairs:
                 store.link(int(target["id"]), rid, "derived_from", role_for.get(tier, "fact"))
@@ -3349,28 +3409,7 @@ class Handler(BaseHTTPRequestHandler):
             ref_pairs = _tier_of_refs(item.get("source_refs"), ref_rows)
             if not ref_pairs:
                 ref_pairs = [("L1", x) for x in [r["id"] for r in ref_rows][:3]]
-            # 事件时间 = 引用的 L0 里最早那句；只引 L1 时退到那条便签的时间。
-            # 正常归并时 ≈ now，补跑历史时才是那天。
-            event_ts = 0.0
-            _l0 = [rid for tier, rid in ref_pairs if tier == "L0"]
-            if _l0:
-                _m = ",".join("?" for _ in _l0)
-                _row = store.conn.execute(
-                    f"SELECT MIN(ts) AS a FROM memory WHERE id IN ({_m})",
-                    _l0).fetchone()
-                if _row and _row["a"]:
-                    event_ts = float(_row["a"])
-            if not event_ts:
-                _l1 = [rid for tier, rid in ref_pairs if tier == "L1"]
-                if _l1:
-                    _m = ",".join("?" for _ in _l1)
-                    _row = store.conn.execute(
-                        f"SELECT MIN(ts) AS a FROM memory WHERE id IN ({_m})",
-                        _l1).fetchone()
-                    if _row and _row["a"]:
-                        event_ts = float(_row["a"])
-            if not event_ts:
-                event_ts = now
+            event_ts, _segs = _event_time(ref_pairs)
             mid = store.add(MemoryInput(
                 text=summary,
                 tier="L3",
@@ -3388,6 +3427,9 @@ class Handler(BaseHTTPRequestHandler):
                 insight_target=_insight(item),
                 behavior_relevant=_behavior_flag(item),
                 memorability=_memo(item) if _memo(item) is not None else 0.5,
+                # _event_time 算出来的批号。之前算了但没传 ——
+                # 于是这条路径产生的 L3 永远没有 segment_ids。
+                segment_ids=_segs or None,
             ))
             for tier, rid in ref_pairs:
                 store.link(mid, rid, "derived_from", role_for.get(tier, "fact"))
