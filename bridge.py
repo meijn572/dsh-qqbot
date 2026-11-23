@@ -1339,6 +1339,24 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
     if rebuilt:
         # 换完是空会话，得把刚聊过的捞回来，否则她等于失忆
         await backfill_rebuilt_session(dsh, sid, chat_key)
+        # 上次交接留下的便条也带上 —— 它记的是「还要用的那几件事」，
+        # 比回灌的原话更针对接下来。
+        _prior = load_handoff(chat_key)
+        if _prior:
+            try:
+                _p0 = await dsh.projections(sid)
+                await dsh.prompt(
+                    sid,
+                    "[[bridge-note]]\n"
+                    "（这是你换会话前给自己留的便条，接着用就行，"
+                    "别提「交接」这件事。）\n\n"
+                    + _prior
+                    + "\n[[/bridge-note]]",
+                )
+                await dsh.wait_reply(sid, int(_p0.get("asOfSeq") or 0))
+                log.info("新会话已注入上次交接：%s 字", len(_prior))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("注入交接失败：%s", exc)
     try:
         prompt_started = time.time()
         proj = None
@@ -1377,6 +1395,47 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
             await backfill_rebuilt_session(dsh, sid, chat_key)
             proj = await dsh.projections(sid)
         await dsh.ensure_title(sid, f"qqbot:{chat_key}")
+
+        # 会话快满就先交接、换新的。
+        # 不等 DSH 自动压缩：它会把一整坨（实测 81% 是历史召回注入）
+        # 压成摘要，压出来的未必是接着聊要用的。交接只留三块真需要的。
+        try:
+            _used = await _pressure_tokens(dsh, sid)
+            _limit = int(CONFIG.get("chat_context_tokens") or 128000)
+            if _used and _used >= _limit * handoff_ratio():
+                log.info("会话已用 %s tok（%.0f%%），先写交接",
+                         _used, _used / _limit * 100)
+                _note = await build_handoff(dsh, sid, chat_key)
+                if _note:
+                    save_handoff(chat_key, _note, _used)
+                    note_session_event("rotate", chat_key, sid,
+                                       f"上下文到 {_used} tok，交接后换新",
+                                       tokens=_used)
+                    sid = await dsh.create_session()
+                    set_state(chat_key, sid, 0, ph=ph)
+                    await dsh.ensure_title(sid, f"qqbot:{chat_key}")
+                    await backfill_rebuilt_session(dsh, sid, chat_key)
+                    try:
+                        _p = await dsh.projections(sid)
+                        await dsh.prompt(
+                            sid,
+                            "[[bridge-note]]\n"
+                            "（这是你换会话前给自己留的便条，接着用就行，"
+                            "别提「交接」这件事。）\n\n"
+                            + _note
+                            + "\n[[/bridge-note]]",
+                        )
+                        await dsh.wait_reply(sid, int(_p.get("asOfSeq") or 0))
+                        log.info("交接后已换新会话 %s，注入 %s 字",
+                                 sid[-12:], len(_note))
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("注入新交接失败：%s", exc)
+                else:
+                    log.info("交接没写成，先不换会话（已用 %s tok）", _used)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("检查会话压力失败：%s", exc)
+
+        proj = await dsh.projections(sid)
         baseline = int(proj.get("asOfSeq") or 0)
         extras: list[str] = []
         # 她主动说完、对方接话时，聊天会话里是没有那句的（那句生成在 activity 会话）。
@@ -1785,6 +1844,85 @@ def review_cfg() -> dict:
     return merged
 
 
+# ---------------------------------------------------------------------------
+# 会话交接
+# ---------------------------------------------------------------------------
+
+HANDOFF_FILE = DSH_HOME / "chat-handoff.json"
+
+
+def load_handoff(chat_key: str) -> str:
+    """读上次换会话时留下的交接。没有就返回空。"""
+    try:
+        data = json.loads(HANDOFF_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return ""
+    one = (data or {}).get(chat_key) or {}
+    return str(one.get("text") or "").strip()
+
+
+def save_handoff(chat_key: str, text: str, tokens: int = 0) -> None:
+    """存一份交接。落盘是因为换会话后进程可能重启。"""
+    try:
+        try:
+            data = json.loads(HANDOFF_FILE.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            data = {}
+        data[chat_key] = {
+            "text": str(text or "")[:4000],
+            "at": int(time.time()),
+            "tokens": int(tokens or 0),
+        }
+        HANDOFF_FILE.parent.mkdir(parents=True, exist_ok=True)
+        HANDOFF_FILE.write_text(
+            json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("存交接失败：%s", exc)
+
+
+HANDOFF_PROMPT = (
+    "（内部整理，不要回复用户，不要调用工具。\n"
+    "这个会话快满了，马上要换一个新的，新的那边看不到这些记录。\n"
+    "把接下来还要用的东西写下来，只写这三块：\n"
+    "\n"
+    "一、没完的事 —— 答应过的、正在做的、还没落地的\n"
+    "二、刚说定的话 —— 这一轮定下来的结论、划的边界、说好的事\n"
+    "三、还没回他那句 —— 他最后说的话，我还没接住或者没答完的\n"
+    "\n"
+    "只写这三块，不要写摘要，不要复述聊过什么。\n"
+    "这是给自己看的便条，两三句就行，别写成报告。\n"
+    "某一类确实没有，就写「无」。）"
+)
+
+
+async def build_handoff(dsh: Dsh, sid: str, chat_key: str) -> str:
+    """让她看一眼会话、写一份交接。失败返回空串（那就不交接，下次再说）。"""
+    try:
+        proj = await dsh.projections(sid)
+        baseline = int(proj.get("asOfSeq") or 0)
+        await dsh.prompt(sid, HANDOFF_PROMPT)
+        text = await dsh.wait_reply(sid, baseline)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("写交接失败：%s", exc)
+        return ""
+    body = strip_self_report(str(text or "")).strip()
+    body = strip_skip_lines(body)
+    if len(body) < 10:
+        log.info("交接内容太短，跳过：%r", body[:40])
+        return ""
+    log.info("交接已生成：%s 字", len(body))
+    return body
+
+
+def handoff_ratio() -> float:
+    """触发交接的会话占用比例。"""
+    try:
+        return max(0.3, min(0.9, float(CONFIG.get("chat_handoff_ratio") or 0.55)))
+    except (TypeError, ValueError):
+        return 0.55
+
+
+# ---------------------------------------------------------------------------
 def note_last_said(chat_key: str, text: str) -> None:
     """记下「她主动说过的最后一句」，等下次接话时提醒她一句。"""
     body = str(text or "").strip()
