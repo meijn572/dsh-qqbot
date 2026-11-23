@@ -883,32 +883,44 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
     lines: list[str] = []
     counts: dict[str, int] = {}
     recalled: list[int] = []
+    # 每条记忆单独一份（含它的「当时：…」行）。
+    # 插件按 id 去重后只注入本会话没出现过的 —— 否则同一件事会在历史里
+    # 被重复注入几十遍，把上下文吃掉（实测召回注入占会话 81%）。
+    entries: list[dict] = []
     for item in items:
         text = str(item["text"]).strip()
         if not text:
             continue
         tier = str(item["tier"])
         counts[tier] = counts.get(tier, 0) + 1
-        if tier in ("L1", "L2", "L3") and item.get("id"):
-            recalled.append(int(item["id"]))
-        lines.append(render_memory_line(
+        mid = int(item.get("id") or 0)
+        if tier in ("L1", "L2", "L3") and mid:
+            recalled.append(mid)
+        one_lines = [render_memory_line(
             {**item, "text": text}, collapse=False,
             # L3 带标题：她靠标题指认是哪件事，想细看时按标题精确取。
             # L1/L0 不带 —— 那边标题是空的，加了也没用。
             with_title=(tier == "L3"),
-        ))
+        )]
         # 只有「短索引」才补原话。老的便签本身就是一段转述（六七十字往上），
         # 再补一遍原话等于同一条内容出现两次。
         if tier == "L1" and len(text) <= 60:
-            got = quotes_by.get(int(item.get("id") or 0)) or []
+            got = quotes_by.get(mid) or []
             if got:
-                lines.append("    当时：" + " ／ ".join(got))
+                one_lines.append("    当时：" + " ／ ".join(got))
         # L3 也补原话。原来只有 L1 会带，而 L3 才是叙事主体 ——
         # 不带原话的话，她只知道「那晚聊了恋人这件事」，不知道当时怎么说出口的。
-        elif tier == "L3" and item.get("id"):
-            got = _l3_quotes(store, int(item["id"]), text)
+        elif tier == "L3" and mid:
+            got = _l3_quotes(store, mid, text)
             if got:
-                lines.append("    当时：" + " ／ ".join(got))
+                one_lines.append("    当时：" + " ／ ".join(got))
+        lines.extend(one_lines)
+        entries.append({
+            "id": mid,
+            "tier": tier,
+            "title": str(item.get("thread_title") or ""),
+            "text": "\n".join(one_lines),
+        })
 
     # 加固只算「她在对话里真的想起来了」。
     # 复盘/调试/后台任务也会走这条配方，它们不是回忆 —— 以前不分，
@@ -923,8 +935,10 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
     body_text = cut_lines(lines, max(1, max_chars - len(header) - 1))
     text = header + "\n" + body_text if body_text else ""
     kept = len([x for x in body_text.splitlines() if x]) if body_text else 0
+    # 注意 entries 是按被截断前的顺序给的；插件可以按自己的去重规则重新拼。
     return {"ok": True, "blocks": {"recall": text}, "text": text,
-            "count": kept, "counts": counts, "cross_tier_dropped": dropped}
+            "count": kept, "counts": counts, "cross_tier_dropped": dropped,
+            "entries": entries}
 
 
 def recipe_recent(store, body: dict, embedder=None) -> dict:

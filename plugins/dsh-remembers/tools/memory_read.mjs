@@ -47,6 +47,44 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
     return;
   }
 
+  /**
+   * 记一次工具调用。单独一个文件，不和 hook-events 混。
+   *
+   * 为什么要记：验证她会不会主动用这些工具。没这条记录，
+   * 测完只能看她回复猜 —— 猜不出来。
+   */
+  const noteCall = (tool, args, result) => {
+    try {
+      const fs = process.getBuiltinModule
+        ? process.getBuiltinModule("node:fs")
+        : null;
+      const pathMod = process.getBuiltinModule
+        ? process.getBuiltinModule("node:path")
+        : null;
+      if (!fs || !pathMod) return;
+      const home = process.env.DSH_HOME
+        || pathMod.join(process.env.USERPROFILE || ".", ".dsh");
+      const dir = pathMod.join(home, "memory");
+      fs.mkdirSync(dir, { recursive: true });
+      const row = {
+        ts: Date.now() / 1000,
+        tool: String(tool),
+        args: {
+          query: args?.query ? String(args.query).slice(0, 120) : undefined,
+          title: args?.title ? String(args.title).slice(0, 80) : undefined,
+          id: args?.id || undefined,
+          limit: args?.limit || undefined,
+        },
+        ok: result?.ok !== false,
+        count: Array.isArray(result?.items) ? result.items.length : undefined,
+        chars: JSON.stringify(result || {}).length,
+        error: result?.error ? String(result.error).slice(0, 120) : undefined,
+      };
+      fs.appendFileSync(pathMod.join(dir, "tool-calls.jsonl"),
+        JSON.stringify(row) + "\n");
+    } catch { /* 记录失败不影响工具本身 */ }
+  };
+
   registerTool(defineTool({
     name: "search_events",
     description:
@@ -92,7 +130,9 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
           title: r.title || r.thread_title || "",
           text: String(r.summary || r.text || "").slice(0, 400),
         }));
-        return note({ ok: true, query: q, count: items.length, items });
+        const out = { ok: true, query: q, count: items.length, items };
+        noteCall("search_events", args, out);
+        return note(out);
       } catch (error) {
         return { ok: false, error: String(error?.message ?? error) };
       }
@@ -130,9 +170,12 @@ export async function registerMemoryReadTools({ registerTool, log, endpoint, too
           signal: AbortSignal.timeout(20000),
         });
         const data = await resp.json();
+        noteCall("read_event", args, data);
         return note(data);
       } catch (error) {
-        return { ok: false, error: String(error?.message ?? error) };
+        const err = { ok: false, error: String(error?.message ?? error) };
+        noteCall("read_event", args, err);
+        return err;
       }
     },
   }));

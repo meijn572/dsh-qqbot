@@ -316,6 +316,7 @@ const soft = (key) => {
       state = {
         id,
         injectedHashes: new Set(),   // 去重：同一块不重复注入
+    injectedRecallIds: null,     // 本会话已注入的记忆 id（懒建 Set）
         turnImages: 0,               // 本轮用户发来的图片数
         turnStickers: 0,             // 其中表情包数
         turnImageRefs: [],           // 图片 attachment id
@@ -439,19 +440,25 @@ const soft = (key) => {
       // 没登记映射的会话（维护/面板/测试）不注入召回，避免把私人记忆带进 global
       if (scopeOf.scope === "global" && !String(agent.session.id).includes("onebot-")) return finish();
       if (config.hooks) {
+        const st = stateFor(agent.session);
+        // 本会话已注入过的记忆 id。跨轮保留 —— 同一个会话里
+        // 一条记忆只注入一次，后面再被召回也不重复塞进历史。
+        if (!st.injectedRecallIds) st.injectedRecallIds = new Set();
         const recall = await loadRecall(client, {
           request_id: globalThis.crypto?.randomUUID?.() || String(Date.now()),
           session: agent.session.id,
           scope: scopeOf.scope,
           messages: decision.messages,
-        });
+        }, st.injectedRecallIds);
         if (!recall) return finish();
         if (signal?.aborted) return finish();
-        const st = stateFor(agent.session);
         const digest = hash(recall);
         if (st.injectedHashes.has(digest)) return finish();
         st.injectedHashes.add(digest);
-        log("recall_injected", { session: st.id, chars: recall.length, path: "hook" });
+        log("recall_injected", {
+          session: st.id, chars: recall.length, path: "hook",
+          seen: st.injectedRecallIds.size,
+        });
         extra.push(message(recall, "recall"));
         return finish();
       }

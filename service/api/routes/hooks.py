@@ -114,6 +114,7 @@ def pre_step(store, embedder, body: dict) -> dict:
 
     query = _query(body.get("messages"))
     recall = ""
+    entries: list[dict] = []
     if query:
         got = inputs.run(store, "recall", {
             "query": query,
@@ -133,6 +134,11 @@ def pre_step(store, embedder, body: dict) -> dict:
             "mark_recall": True,
         }, embedder)
         recall = str(got.get("text") or "")
+        # 结构化条目：插件按 id 过滤本会话已注入过的，只注入新的。
+        # 不去重的话同一件事会在历史里重复注入几十遍（实测召回占会话 81%）。
+        got_entries = got.get("entries")
+        if isinstance(got_entries, list):
+            entries = [e for e in got_entries if isinstance(e, dict)]
     _log({
         "event": "pre_step",
         "request_id": body.get("request_id") or "",
@@ -140,7 +146,7 @@ def pre_step(store, embedder, body: dict) -> dict:
         "scope": body.get("scope") or "",
         "recall_chars": len(recall),
     })
-    return {"ok": True, "recall": recall}
+    return {"ok": True, "recall": recall, "entries": entries}
 
 def turn_end(store, lock, gate, embedder, body: dict) -> dict:
     user = str(body.get("user") or "").strip()
