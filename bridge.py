@@ -1319,6 +1319,8 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
     sid = entry["sid"]
     ph = await persona_fingerprint()
     rebuilt = False
+    # 有旧会话才写交接。第一次建会话没内容可交接。
+    old_sid_for_handoff = sid or ""
     if sid and ph:
         if not entry.get("ph"):
             # 老状态没有指纹，补一次，不换会话
@@ -1328,6 +1330,9 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
             log.warning("人格已变，换新会话 (%s): %s -> %s", chat_key, entry["ph"], ph)
             note_session_event("rebuild", chat_key, sid, "人格变了",
                                old_sid=sid, new_persona=ph[:24])
+            # 不立刻清 sid：重建那段要先拿旧会话写交接。
+            # 以前直接 sid = ""，于是「先写交接」这一步无从落地。
+            old_sid_for_handoff = sid
             sid = ""
             rebuilt = True
     if not sid:
@@ -1337,11 +1342,30 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
         note_session_event("rebuild", chat_key, sid, "没有会话（新建）")
         rebuilt = True
     if rebuilt:
+        # 换会话（不管什么原因：人格变了、投影读不出、上下文满了）
+        # 都先让旧会话写一份交接 —— 否则新会话等于从零开始。
+        #
+        # 以前只有「上下文满了」那条路写交接，人格一变就被提前换掉，
+        # 而人格每次改提示词都会变 —— 交接永远等不到触发。
+        _note = ""
+        if old_sid_for_handoff:
+            try:
+                _used = await _pressure_tokens(dsh, old_sid_for_handoff)
+                _note = await build_handoff(dsh, old_sid_for_handoff, chat_key)
+                if _note:
+                    save_handoff(chat_key, _note, _used)
+                    log.info("换会话前写了交接：%s 字（旧会话 %s tok）",
+                             len(_note), _used)
+                else:
+                    log.info("交接没写成，用上次留下的")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("写交接失败：%s", exc)
+
         # 换完是空会话，得把刚聊过的捞回来，否则她等于失忆
         await backfill_rebuilt_session(dsh, sid, chat_key)
-        # 上次交接留下的便条也带上 —— 它记的是「还要用的那几件事」，
-        # 比回灌的原话更针对接下来。
-        _prior = load_handoff(chat_key)
+        # 交接的便条也带上 —— 它记的是「还要用的那几件事」，
+        # 比回灌的原话更针对接下来。刚写的最新，没写成用上次的。
+        _prior = _note or load_handoff(chat_key)
         if _prior:
             try:
                 _p0 = await dsh.projections(sid)
@@ -1354,7 +1378,7 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
                     + "\n[[/bridge-note]]",
                 )
                 await dsh.wait_reply(sid, int(_p0.get("asOfSeq") or 0))
-                log.info("新会话已注入上次交接：%s 字", len(_prior))
+                log.info("新会话已注入交接：%s 字", len(_prior))
             except Exception as exc:  # noqa: BLE001
                 log.warning("注入交接失败：%s", exc)
     try:
@@ -1400,17 +1424,19 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
         # 不等 DSH 自动压缩：它会把一整坨（实测 81% 是历史召回注入）
         # 压成摘要，压出来的未必是接着聊要用的。交接只留三块真需要的。
         try:
-            _used = await _pressure_tokens(dsh, sid)
-            _limit = int(CONFIG.get("chat_context_tokens") or 128000)
-            if _used and _used >= _limit * handoff_ratio():
-                log.info("会话已用 %s tok（%.0f%%），先写交接",
-                         _used, _used / _limit * 100)
+            _used, _win = await _pressure_info(dsh, sid)
+            _limit = handoff_threshold()
+            if _used and _used >= _limit:
+                log.info("会话已用 %s tok（窗口 %s 的 %.1f%%），先写交接",
+                         _used, _win, (_used / _win * 100) if _win else 0)
                 _note = await build_handoff(dsh, sid, chat_key)
                 if _note:
                     save_handoff(chat_key, _note, _used)
                     note_session_event("rotate", chat_key, sid,
                                        f"上下文到 {_used} tok，交接后换新",
                                        tokens=_used)
+                    # 交接已经写了，告诉下面 rebuilt 那段别再写一遍
+                    old_sid_for_handoff = ""
                     sid = await dsh.create_session()
                     set_state(chat_key, sid, 0, ph=ph)
                     await dsh.ensure_title(sid, f"qqbot:{chat_key}")
@@ -1792,14 +1818,27 @@ def _write_task_sid(path: Path, sid: str) -> None:
         log.warning("写会话状态失败 %s：%s", path.name, exc)
 
 
-async def _pressure_tokens(dsh: Dsh, sid: str) -> int:
-    """会话当前上下文占用。取不到就返回 0，绝不因为探测失败换会话。"""
+async def _pressure_info(dsh: Dsh, sid: str) -> tuple[int, int]:
+    """会话当前上下文占用 +(窗口大小)。
+
+    两个值一起拿：窗口是按模型算的（实测 deepseek-chat 是 1,048,576），
+    不能写死 128K —— 按错的窗口算阈值，要么频繁换会话要么永远不换。
+
+    取不到就返回 (0, 0)，绝不因为探测失败换会话。
+    """
     try:
         proj = await dsh.projections(sid)
         pressure = ((proj or {}).get("values") or {}).get("contextPressure") or {}
-        return int(pressure.get("pressureTokens") or 0)
+        return (int(pressure.get("pressureTokens") or 0),
+                int(pressure.get("contextWindow") or 0))
     except Exception:  # noqa: BLE001
-        return 0
+        return 0, 0
+
+
+async def _pressure_tokens(dsh: Dsh, sid: str) -> int:
+    """只要占用量（兼容旧调用点）。"""
+    used, _ = await _pressure_info(dsh, sid)
+    return used
 
 
 async def task_sid(dsh: Dsh, cache: dict[str, str], kind: str, task: str) -> str:
@@ -1914,12 +1953,25 @@ async def build_handoff(dsh: Dsh, sid: str, chat_key: str) -> str:
     return body
 
 
-def handoff_ratio() -> float:
-    """触发交接的会话占用比例。"""
+def handoff_threshold() -> int:
+    """触发交接的 token 阈值。
+
+    用固定值不用比例：实际窗口是 1,048,576（1M），按比例算 0.55 就是 576K，
+    那要几百轮才触发 —— 那时内容早重复得没法看了。
+
+    150K 的依据（实测）：
+      新会话起步价约 18K（system 1.8K + tools 4.2K + 历史 tool/result）
+      67 轮的会话 69K，平均每轮约 1K
+      150K ≈ 130 轮，接近「聊了一两周」
+
+    下限 30000：会话起步就 18K，阈值必须明显高于它，
+    否则会「刚聊几句就换会话」→ 新会话又是 18K → 无限换。
+    """
     try:
-        return max(0.3, min(0.9, float(CONFIG.get("chat_handoff_ratio") or 0.55)))
+        raw = CONFIG.get("chat_handoff_tokens") or CONFIG.get("chat_context_tokens")
+        return max(30000, int(raw or 150000))
     except (TypeError, ValueError):
-        return 0.55
+        return 150000
 
 
 # ---------------------------------------------------------------------------
