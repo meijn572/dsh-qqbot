@@ -26,6 +26,8 @@
 !scripts/**
 !docs/
 !docs/**
+!service/archive/
+!service/archive/**
 !service/
 !service/**
 !plugins/
