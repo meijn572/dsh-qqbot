@@ -76,6 +76,63 @@ service/tasks/review.py         人格复盘 → 产候选，不直接写人格
 service/tasks/style.py          风格复盘 → 产「表现」段的修改提议
 ```
 
+**它们的入口是 `POST /task/<name>`，不是 `table.py` 里的固定路由。**
+
+```python
+# server.py:384
+if path.startswith("/task/"):
+    name = path[len("/task/"):].strip("/")
+    import tasks as task_mod
+    self._json(200, task_mod.run(store, llm, embedder, name, body))
+
+# tasks/__init__.py
+TASKS = {
+    "profile": "tasks.profile",
+    "style": "tasks.style",
+    "relationship": "tasks.relationship",
+    "review": "tasks.review",
+}
+```
+
+`tasks/__init__.py` 的注释把边界写得很清楚：
+
+```
+/input  只给素材，不调模型，无副作用
+/task   调模型、写库、维护会话，有副作用
+```
+
+### 三个进程 / 线程的边界
+
+```
+记忆服务进程（server.py）
+  ├─ 端点层：/task/*、/batch/run、/l3/digest、/l3/review、/core/review
+  └─ 调度层：scheduler.py（同进程的子线程）
+       所有 tick 都走 HTTP 调自己的端点
+
+桥接进程（bridge.py）
+  └─ 只调两个：/batch/run（每 5 分钟）、/core/review（每 10 分钟）
+
+Windows 计划任务
+  └─ QQBot_L3Shadow（05:40，独立的一次性会话）
+```
+
+**调度和端点没有交叉：**
+
+```
+端点              谁在定时叫
+/batch/run        bridge（5 分钟）
+/core/review      bridge（10 分钟）
+/l3/digest        scheduler
+/l3/review        scheduler
+/task/profile     scheduler
+/task/style       scheduler
+/task/relationship scheduler
+/task/review      scheduler
+/backup           scheduler
+```
+
+每个端点只有一个定时调用方。
+
 ## 三、聊天相关的循环（bridge）
 
 ```
