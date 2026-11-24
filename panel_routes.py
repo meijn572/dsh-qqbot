@@ -38,6 +38,7 @@ from panel_readers import (
     review_apply,
     review_commitment,
     review_payload,
+    review_thinking,
     review_reject,
     save_core_setting,
     save_persona_field,
@@ -93,6 +94,10 @@ def handle_get(handler, path: str, parsed) -> None:
         handler._json(notebook_payload())
     elif path == "/api/review":
         handler._json(review_payload())
+    elif path == "/api/review/thinking":
+        handler._json(review_thinking(
+            str((query.get("task") or [""])[0]),
+            int((query.get("n") or ["1"])[0] or 1)))
     elif path == "/api/interests":
         handler._json(interests_payload())
     elif path == "/api/groupslang":

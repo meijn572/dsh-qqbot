@@ -1,5 +1,6 @@
 """本鱼的小面板：只读展示机器人状态、心情、记忆、表情包、日志。"""
 
+import io
 import json
 import os
 import re
@@ -361,6 +362,69 @@ def cmem_post(path: str, body: dict) -> dict:
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
 
+
+
+REVIEW_LOG_DIR = HOME / "runtime" / "review"
+REVIEW_TASKS = ("style", "relationship", "profile", "review")
+
+
+def review_thinking(task: str = "", n: int = 1) -> dict:
+    """取某个复盘任务最近一次会话的思考过程。
+
+    它存在 runtime/review/raw-<task>-<时间>.log 里，形如
+
+        dsh: reasoning:
+        Let me look at the input. ...
+
+    **这是排查「它为什么这么写」唯一的窗口** —— 会话文件里不存 reasoning。
+
+    返回 {task, when, chars, text}。任务名不合格就返回最近一次任意任务的。
+    """
+    import glob as _glob
+    import re as _re
+
+    task = str(task or "").strip().lower()
+    if task not in REVIEW_TASKS:
+        task = ""
+    pattern = str(REVIEW_LOG_DIR / f"raw-{task or '*'}-*.log")
+    files = sorted(_glob.glob(pattern), key=os.path.getmtime)
+    if n and n > 1:
+        files = files[-int(n):]
+    else:
+        files = files[-1:]
+    if not files:
+        return {"ok": False, "error": "还没有复盘日志"}
+
+    p = files[-1]
+    try:
+        text = io.open(p, encoding="utf-8", errors="replace").read()
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    # 切出所有 reasoning 段：从 "dsh: reasoning:" 到下一条 dsh 前缀或日志分隔
+    blocks = []
+    for m in _re.finditer(r"(?m)^dsh: reasoning:\s*$", text):
+        start = m.end()
+        nxt = _re.search(r"(?m)^(?:dsh:|---STDERR---|\[dsh-remembers)", text[start:])
+        end = start + (nxt.start() if nxt else len(text) - start)
+        body = text[start:end].strip()
+        if body:
+            blocks.append(body)
+
+    if not blocks:
+        return {"ok": False, "error": "这次没留下思考过程",
+                "file": os.path.basename(p)}
+
+    return {
+        "ok": True,
+        "task": task or os.path.basename(p).split("-")[1],
+        "file": os.path.basename(p),
+        "when": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(p))),
+        "steps": len(blocks),
+        "chars": sum(len(b) for b in blocks),
+        "text": "\n\n".join(blocks),
+        "files": [os.path.basename(x) for x in files],
+    }
 
 def review_payload() -> dict:
     items = []
