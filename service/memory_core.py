@@ -2127,33 +2127,22 @@ class MemoryStore:
         self.conn.commit()
         return self.get_state()
 
-    def current_activity(self, hour: int | None = None) -> str:
-        """她现在在干嘛：她自己写的优先，否则从真实活动日志推断。"""
-        cur = self.get_state()
-        if cur.get("activity"):
-            return str(cur["activity"])
-        try:
-            rows = self.conn.execute(
-                "SELECT kind, detail, ts FROM activity_log ORDER BY ts DESC LIMIT 1"
-            ).fetchall()
-        except Exception:
-            rows = []
-        if not rows:
-            return "发呆"
-        r = rows[0]
-        age = time.time() - float(r["ts"] or 0)
-        kind = str(r["kind"] or "")
-        if age < 1800:
-            if kind == "chat":
-                return "刚刚还在和主人聊天"
-            if kind == "game":
-                return str(r["detail"] or "在玩小游戏")
-            if kind == "proactive":
-                return "被叫醒没一会，还在发呆"
-            return "在忙自己的事"
-        if age < 7200:
-            return "在摸鱼"
-        return "发呆"
+    def current_activity(self) -> str:
+        """她现在在干嘛。**只认她自己写的。**
+
+        以前 activity 为空时会从 activity_log 猜一句（「在摸鱼」「发呆」
+        「在忙自己的事」）—— 那是按固定规则编的，不是她说的。
+        而它只在「她还没开始自己写」那两天真被用到过（21 次，
+        11-22 21:45 → 11-23 08:00）；11-23 08:00 她第一次自己写之后，
+        这一行就再没走到过兜底。
+
+        2026-11-25 关掉：空就返回空。面板显示「—」，
+        也不再往上下文里注入一句假的「你在：在摸鱼」。
+        宁可不说，也不说错的。
+
+        hour 参数删了 —— 它从来没被用过。
+        """
+        return str(self.get_state().get("activity") or "").strip()
 
     def current_weather(self, ttl: float = 1800.0, fetch: bool = False) -> str:
         """拉天气（wttr.in，缓存 ttl 秒）。默认只读缓存，避免阻塞面板/hook。"""

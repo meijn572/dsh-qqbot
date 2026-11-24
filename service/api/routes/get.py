@@ -155,7 +155,7 @@ def handle_get(handler, path: str, query: dict, store) -> bool:
                     hour = int(raw_hour) % 24
             except Exception:
                 hour = None
-            st["activity"] = store.current_activity(hour)
+            st["activity"] = store.current_activity()
             # 渲染收到服务端：各块文本由这里给，state.mjs 只管挑选和去重
             try:
                 from render import render_relationship
