@@ -778,7 +778,6 @@ def notebook_payload() -> dict:
     open_threads.sort(key=lambda x: float(x.get("last_seen_at") or 0), reverse=True)
     return {
         "notes": cmem_get("/notes") or [],
-        "tasks": cmem_get("/tasks") or [],
         "diary": cmem_get("/diary") or [],
         "open_threads": open_threads[:8],
     }

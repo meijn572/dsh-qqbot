@@ -540,10 +540,6 @@ async function load(){
     if(!n.notes.length) h+='<div class="mut">还没有便签</div>';
     for(const note of n.notes) h+=`<div style="margin:8px 0;border-bottom:1px solid #1e252e;padding-bottom:6px"><span class="mut">${esc(note.date||'')}</span> ${esc(note.text||'')}</div>`;
     h+='</div>';
-    h+=`<div class="card"><div class="k">任务（${n.tasks.length}）</div>`;
-    if(!n.tasks.length) h+='<div class="mut">没有待办</div>';
-    for(const t of n.tasks) h+=`<div style="margin:6px 0"><span class="tag">${t.done?'完成':'进行中'}</span> ${esc(t.text||'')}</div>`;
-    h+='</div>';
     h+=`<div class="card"><div class="k">日记（${n.diary.length}）</div>`;
     if(!n.diary.length) h+='<div class="mut">今天还没写</div>';
     for(const d of n.diary){

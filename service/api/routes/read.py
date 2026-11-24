@@ -213,8 +213,6 @@ def simple_get(path: str, query: dict, store):
                 "count": len(rows), "rows": rows}
     if path == "/browse":
         return store.browsed_list()
-    if path == "/tasks":
-        return store.task_list()
     if path == "/notes":
         return store.note_list()
     if path == "/outbound":

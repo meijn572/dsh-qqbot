@@ -2452,46 +2452,6 @@ class Handler(BaseHTTPRequestHandler):
                 "note": "已排队 " + str(written) + " 个会话，几秒内逐个生效",
             })
             return
-
-        kind, _, target = chat.partition(":")
-        if kind == "group" and target.isdigit():
-            ev = {
-                "post_type": "message", "message_type": "group", "sub_type": "normal",
-                "message_id": int(_time.time() * 1000),
-                "group_id": int(target), "user_id": int(owner),
-                "message": "/new", "raw_message": "/new", "time": now, "self_id": 0,
-                "silent": False,
-                "sender": {"user_id": int(owner), "nickname": "控制台"},
-            }
-        else:
-            uid = target.isdigit() and target or owner
-            ev = {
-                "post_type": "message", "message_type": "private", "sub_type": "friend",
-                "message_id": int(_time.time() * 1000),
-                "user_id": int(uid),
-                "message": "/new", "raw_message": "/new", "time": now, "self_id": 0,
-                "silent": False,
-                "sender": {"user_id": int(uid), "nickname": "控制台"},
-            }
-        with open(inject, "a", encoding="utf-8") as f:
-            f.write(_json.dumps(ev, ensure_ascii=False) + "\n")
-        self._json(200, {"ok": True, "inject": inject, "owner": owner,
-                         "chat": chat or ("private:" + owner),
-                         "note": "已排队，几秒内生效"})
-
-    def _post_task(self) -> None:
-        body = self._body()
-        with _lock:
-            data = store.task_add(str(body.get("text") or ""))
-        self._json(200, {"ok": True, **data})
-
-    def _complete_task(self) -> None:
-        body = self._body()
-        ok = False
-        with _lock:
-            ok = store.task_done(int(body.get("id") or 0))
-        self._json(200, {"ok": ok})
-
     def _post_note(self) -> None:
         body = self._body()
         with _lock:

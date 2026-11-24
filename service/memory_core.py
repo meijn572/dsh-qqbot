@@ -2481,53 +2481,6 @@ class MemoryStore:
             (max(1, int(min_count)), max(1, min(int(limit), 20))),
         ).fetchall()
         return [{"phrase": r["phrase"], "count": int(r["count"])} for r in rows]
-
-    def affinity_get(self, user_id: str) -> float:
-        r = self.conn.execute("SELECT score FROM affinity WHERE user_id=?", (str(user_id),)).fetchone()
-        return float(r["score"]) if r else 0.0
-
-    def affinity_bump(self, user_id: str, delta: float = 1.0) -> float:
-        now = time.time()
-        self.conn.execute(
-            "INSERT INTO affinity(user_id, score, last_seen) VALUES (?,?,?) "
-            "ON CONFLICT(user_id) DO UPDATE SET score = score + ?, last_seen = ?",
-            (str(user_id), delta, now, delta, now),
-        )
-        self.conn.commit()
-        return self.affinity_get(user_id)
-
-    def task_add(self, text: str) -> dict:
-        now = time.time()
-        cur = self.conn.execute(
-            "INSERT INTO tasks(text, created) VALUES (?,?)",
-            (str(text)[:200], now),
-        )
-        self.conn.commit()
-        return {"id": cur.lastrowid, "text": text}
-
-    def task_list(self, include_done: bool = True, limit: int = 30) -> list[dict]:
-        where = "" if include_done else "WHERE done=0"
-        rows = self.conn.execute(
-            f"SELECT * FROM tasks {where} ORDER BY done ASC, id DESC LIMIT ?",
-            (max(1, min(int(limit), 100)),),
-        ).fetchall()
-        return [
-            {
-                "id": int(r["id"]), "text": r["text"],
-                "created": float(r["created"] or 0), "done": bool(r["done"]),
-                "done_at": float(r["done_at"] or 0),
-            }
-            for r in rows
-        ]
-
-    def task_done(self, task_id: int) -> bool:
-        cur = self.conn.execute(
-            "UPDATE tasks SET done=1, done_at=? WHERE id=? AND done=0",
-            (time.time(), int(task_id)),
-        )
-        self.conn.commit()
-        return cur.rowcount > 0
-
     def note_add(self, text: str, author: str = "", date: str = "") -> dict:
         now = time.time()
         import datetime as _dt

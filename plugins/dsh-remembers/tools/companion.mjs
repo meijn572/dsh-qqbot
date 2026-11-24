@@ -23,34 +23,7 @@ export async function registerCompanionTools({ registerTool, log, endpoint }) {
   };
 
   try {
-    registerTool(defineTool({
-      name: "create_task",
-      description:
-        "你心里想让主人做点什么，就派给他。比如想让他早点睡、记得吃饭、别老坐着不动、周末出去走走。"
-        + "用你自己的话说，别用系统口吻（「去倒杯水」比「建议您补充水分」好）。"
-        + "一次只说一件，别连着派；他接了才算数，别硬塞。"
-        + "派出去后可以在聊天里提一嘴（「本澜给你派了个活儿」），但别催。",
-      parameters: {
-        text: { type: "string", required: true, description: "任务内容，一句话" },
-      },
-      output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
-      execute: async (args) => post("/tasks", { text: args.text }),
-    }));
-
-    registerTool(defineTool({
-      name: "complete_task",
-      description:
-        "主人真的去做了你派的那件事，把它标成已完成（需要任务 id，从 create_task 的返回里拿）。"
-        + "什么时候用：他真的去倒水了 / 真的早睡了 / 真的休息了。"
-        + "别虚报——他没做就别标。不用声张，你自己记着就行。",
-      parameters: {
-        id: { type: "number", required: true, description: "任务 id" },
-      },
-      output: { schema: { type: "json" }, render: (_a, v) => [{ type: "text", text: JSON.stringify(v) }] },
-      execute: async (args) => post("/tasks/complete", { id: args.id }),
-    }));
-
-    registerTool(defineTool({
+        registerTool(defineTool({
       name: "write_note",
       description:
         "心里冒出点什么，悄悄记下来——像写在自己的小本子上。"

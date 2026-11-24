@@ -190,7 +190,6 @@ def handle_get(handler, path: str, query: dict, store) -> bool:
             st["weather"] = store.current_weather(fetch=fetch_weather)
             try:
                 st["affinity"] = store.affinity_get("owner")
-                st["open_tasks"] = len([x for x in store.task_list(include_done=False)])
                 st["seen_liked"] = store.seen_liked()
                 # 昨天留下的东西（日记 / 便签），她今天可以自然提起
                 import datetime as _dt

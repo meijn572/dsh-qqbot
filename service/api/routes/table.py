@@ -42,8 +42,6 @@ POST_ROUTES = {
     "/memes/delete": "_delete_meme",
     "/slang": "_post_slang",
     "/affinity": "_post_affinity",
-    "/tasks": "_post_task",
-    "/tasks/complete": "_complete_task",
     "/notes": "_post_note",
     "/activity": "_log_activity",
     "/activity/shared": "_mark_activity_shared",
