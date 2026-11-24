@@ -1,5 +1,9 @@
 # 小本子
 
+> 版本：2026-11-25
+> 对应代码：`service/` @ `4e4b1d4`
+> 状态：**「任务」那块 2026-11-25 已废弃删除**，其余有效
+
 状态：第一版已实现。
 
 ## 0. 实现状态
@@ -8,7 +12,7 @@
 open L3 已进小本子
 便签默认作者改为「洄」
 状态里每天轻提示一次“写一句便签”
-面板显示：还没完的事 / 便签 / 任务 / 日记
+面板显示：还没完的事 / 便签 / 日记
 ```
 
 ## 1. 它是什么
@@ -33,7 +37,7 @@ thread_status
 今天我是怎么过的
 ```
 
-## 2. 四块内容
+## 2. 三块内容
 
 ### 还没完的事
 
@@ -78,20 +82,6 @@ memory_links
 
 工具：`write_note`。
 
-### 任务
-
-来源：`tasks`。
-
-她派给主人的事。
-
-```text
-早点睡
-记得吃饭
-别老坐着
-```
-
-工具：`create_task` / `complete_task`。
-
 ### 日记
 
 来源：`diary`。
@@ -106,7 +96,6 @@ memory_links
 L3 open        → 小本子的“还没完的事”
 L1 / L3 / L4   → 记忆页
 notes          → 小本子的“便签”
-tasks          → 小本子的“任务”
 diary          → 小本子的“日记”
 ```
 
@@ -126,8 +115,6 @@ diary          → 小本子的“日记”
 
 ```text
 write_note
-create_task
-complete_task
 read_diary
 ```
 
@@ -136,8 +123,8 @@ read_diary
 ```text
 /api/notebook
   notes
-  tasks
   diary
+  open_threads
 ```
 
 已经有日记流程：
