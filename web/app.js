@@ -501,6 +501,7 @@ async function load(){
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         ${[['style','风格'],['relationship','关系'],['profile','画像'],['review','人格']]
           .map(([t,cn])=>`<button onclick="showThinking('${t}')">${cn}</button>`).join('')}
+        <button onclick="showChatThinking()">日常对话</button>
       </div>
       <div id="thinkingBox" class="mut" style="margin-top:10px">${
         window.__thinking ? thinkingHtml(window.__thinking.d) : ''
@@ -710,6 +711,19 @@ async function showThinking(task){
   }catch(e){
     box.textContent='读取失败';
   }
+}
+
+async function showChatThinking(){
+  const box=document.getElementById('thinkingBox');
+  if(!box) return;
+  box.textContent='读取中…';
+  try{
+    const d=await j('/api/chat/thinking?turns=3');
+    if(!d.ok){ window.__thinking={task:'chat', d}; box.innerHTML=thinkingHtml(d); return; }
+    d.file=`会话 ${d.session}`;
+    window.__thinking={task:'chat', d};
+    box.innerHTML=thinkingHtml(d);
+  }catch(e){ box.textContent='读取失败'; }
 }
 
 function closeThinking(){

@@ -426,6 +426,68 @@ def review_thinking(task: str = "", n: int = 1) -> dict:
         "files": [os.path.basename(x) for x in files],
     }
 
+CHAT_SESS_DIR = HOME / "sessions" / "--D-QQBot-dshbot-workspace--"
+
+
+def chat_thinking(turns: int = 3) -> dict:
+    """最近一个聊天会话里，最后几轮的思考过程。
+
+    思考在 assistant 消息的 content 里，是 type=="reasoning" 的那个 part ——
+    和正文分开存，所以记忆里不会有它。
+    """
+    import glob as _glob
+    import json as _json
+
+    try:
+        import zstandard as _zstd
+    except ImportError:
+        return {"ok": False, "error": "面板的 python 没装 zstandard"}
+
+    files = _glob.glob(str(CHAT_SESS_DIR / "*" / "session.v4.jsonl.zstd"))
+    if not files:
+        return {"ok": False, "error": "没有聊天会话"}
+    p = max(files, key=os.path.getmtime)
+
+    try:
+        with io.open(p, "rb") as fh:
+            raw = _zstd.ZstdDecompressor().stream_reader(fh).read()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"读不了会话文件：{exc}"}
+
+    blocks: list[str] = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if '"assistant/message"' not in line:
+            continue
+        try:
+            dd = _json.loads(line)
+        except ValueError:
+            continue
+        ev = dd.get("event") or dd
+        data = ev.get("data") or {}
+        content = (data.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        think = "".join(str(x.get("text") or "") for x in content
+                        if isinstance(x, dict) and x.get("type") == "reasoning")
+        think = think.strip()
+        if not think:
+            continue
+        turn, step = data.get("turn"), data.get("step")
+        blocks.append(f"【第 {turn} 轮 / 第 {step} 步】\n{think}")
+
+    if not blocks:
+        return {"ok": False, "error": "这个会话没留下思考过程"}
+    picked = blocks[-max(1, int(turns)):]
+    return {
+        "ok": True,
+        "session": os.path.basename(os.path.dirname(p))[-12:],
+        "when": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(p))),
+        "steps": len(picked),
+        "chars": sum(len(b) for b in picked),
+        "text": "\n\n".join(picked),
+    }
+
+
 def review_payload() -> dict:
     items = []
     for item in growth_review.pending():

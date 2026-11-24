@@ -37,6 +37,7 @@ from panel_readers import (
     qr_status,
     review_apply,
     review_commitment,
+    chat_thinking,
     review_payload,
     review_thinking,
     review_reject,
@@ -94,6 +95,9 @@ def handle_get(handler, path: str, parsed) -> None:
         handler._json(notebook_payload())
     elif path == "/api/review":
         handler._json(review_payload())
+    elif path == "/api/chat/thinking":
+        handler._json(chat_thinking(
+            int((query.get("turns") or ["3"])[0] or 3)))
     elif path == "/api/review/thinking":
         handler._json(review_thinking(
             str((query.get("task") or [""])[0]),
