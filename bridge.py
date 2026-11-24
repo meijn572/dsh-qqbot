@@ -3113,6 +3113,39 @@ WAKE_SKIP_HINT = (
     "[[/bridge-note]]"
 )
 
+# 状态太久没更新时，在 SKIP 那条后面追加一句。
+#
+# 为什么挂在这里、不挂动作列表：实测唤醒轮里她的判断顺序是
+# 「他睡没睡 → 别打扰 → SKIP」，一旦决定不说话整套就结束了，
+# 动作列表里那句提示她根本没看进去。
+# SKIP 恰好是「我不说话了」那一刻，也正是「顺手记一下在干嘛」最自然的地方。
+#
+# 为什么要有 STALE_HOURS：每轮都提就成了固定要求。只在确实旧了才出现，那才是邀请。
+STATE_STALE_HOURS = 6.0
+_STATE_HINT = (
+    "\n[[bridge-note]]\n"
+    "（还有一件跟发不发消息无关的：面板上「你在干嘛」还停在一句旧话上。"
+    "顺手 set_my_activity 写一句你现在在做什么就行，不用回消息。）\n"
+    "[[/bridge-note]]"
+)
+
+
+async def state_hint_if_stale() -> str:
+    """状态超过 STATE_STALE_HOURS 没更新就返回那句提示，否则空串。
+
+    只看 state.activity 有没有被写。她没写过（空）也算旧 ——
+    空的时候面板会去 activity_log 猜，猜出来的未必对。
+    """
+    try:
+        st = await cmem_call("GET", "/state")
+        act = str((st or {}).get("activity") or "").strip()
+        ts = float((st or {}).get("activity_ts") or 0)
+    except Exception:  # noqa: BLE001
+        return ""
+    if act and ts and (time.time() - ts) < STATE_STALE_HOURS * 3600:
+        return ""
+    return _STATE_HINT
+
 
 async def _wake_turn(dsh: Dsh, onebot: OneBot, chat_key: str, uid: int,
                      text: str, silent: bool = False) -> None:
@@ -3175,7 +3208,8 @@ async def _wake_turn(dsh: Dsh, onebot: OneBot, chat_key: str, uid: int,
         # 旧的外挂 prompt 里有「真没什么想说的，text 留空」，改链路时丢了 ——
         # 于是每次唤醒都必须开口，连续几次就成了自言自语。
         # 用 bridge-note 包住：模型看得到，插件会整块剥掉，不进 L0。
-        await dsh.prompt(sid, text + WAKE_SKIP_HINT)
+        # 状态旧了才追加那句（跟发不发消息无关，挂在 SKIP 后面）
+        await dsh.prompt(sid, text + WAKE_SKIP_HINT + await state_hint_if_stale())
         reply = await dsh.wait_reply(sid, baseline)
         try:
             proj_after = await dsh.projections(sid)

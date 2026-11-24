@@ -217,7 +217,6 @@ def handle_get(handler, path: str, query: dict, store) -> bool:
             except Exception:
                 st["slang"] = []
                 st["affinity"] = 0
-                st["open_tasks"] = 0
             st["view_hour"] = hour
             handler._json(200, st)
         elif path == "/persona":

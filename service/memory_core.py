@@ -375,7 +375,8 @@ class MemoryStore:
             ("state", [("game_score", "INTEGER DEFAULT 0"),
                        ("game_plays", "INTEGER DEFAULT 0"),
                        ("chat_since_wake", "INTEGER DEFAULT 0"),
-                       ("interaction_count", "REAL DEFAULT 0")]),
+                       ("interaction_count", "REAL DEFAULT 0"),
+                       ("activity_ts", "REAL DEFAULT 0")]),
             ("activity_log", [("thought", "TEXT DEFAULT ''"),
                               ("summary", "TEXT DEFAULT ''"),
                               ("insight", "TEXT DEFAULT ''"),
@@ -1831,6 +1832,8 @@ class MemoryStore:
             "dnd_start": int(row["dnd_start"] or 23),
             "dnd_end": int(row["dnd_end"] or 8),
             "activity": row["activity"] or "",
+            "activity_ts": float(row["activity_ts"] or 0)
+            if "activity_ts" in row.keys() else 0.0,
             "weather": row["weather"] or "",
             "weather_updated": float(row["weather_updated"] or 0.0),
             "game_score": int(row["game_score"] or 0),
@@ -2097,10 +2100,16 @@ class MemoryStore:
         next_mood = cur["mood"] if mood is None else str(mood)
         if next_mood not in self.MOODS:
             next_mood = "normal"
+        # activity 真变了才更新时间戳 —— 唤醒时要靠它判断「这句旧不旧」。
+        next_activity = cur.get("activity", "") if activity is None else str(activity)
+        activity_ts = float(cur.get("activity_ts") or 0)
+        if activity is not None and str(next_activity).strip() != str(cur.get("activity") or "").strip():
+            activity_ts = now
         self.conn.execute(
             """UPDATE state SET mood=?, mood_updated=?, last_interaction=?,
                                dnd_start=?, dnd_end=?,
-                               game_score=?, game_plays=?, activity=?, valence=?, arousal=? WHERE id=1""",
+                               game_score=?, game_plays=?, activity=?, activity_ts=?,
+                               valence=?, arousal=? WHERE id=1""",
             (
                 next_mood,
                 now if (mood is not None or valence is not None or arousal is not None) else cur["mood_updated"],
@@ -2109,7 +2118,8 @@ class MemoryStore:
                 cur["dnd_end"] if dnd_end is None else int(dnd_end),
                 cur.get("game_score", 0) if game_score is None else int(game_score),
                 cur.get("game_plays", 0) if game_plays is None else int(game_plays),
-                cur.get("activity", "") if activity is None else str(activity),
+                next_activity,
+                activity_ts,
                 max(-1.0, min(1.0, cur.get("valence", 0.0) if valence is None else float(valence))),
                 max(0.0, min(1.0, cur.get("arousal", 0.5) if arousal is None else float(arousal))),
             ),
