@@ -44,8 +44,20 @@ def save_proposals(items: list[dict]) -> None:
     _save(PROPOSALS, {"version": 1, "items": items})
 
 
+_id_seq = 0
+
+
 def _new_id(target: str) -> str:
-    return f"{target}-{int(time.time() * 1000)}"
+    """target-毫秒-序号。
+
+    以前只有「target-毫秒」，同一轮里给同一个目标连提几条（add_proposals 一次
+    最多 3 条）就撞成同一个 id —— 面板按 id 应用时取到先出现的那条（可能已经
+    rejected），报「候选不存在或已处理」，看着像按钮坏了。
+    实测撞过：三条都叫 judgment-1795452318603。
+    """
+    global _id_seq
+    _id_seq = (_id_seq + 1) % 1000
+    return f"{target}-{int(time.time() * 1000)}-{_id_seq:03d}"
 
 
 def add_proposals(target: str, ops: list[dict], reason: str, evidence: list[str] | None = None) -> list[dict]:
@@ -108,14 +120,23 @@ def pending() -> list[dict]:
 
 
 def set_status(proposal_id: str, status: str) -> bool:
+    """按 id 改状态。老数据里有重复 id，优先改 pending 那条。"""
     items = load_proposals()
+    match = None
     for item in items:
-        if item.get("id") == proposal_id:
-            item["status"] = status
-            item["updated_at"] = int(time.time())
-            save_proposals(items)
-            return True
-    return False
+        if item.get("id") != proposal_id:
+            continue
+        if item.get("status") == "pending":
+            match = item
+            break
+        if match is None:
+            match = item
+    if match is None:
+        return False
+    match["status"] = status
+    match["updated_at"] = int(time.time())
+    save_proposals(items)
+    return True
 
 
 def recent_history(days: int = 30, per_target: int = 5) -> str:

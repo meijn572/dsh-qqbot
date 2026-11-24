@@ -418,7 +418,11 @@ def _apply_section_ops(constitution: str, heading: str, ops: list[dict]) -> str:
 
 
 def review_apply(proposal_id: str) -> dict:
-    target_item = next((x for x in growth_review.load_proposals() if x.get("id") == proposal_id), None)
+    # 优先找 pending 那条：老数据里有重复 id，先出现的可能已经处理过
+    candidates = [x for x in growth_review.load_proposals()
+                  if x.get("id") == proposal_id]
+    target_item = (next((x for x in candidates if x.get("status") == "pending"), None)
+                   or (candidates[0] if candidates else None))
     if not target_item or target_item.get("status") != "pending":
         return {"ok": False, "error": "候选不存在或已处理"}
     target = str(target_item.get("target") or "")
