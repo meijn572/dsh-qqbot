@@ -502,7 +502,9 @@ async function load(){
         ${[['style','风格'],['relationship','关系'],['profile','画像'],['review','人格']]
           .map(([t,cn])=>`<button onclick="showThinking('${t}')">${cn}</button>`).join('')}
       </div>
-      <div id="thinkingBox" class="mut" style="margin-top:10px"></div>
+      <div id="thinkingBox" class="mut" style="margin-top:10px">${
+        window.__thinking ? thinkingHtml(window.__thinking.d) : ''
+      }</div>
     </div>`;
     $('#persona').innerHTML=h;
   }
@@ -684,16 +686,35 @@ async function restartBridge(){ await fetch('/api/bridge/restart',{method:'POST'
 async function setProactive(body){ const r=await fetch('/api/proactive',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); const j=await r.json(); if(!j.ok&&j.error) alert(j.error); load(); }
 async function applyStyle(){ const r=await fetch('/api/style/apply',{method:'POST'}); const j=await r.json(); alert(j.message||j.error||'已处理'); load(); }
 async function dismissStyle(){ const r=await fetch('/api/style/dismiss',{method:'POST'}); const j=await r.json(); alert(j.message||'已忽略'); load(); }
+// 思考过程渲染。抽成函数是因为面板每 10 秒整页重渲染一次，
+// 内容要能从缓存里放回去 —— 否则看几秒就被刷掉。
+function thinkingHtml(d){
+  if(!d) return '';
+  if(!d.ok){
+    return `<span class="mut">${esc(d.error || '没有记录')}</span>`;
+  }
+  return `<div class="mut" style="margin-bottom:6px">${esc(d.file||'')} · ${esc(d.when||'')} · ${d.steps||0} 段 · ${d.chars||0} 字</div>`
+    + `<pre style="white-space:pre-wrap;font-size:12.5px;line-height:1.6;max-height:480px;overflow:auto;background:#0b0f13;border:1px solid #232a33;border-radius:8px;padding:10px">${esc(d.text||'')}</pre>`
+    + `<div style="margin-top:6px"><button onclick="closeThinking()">关闭</button></div>`;
+}
+
 async function showThinking(task){
   const box=document.getElementById('thinkingBox');
   if(!box) return;
   box.textContent='读取中…';
   try{
     const d=await j('/api/review/thinking?task='+encodeURIComponent(task));
-    if(!d.ok){ box.textContent = d.error || '没有记录'; return; }
-    box.innerHTML = `<div class="mut" style="margin-bottom:6px">${esc(d.file)} · ${esc(d.when)} · ${d.steps} 段 · ${d.chars} 字</div>`
-      + `<pre style="white-space:pre-wrap;font-size:12.5px;line-height:1.6;max-height:480px;overflow:auto;background:#0b0f13;border:1px solid #232a33;border-radius:8px;padding:10px">${esc(d.text)}</pre>`;
-  }catch(e){ box.textContent='读取失败'; }
+    window.__thinking={task, d};
+    // 这一块不重新 load()，就地更新；关掉之后才恢复自动刷新
+    box.innerHTML=thinkingHtml(d);
+  }catch(e){
+    box.textContent='读取失败';
+  }
+}
+
+function closeThinking(){
+  window.__thinking=null;
+  load();
 }
 async function reviewApply(id){ const r=await fetch('/api/review/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:decodeURIComponent(id)})}); const j=await r.json(); alert(j.ok?'已应用':(j.error||'应用失败')); load(); }
 async function reviewReject(id){ const r=await fetch('/api/review/reject',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:decodeURIComponent(id)})}); const j=await r.json(); if(!j.ok) alert(j.error||'操作失败'); load(); }
@@ -784,6 +805,8 @@ async function stickerConfirmDelete(ev,btn){
 // 表情/词库有输入框，不参与 10 秒轮询，避免把正在输入的内容顶掉
 setInterval(()=>{
   if(curSub==='stickers' || curSub==='lexicon') return;
+  // 正在看复盘思考时不刷 —— 整页重渲染会把读一半的内容冲掉
+  if(window.__thinking) return;
   const el=document.activeElement;
   if(el && ['INPUT','TEXTAREA','SELECT'].includes(el.tagName)) return;
   load();
