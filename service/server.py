@@ -2482,7 +2482,7 @@ class Handler(BaseHTTPRequestHandler):
     def _post_task(self) -> None:
         body = self._body()
         with _lock:
-            data = store.task_add(str(body.get("text") or ""), int(body.get("points") or 1))
+            data = store.task_add(str(body.get("text") or ""))
         self._json(200, {"ok": True, **data})
 
     def _complete_task(self) -> None:

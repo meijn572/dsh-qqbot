@@ -2496,14 +2496,14 @@ class MemoryStore:
         self.conn.commit()
         return self.affinity_get(user_id)
 
-    def task_add(self, text: str, points: int = 1) -> dict:
+    def task_add(self, text: str) -> dict:
         now = time.time()
         cur = self.conn.execute(
-            "INSERT INTO tasks(text, points, created) VALUES (?,?,?)",
-            (str(text)[:200], int(points), now),
+            "INSERT INTO tasks(text, created) VALUES (?,?)",
+            (str(text)[:200], now),
         )
         self.conn.commit()
-        return {"id": cur.lastrowid, "text": text, "points": points}
+        return {"id": cur.lastrowid, "text": text}
 
     def task_list(self, include_done: bool = True, limit: int = 30) -> list[dict]:
         where = "" if include_done else "WHERE done=0"
@@ -2513,7 +2513,7 @@ class MemoryStore:
         ).fetchall()
         return [
             {
-                "id": int(r["id"]), "text": r["text"], "points": int(r["points"]),
+                "id": int(r["id"]), "text": r["text"],
                 "created": float(r["created"] or 0), "done": bool(r["done"]),
                 "done_at": float(r["done_at"] or 0),
             }
