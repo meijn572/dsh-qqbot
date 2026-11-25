@@ -418,7 +418,10 @@ async function load(){
     const b=await j('/api/body');
     const bar=(v)=>`<div class="bar" style="height:8px"><i style="width:${Math.round((Number(v)||0)*100)}%"></i></div>`;
     // 每档取该档区间的中间值 —— 按钮点下去就是那个词对应的位置。
-    const FATIGUE=[[0.07,'精神很好'],[0.25,'还行'],[0.45,'有点困'],[0.65,'很困'],[0.82,'困得有点睁不开眼'],[0.95,'撑不住了']];
+    // 疲劳四档（和后端 body_state.FATIGUE_BANDS 同源，改一边要改两边）
+    const FATIGUE=[[0.20,'不累'],[0.55,'正常'],[0.81,'有点累了'],[0.95,'快撑不住了']];
+    // 精神头四档。她自己填的，代码只负责衰减。
+    const WAKE=[[0.20,'无聊'],[0.50,'平常'],[0.70,'有点兴奋'],[0.90,'很兴奋']];
     const LIBIDO=[[0.04,'没什么'],[0.14,'不刺激就没感觉'],[0.28,'有点感觉'],[0.45,'上来了'],[0.62,'很想要'],[0.74,'忍得很难受'],[0.91,'压不住了']];
     const picks=(axis,list,cur)=>`<div class="bpick">`+list.map(([v,name])=>
       `<button class="${name===cur?'on':''}" onclick="setBody('${axis}',${v})">${esc(name)}</button>`).join('')+`</div>`;
