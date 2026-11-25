@@ -123,11 +123,14 @@ def run(store, llm, embedder, body: dict) -> dict:
         return {"ok": True, "task": "profile", "dry_run": True,
                 "changed": new_text != old_text, "ops": stats,
                 "ignored_ops": junk, "preview": new_text,
+                # 提到顶层：review_runs 读的是这里，面板靠它报「哪几句没对上」
+                "missed": (stats or {}).get("missed") or [],
                 "seconds": round(float(result.get("seconds") or 0), 1)}
 
     if new_text == old_text:
         return {"ok": True, "task": "profile", "changed": False,
                 "reason": "no-op", "ops": stats, "ignored_ops": junk,
+                "missed": (stats or {}).get("missed") or [],
                 "seconds": round(float(result.get("seconds") or 0), 1)}
 
     try:
@@ -137,6 +140,7 @@ def run(store, llm, embedder, body: dict) -> dict:
 
     return {"ok": True, "task": "profile", "changed": True,
             "ops": stats, "ignored_ops": junk,
+            "missed": (stats or {}).get("missed") or [],
             "chars_before": len(old_text), "chars_after": len(new_text),
             "seconds": round(float(result.get("seconds") or 0), 1)}
 
