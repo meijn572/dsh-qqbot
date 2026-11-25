@@ -104,11 +104,26 @@ def _clean_ops(raw, target: str) -> list[dict]:
         if not isinstance(item, dict):
             continue
         op = str(item.get("op") or "add").strip().lower()
-        if op not in ("add", "modify", "remove"):
+        if op not in ("add", "modify", "remove", "merge"):
             continue
         text = str(item.get("text") or "").strip()[:300]
         old = str(item.get("from") or "").strip()[:300]
         if not text:
+            continue
+        if op == "merge":
+            # 合并要两条以上 + 合并后的文本，否则不合
+            srcs = item.get("from")
+            if isinstance(srcs, str):
+                srcs = [srcs]
+            srcs = [str(x).strip() for x in (srcs or []) if str(x).strip()]
+            if len(srcs) < 2 or not text:
+                continue
+            entry = {"op": "merge", "from": srcs, "text": text,
+                     "reason": str(item.get("reason") or "").strip()[:200]}
+            src = str(item.get("source") or "").strip()
+            if src.isdigit():
+                entry["source"] = src
+            out.append(entry)
             continue
         if op in ("modify", "remove") and not old:
             continue          # 改/删必须有原句，否则应用时对不上

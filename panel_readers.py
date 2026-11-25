@@ -514,34 +514,95 @@ def review_reject(proposal_id: str) -> dict:
     return {"ok": growth_review.set_status(str(proposal_id or ""), "rejected")}
 
 
-def _apply_section_ops(constitution: str, heading: str, ops: list[dict]) -> str:
-    match = re.search(r"(" + re.escape(heading) + r"\s*\n)(.*?)(?=\n## |\Z)", constitution, re.S)
+def _apply_section_ops(constitution: str, heading: str, ops: list[dict],
+                       missed: list[str] | None = None) -> str:
+    """按 ops 改核心设定里的一节。
+
+    **点不到原句就跳过，不 raise** —— 和画像复盘一致。
+    以前 modify 找不到旧句会 ValueError 让整轮失败，但「模型记错了原句」
+    本来就不该毁掉整轮：别的 op 可能是对的。
+
+    支持的 op：
+        add     加一条
+        modify  按 from 找到旧句，换成 text
+        remove  按 from（或 text）删掉那条
+        merge   把 from 里的几条并成 to 一条（要 why 说明为什么算同一件事）
+
+    missed 传进来就攒进去，调用方拿去上报面板。
+    """
+    match = re.search(r"(" + re.escape(heading) + r"\s*\n)(.*?)(?=\n## |\Z)",
+                      constitution, re.S)
     if not match:
         raise ValueError(f"核心设定里没有 {heading}")
-    bullets = [line for line in match.group(2).splitlines() if line.strip().startswith("- ")]
+    bullets = [line for line in match.group(2).splitlines()
+               if line.strip().startswith("- ")]
+    miss = missed if missed is not None else []
+
+    def find(old: str) -> int | None:
+        target = "- " + old
+        return next((k for k, line in enumerate(bullets)
+                     if line.strip() == target), None)
+
     for op in ops:
         kind = str(op.get("op") or "add")
         text = str(op.get("text") or "").strip()
         old = str(op.get("from") or "").strip()
-        if not text:
+        if kind == "add" and not text:
             continue
+        if kind in ("modify", "remove") and not (old or text):
+            continue
+
         # 关联事件：写成 【L3:123】，日常渲染时抹掉，面板/复盘才用
         src = str(op.get("source") or "").strip()
         suffix = f" 【L3:{src}】" if src.isdigit() else ""
+
         if kind == "add":
             bullets.append("- " + text + suffix)
+
         elif kind == "modify":
-            target = "- " + old if old else ""
-            hit = next((i for i, line in enumerate(bullets) if line.strip() == target), None)
+            hit = find(old)
             if hit is None:
-                raise ValueError(f"找不到要修改的旧句：{old}")
+                miss.append(f"改：{old[:80]}")
+                continue
             bullets[hit] = "- " + text + suffix
+
         elif kind == "remove":
-            target = "- " + (old or text)
-            bullets = [line for line in bullets if line.strip() != target]
+            hit = find(old or text)
+            if hit is None:
+                miss.append(f"删：{(old or text)[:80]}")
+                continue
+            bullets.pop(hit)
+
+        elif kind == "merge":
+            # 合并后的文本：画像那套字段叫 to，这里兼容 text
+            merged = (str(op.get("to") or "").strip()
+                      or str(op.get("text") or "").strip())
+            srcs = op.get("from")
+            if isinstance(srcs, str):
+                srcs = [srcs]
+            srcs = [str(x).strip() for x in (srcs or []) if str(x).strip()]
+            if len(srcs) < 2 or not merged:
+                continue
+            idxs = []
+            for one in srcs:
+                hit = find(one)
+                if hit is None:
+                    miss.append(f"并：{one[:60]}")
+                    continue
+                idxs.append(hit)
+            if len(idxs) < 2:
+                continue          # 凑不齐两条就不合，原样留着
+            # 合并后那条放在最靠前的位置，其余删掉
+            idxs.sort()
+            bullets[idxs[0]] = "- " + merged + suffix
+            for hit in reversed(idxs[1:]):
+                bullets.pop(hit)
+
+        else:
+            continue
+
     body = "\n".join(bullets)
     return constitution[:match.start(2)] + body + constitution[match.end(2):]
-
 
 def review_apply(proposal_id: str) -> dict:
     # 优先找 pending 那条：老数据里有重复 id，先出现的可能已经处理过
@@ -578,8 +639,9 @@ def review_apply(proposal_id: str) -> dict:
         "judgment": "## 价值取向",
         "weakness": "## 弱点",
     }[target]
+    missed: list[str] = []
     try:
-        new_constitution = _apply_section_ops(constitution, heading, ops)
+        new_constitution = _apply_section_ops(constitution, heading, ops, missed)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     backup = HOME / "persona-roles" / "state" / f"constitution-before-review-{time.strftime('%Y%m%d-%H%M%S')}.md"
@@ -588,7 +650,12 @@ def review_apply(proposal_id: str) -> dict:
     if not result.get("ok"):
         return {"ok": False, "error": result.get("error") or "写入失败"}
     growth_review.set_status(proposal_id, "applied")
-    return {"ok": True, "target": target, "backup": backup.name}
+    out = {"ok": True, "target": target, "backup": backup.name}
+    if missed:
+        # 点了采纳但有几条没对上原句 —— 必须说出来，不能让你以为全改了
+        out["missed"] = missed
+        out["warning"] = f"{len(missed)} 条没对上原句，那几条没生效"
+    return out
 
 
 def style_payload() -> dict:
