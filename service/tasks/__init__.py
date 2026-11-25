@@ -44,8 +44,24 @@ def run(store, llm, embedder, name: str, body: dict) -> dict:
     try:
         out = mod.run(store, llm, embedder, body or {})
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "task": key}
+        out = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "task": key}
+        out["elapsed"] = round(time.time() - started, 2)
+        _record(store, key, out)
+        return out
 
     out.setdefault("task", key)
     out["elapsed"] = round(time.time() - started, 2)
+    _record(store, key, out)
     return out
+
+
+def _record(store, key: str, out: dict) -> None:
+    """记一条运行记录。失败不影响任务本身 —— 记录是观测，不是功能。"""
+    try:
+        import review_runs
+        # elapsed 和 seconds 二选一，取有值的那个
+        if not out.get("seconds") and out.get("elapsed"):
+            out = {**out, "seconds": out["elapsed"]}
+        review_runs.record(store, key, out)
+    except Exception:  # noqa: BLE001
+        pass

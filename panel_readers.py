@@ -1273,6 +1273,60 @@ def alerts_payload() -> list[dict]:
     except Exception:  # noqa: BLE001
         pass
 
+    # ---- 四个复盘 ----
+    # 它们的错不是「崩了」，是「悄悄少改了几条」：模型给了 op，
+    # 但 from 那句在原句里找不到 → 跳过。跑了、也改了东西，
+    # 但那几条没生效。所以 missed 非空也要报。
+    try:
+        runs = cmem_get("/review/runs") or {}
+        tasks = runs.get("tasks") or {}
+        LABEL = {"profile": "画像复盘", "relationship": "关系复盘",
+                 "style": "风格复盘", "review": "人格复盘"}
+        for task, row in tasks.items():
+            name = LABEL.get(task, task)
+            if not row:
+                continue
+            if not row.get("ok"):
+                out.append({
+                    "level": "bad",
+                    "what": name,
+                    "detail": f"上次失败：{row.get('error') or '未知'}",
+                    "hint": f"{row.get('age_hours', '?')} 小时前",
+                })
+                continue
+            missed = row.get("missed") or []
+            if missed:
+                out.append({
+                    "level": "warn",
+                    "what": name,
+                    "detail": f"{len(missed)} 条没对上原句：" + "、".join(
+                        str(x)[:40] for x in missed[:3]),
+                    "hint": "它想改但找不到那句，这几条没生效",
+                })
+            if int(row.get("ignored_ops") or 0) > 0:
+                out.append({
+                    "level": "warn",
+                    "what": name,
+                    "detail": f"{row.get('ignored_ops')} 条操作格式不对，已丢弃",
+                    "hint": "",
+                })
+            # 不依赖 payload 预计算 —— 自己按 at 算，字段缺了也不会静默失效
+            import time as _t
+            age = (time.time() - float(row.get("at") or 0)) / 3600
+            period = float(row.get("period_hours") or 72)
+            if age > period * 2:
+                out.append({
+                    "level": "warn",
+                    "what": name,
+                    "detail": f"{age:.0f} 小时没跑了（周期 {period:.0f} 小时）",
+                    "hint": "看 scheduler 有没有叫醒它",
+                })
+    except Exception as exc:  # noqa: BLE001
+        out.append({
+            "level": "warn", "what": "复盘状态",
+            "detail": f"读不到：{str(exc)[:80]}", "hint": "",
+        })
+
     return out
 
 

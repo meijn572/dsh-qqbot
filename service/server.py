@@ -2741,7 +2741,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _l3_review(self) -> None:
         self._json(200, self._lifecycle_review(force=True))
-
     def _l3_status(self) -> None:
         """L3 归并最近怎么样：一眼看出有没有漏。
 

@@ -211,6 +211,13 @@ def simple_get(path: str, query: dict, store):
         rows.sort(key=lambda x: x["ts"])
         return {"ok": True, "since": since, "until": until,
                 "count": len(rows), "rows": rows}
+    if path == "/review/runs":
+        # 四个复盘的最新运行记录。面板异常栏读这个。
+        try:
+            import review_runs
+            return review_runs.payload(store)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)[:200], "tasks": {}}
     if path == "/browse":
         return store.browsed_list()
     if path == "/notes":
