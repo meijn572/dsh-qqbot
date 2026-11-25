@@ -71,3 +71,7 @@ config.json
 .venv/
 !experiments/
 !experiments/**
+
+# 备份文件不进仓库
+*.bak-*
+
