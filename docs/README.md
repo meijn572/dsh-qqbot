@@ -24,6 +24,7 @@ archive/   历史记录 —— 不改了，查旧决策时看
 | [sysprompt-structure.md](current/sysprompt-structure.md) | system prompt 由哪几段组成 | ✅ 2026-11-23 |
 | [memory-writing.md](current/memory-writing.md) | L1 / L3 怎么写 | ⚠ 要更新 |
 | [body-state.md](current/body-state.md) | 身体三条轴：疲劳 / 精神头 / 性欲，以及注入的那张表 | ⚠ 方案，未实现 |
+| [marker-checklist.md](current/marker-checklist.md) | 加一个新标记要改哪七处 | ✅ 2026-11-26 |
 | [review-ops.md](current/review-ops.md) | 四个复盘怎么表达改动（增删改合并）、出错怎么看见 | ✅ 2026-11-25 |
 | [model-facing-language.md](current/model-facing-language.md) | 设计原则：模型看自然语言，存储看结构 | ✅ |
 | [open-source.md](current/open-source.md) | 公开与第三方依赖说明 | ✅ |
