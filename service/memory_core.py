@@ -566,7 +566,15 @@ class MemoryStore:
         return {"total": int(total), "counts": counts, "items": items}
 
     def update_memory_text(self, mem_id: int, text: str) -> dict:
-        """手动修改一条 L3 的正文；只动 summary/text，不碰感悟和状态。"""
+        """手动修改一条记忆的正文。
+
+        2026-11-26 放开：原来只允许 L3（面板上只有它带编辑入口）。
+        但 L0 原话记错了也该能改，L4 核心写偏了更该能改 ——
+        不给的话它们就是只有直接动数据库才能碰的黑洞。
+
+        只动正文，不碰标签/时间/状态/感悟：
+        那些是"这条记忆是怎么来的"的元信息，改了会把证据链弄断。
+        """
         body = str(text or "").strip()
         if not body:
             return {"ok": False, "error": "text required"}
@@ -575,18 +583,24 @@ class MemoryStore:
         ).fetchone()
         if row is None:
             return {"ok": False, "error": "not found"}
-        if str(row["tier"]) != "L3":
-            return {"ok": False, "error": "only L3 text can be edited"}
-        self.conn.execute(
-            "UPDATE memory SET summary=?, text=?, updated_at=? WHERE id=?",
-            (body[:4000], body[:4000], time.time(), int(mem_id)),
-        )
+        tier = str(row["tier"])
+        if tier == "L3":
+            # L3 的 summary 和 text 是同一份（检索和展示都靠它）
+            self.conn.execute(
+                "UPDATE memory SET summary=?, text=?, updated_at=? WHERE id=?",
+                (body[:4000], body[:4000], time.time(), int(mem_id)),
+            )
+        else:
+            self.conn.execute(
+                "UPDATE memory SET text=?, updated_at=? WHERE id=?",
+                (body[:4000], time.time(), int(mem_id)),
+            )
         # 正文改了倒排就得重建 —— 不重建的话这条从此按词搜不到（2026-11-20 查到
         # 60 条 L3 索引落后于正文，全是重写后没重建造成的）
         self._reindex(int(mem_id))
         self.conn.commit()
         self._invalidate_caches()
-        return {"ok": True, "id": int(mem_id), "text": body[:4000]}
+        return {"ok": True, "id": int(mem_id), "tier": tier, "text": body[:4000]}
 
     def add(self, item: MemoryInput) -> int:
         # 幂等：同 tier 里已有同义文本（忽略标点/空白）就复用，不重复存

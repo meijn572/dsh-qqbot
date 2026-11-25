@@ -882,6 +882,23 @@ def close_thread(thread_id) -> dict:
     return cmem_post("/threads/close", {"id": mid})
 
 
+def delete_memory(mem_id) -> dict:
+    """删一条记忆。服务端 /forget 会连带清索引和依赖边。
+
+    面板上的「删」是硬删 —— 没有回收站。所以调用方要确认过再调。
+    """
+    try:
+        mid = int(mem_id)
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "error": "id 不合法"}
+    if mid <= 0:
+        return {"ok": False, "error": "id 不合法"}
+    out = cmem_post("/forget/" + str(mid), {})
+    if not out:
+        return {"ok": False, "error": "服务端没响应"}
+    return {"ok": True, "id": mid, **out}
+
+
 def update_memory_text(mem_id, text) -> dict:
     try:
         mid = int(mem_id)

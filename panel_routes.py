@@ -31,6 +31,7 @@ from panel_readers import (
     set_body,
     memory_payload,
     update_memory_text,
+    delete_memory,
     notebook_payload,
     persona_payload,
     proactive_payload,
@@ -243,6 +244,9 @@ def handle_post(handler, path: str, parsed) -> None:
     elif path == "/api/memory/update_text":
         body = _body(handler)
         handler._json(update_memory_text(body.get("id"), str(body.get("text") or "")))
+    elif path == "/api/memory/delete":
+        body = _body(handler)
+        handler._json(delete_memory(body.get("id")))
     elif path == "/api/stickers/semantics":
         body = _body(handler)
         handler._json(sticker_update_semantics(
