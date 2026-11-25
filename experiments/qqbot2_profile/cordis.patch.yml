@@ -1,0 +1,258 @@
+- id: dsh-remembers
+  config:
+    endpoint: http://127.0.0.1:8081
+    personaEnabled: true
+    # 人格段上限。默认 4000，而人格现在 4,400 多字 —— 被切掉的正是
+    # 「我们之间」最后几条（恋人那层、身体信号、后台那栏、凌晨直说），
+    # 也就是关系复盘每 3 天在往里加的东西。加了但她读不到。
+    # 2026-11-25 调到 8000（和 review profile 一致）。
+    #
+    # 这只是止血：人格会一直长，8000 迟早也会撞。上限策略要单独定。
+    personaMaxChars: 8000
+    extract: true
+    hooks: true
+- id: bili-scroll
+  config:
+    enabled: true
+    keywords: [ 'DeepSeek', 'AI', 'B站' ]
+    perDay: 0
+    noon: false
+    night: false
+    peakValley: false
+    autoComment: false
+    replyToComments: false
+    transcribe: true
+    reportLevel: full
+    pythonPath: 'C:\Users\12152\.dsh-qqbot\bili-duty\.venv\Scripts\python.exe'
+    overlayMcp: true
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+    reasoningEffort: low
+
+# 这两句是 web-app bundle 带的默认身份，只适合写代码的场景：
+#     You are an AI agent powered by DeepSeek Harness.
+#     You are a coding agent powered by the {{model}} model.
+# 这个 profile 是聊天用的，去掉第一句。
+# 第二句由下面 preset-standard 里 persona.prefix 覆盖掉了（实测生效的是那句），
+# 所以这里不再配 personaPrefix —— 配了也是死的。
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+
+- id: preset-standard
+  config:
+    id: standard
+    order: 1
+    plugins:
+      - id: persona
+        name: '@deepseek-ai/dsh-persona'
+        config:
+          # 原来默认是 "You are a coding agent powered by ..."，
+          # 这个 profile 是聊天用的，不是写代码的 —— 前缀换成一句中性交代。
+          # 人格正文由 dsh-remembers 的 systemPrompt 段给，这里只留个开场。
+          prefix: 你在和人聊天。用自然的口气，不要提自己是助手或模型。
+      - id: agent-instructions
+        name: '@deepseek-ai/dsh-agent-instructions'
+        config:
+          maxBytes: 65536
+      - id: time-context
+        name: '@deepseek-ai/dsh-time-context'
+        config:
+          # 默认 600000（10 分钟）内不重复注入时间 —— 实测一个 4 轮的会话
+          # 只有第 1 轮带时间，后面几轮她不知道现在几点。
+          # 5 分钟：精度够（最多差 5 分钟），成本可忽略（每次 262 字）。
+          refreshIntervalMs: 300000
+          timeZone: Asia/Shanghai
+      - id: tool-bash
+        name: '@deepseek-ai/dsh-tool-bash'
+        disabled: !!js process.platform === 'win32'
+      - id: tool-pwsh
+        name: '@deepseek-ai/dsh-tool-pwsh'
+        disabled: true
+      - id: tool-fs
+        name: '@deepseek-ai/dsh-tool-fs'
+        disabled: true
+      - id: tool-fs-search
+        name: '@deepseek-ai/dsh-tool-fs-search'
+        disabled: true
+        config:
+          sampleOverCapGlobResults: false
+      - id: tool-jobs
+        name: '@deepseek-ai/dsh-tool-jobs'
+        disabled: true
+      - id: tool-schedule
+        name: '@deepseek-ai/dsh-tool-schedule'
+        disabled: true
+      - id: skill-filesystem
+        name: '@deepseek-ai/dsh-skill-filesystem'
+        disabled: true
+      - id: tool-skill
+        name: '@deepseek-ai/dsh-tool-skill'
+        disabled: true
+      - id: command-goal
+        name: '@deepseek-ai/dsh-command-goal'
+      - id: tool-goal
+        name: '@deepseek-ai/dsh-tool-goal'
+        disabled: true
+      - id: planning
+        name: cordis:group
+        disabled: true
+        group: true
+        isolate:
+          planMode: true
+        config:
+          - id: plan-mode
+            name: '@deepseek-ai/dsh-plan-mode'
+            config:
+              section: >
+                You are in plan mode. Stay in plan mode until the user approves
+                your plan through exit_plan_mode or switches the session mode.
+                Imperative language to implement changes means plan the
+                implementation, not execute it. A user's conversational
+                agreement — including an answer confirming something you asked —
+                approves nothing and does not end plan mode; fold the confirmed
+                decision into the plan and submit it through exit_plan_mode.
+
+
+                Explore first. Use non-mutating reads, searches, static
+                analysis, and checks to ground the plan in the actual
+                repository. Do not edit or write files, change configuration,
+                run formatters or code generation that rewrites tracked files,
+                commit, or otherwise carry out the plan. Prefer existing
+                functions and patterns over new machinery.
+
+
+                The tool catalog stays the same across modes for request-cache
+                stability. These plan-mode rules override any later tool
+                description or guidance that suggests using mutation tools;
+                those tools remain listed to keep the tool catalog unchanged. Do
+                not use todo_write to track this planning phase: it tracks
+                implementation after an approved plan, while the plan itself
+                belongs in exit_plan_mode.
+
+
+                Resolve discoverable facts by inspection. Use ask_user_question
+                only for user-owned choices or material ambiguity that
+                inspection cannot answer. Do not ask the user where code lives
+                or how current behavior works when you can find out.
+
+
+                Make the plan decision-complete: state the goal and success
+                criteria; group implementation changes by subsystem; identify
+                public API, schema, and data-flow changes; cover edge cases,
+                failure modes, tests, acceptance criteria, and explicit
+                assumptions. Keep it concise enough to review but detailed
+                enough that another engineer can implement it without making
+                design decisions.
+
+
+                When ready, call exit_plan_mode with the complete plan markdown,
+                starting with a # title. Make exit_plan_mode the only and final
+                tool call in that assistant response: it presents the plan for
+                approval, and implementation begins only in a later step after
+                approval. Do not paste the final plan as a plain reply or ask
+                "should I proceed?" through prose or ask_user_question. If
+                review rejects it, incorporate the feedback and present again.
+                If the review channel is unavailable or aborted, stay in plan
+                mode and ask the user to switch modes manually; do not proceed
+                with implementation.
+      - id: compaction
+        name: cordis:group
+        group: true
+        isolate:
+          compaction: true
+          toolResultPruner: true
+        config:
+          - id: compaction-basic
+            name: '@deepseek-ai/dsh-compaction-basic'
+            config:
+              # 原来 0.035 —— 窗口 1M，等于每 36.7k token 就压一次，
+              # 实测聊 27 分钟压一次，一天压 12 次，细节全被揉成摘要。
+              # 0.15 ≈ 157k 再压，大约是两三小时一次。
+              thresholdRatio: 0.15
+              retainTokens: 20000
+              maxTokens: 4000
+          - id: command-compact
+            name: '@deepseek-ai/dsh-command-compact'
+          - id: tool-result-pruner
+            name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+            config:
+              thresholdChars: 8192
+              headChars: 4096
+              tailChars: 1024
+      - id: delegation
+        name: cordis:group
+        disabled: true
+        group: true
+        isolate:
+          workflowEngine: true
+        config:
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
+          - id: tool-subagent-list-agents
+            name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: spawn
+              toolName: subagent
+              modelSelectionSettings: true
+          - id: tool-subagent-fork
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: fork
+              toolName: subagent_fork
+          - id: workflow-ptc
+            name: '@deepseek-ai/dsh-workflow-ptc'
+            config:
+              provider: spawn
+          - id: tool-workflow
+            name: '@deepseek-ai/dsh-tool-workflow'
+      - id: tool-ask-user
+        name: '@deepseek-ai/dsh-tool-ask-user'
+        disabled: true
+      - id: tool-todo
+        name: '@deepseek-ai/dsh-tool-todo'
+        disabled: true
+        config:
+          allowParallelInProgress: true
+      - id: tool-web
+        name: '@deepseek-ai/dsh-tool-web'
+        config:
+          fetch: true
+          searchTimeoutMs: 60000
+      - id: present
+        name: '@deepseek-ai/dsh-tool-present'
+        disabled: true
+      - id: tool-plugin-manager
+        name: '@deepseek-ai/dsh-plugin-manager/tools'
+        disabled: true
+      - id: tool-plugin-market
+        name: '@deepseek-ai/dsh-plugin-market/tools'
+        disabled: true
+
+# GUI 的 checkout 路径、GUI URL、「this page」那几句运行时上下文，
+# 是给能改 harness 的 coding agent 用的。这个 profile 只聊天，
+# 每轮白带 1664 字节，而且和人格没关系 —— 关掉。
+- id: harness-dev-context
+  disabled: true
+
+# ── 预检协议：关掉（2026-11-23）─────────────────────────────────────
+# 实测收益为零：最近 12 个会话 46 轮里只调了 5 次，5 次全是 action=answer，
+# 从没进过 research/ask。而协议要求「每轮正式回答前调用一次」，实际也没遵守。
+# 代价是 system prompt 多 404 字 + 那 5 轮各多一次模型往返。
+# web_search / web_fetch 仍然在，真有需要她可以直接调，不需要这层协议。
+- id: dsh-conversation
+  disabled: true
+
+# ── 交付物卡片 + 文件引用规范：关掉（2026-11-25）─────────────────
+# 它在 system prompt 末尾塞了约 1300 字英文，讲图片怎么写
+# ![Description](<path>)、文件路径要不要带 #L24 行号、什么时候调 present 卡片。
+#
+# 而她：present 调过 0 次、write 0 次、edit 0 次（全库 160 个会话），
+# 人格里还明确写着「不贴总结和链接」—— 这段一直在和人格对着干。
+- id: ui-deliverables
+  disabled: true
