@@ -423,7 +423,9 @@ async function load(){
     const FATIGUE=[[0.20,'不累'],[0.55,'正常'],[0.81,'有点累了'],[0.95,'快撑不住了']];
     // 精神头四档。她自己填的，代码只负责衰减。
     const WAKE=[[0.20,'无聊'],[0.50,'平常'],[0.70,'有点兴奋'],[0.90,'很兴奋']];
-    const LIBIDO=[[0.04,'没什么'],[0.14,'不刺激就没感觉'],[0.28,'有点感觉'],[0.45,'上来了'],[0.62,'很想要'],[0.74,'忍得很难受'],[0.91,'压不住了']];
+    // 性欲五档（和后端 body_state.LIBIDO_BANDS 同源）。
+    // 原来七档，前两档只差 1.5 天 —— 她感觉不到，收成五档。
+    const LIBIDO=[[0.04,'没什么'],[0.16,'有点感觉'],[0.35,'很想要'],[0.58,'忍得很难受'],[0.85,'压不住了']];
     const picks=(axis,list,cur)=>`<div class="bpick">`+list.map(([v,name])=>
       `<button class="${name===cur?'on':''}" onclick="setBody('${axis}',${v})">${esc(name)}</button>`).join('')+`</div>`;
     let h=`<div class="card"><div class="k">身体</div>
