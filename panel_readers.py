@@ -323,11 +323,16 @@ def body_payload() -> dict:
     # 档位名由服务端给，这里不再自己算 ——
     # 阈值表只该有一份，否则改一边两边就显示不同的词。
     fatigue_level = str(render.get("fatigue_level") or "")
+    # 精神头：她自己填的，代码只负责衰减
+    wake = float(state.get("wake") or 0.5)
+    wake_level = str(render.get("wake_level") or "")
     libido_level = str(render.get("libido_level") or "")
     return {
         "ok": bool(state),
-            "fatigue": round(fatigue, 3),
+        "fatigue": round(fatigue, 3),
         "fatigue_level": fatigue_level,
+        "wake": round(wake, 3),
+        "wake_level": wake_level,
         "libido": round(libido, 3),
         "libido_level": libido_level,
         "body_line": str(render.get("body") or ""),
@@ -1416,6 +1421,7 @@ def status_payload() -> dict:
         # 原来这里是 mood（L1 抽取的情绪），数据源空了恒显示「—」。
         # 换成身体档位 —— 那个是真的、每轮在变。
         "fatigue_level": body.get("fatigue_level", ""),
+        "wake_level": body.get("wake_level", ""),
         "libido_level": body.get("libido_level", ""),
         "body_line": body.get("body_line", ""),
         "activity": body.get("activity", ""),

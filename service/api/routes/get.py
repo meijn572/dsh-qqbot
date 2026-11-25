@@ -2,30 +2,34 @@
 from __future__ import annotations
 
 
-def _body_levels(st: dict) -> tuple[str, str]:
-    """两个轴的档位名。面板和注入共用，避免两份阈值表对不上。"""
+def _body_levels(st: dict) -> tuple[str, str, str]:
+    """三个轴的档位名。面板和注入共用，避免两份阈值表对不上。"""
     try:
         import body_state as _b
     except Exception:  # noqa: BLE001
-        return "", ""
+        return "", "", ""
     return (_b.fatigue_level(float(st.get("fatigue") or 0.0)),
+            _b.wake_level(float(st.get("wake") or _b.WAKE_DEFAULT_VALUE)),
             _b.libido_level(float(st.get("arousal_d") or 0.0)))
 
 
 def _body_line(st: dict) -> str:
-    """把身体数值反查成一句人话。给模型看的是档位，不是数字。"""
+    """把身体数值反查成一句话。给模型看的是状态，不是数字。
+
+    2026-11-26 改：疲劳和精神头是两条轴，查 16 格表合成一句。
+    以前只有疲劳一条，兴奋靠扣疲劳值表达 —— 那是电表倒转。
+    """
     try:
         import body_state as _b
     except Exception:  # noqa: BLE001
         return ""
     fatigue = float(st.get("fatigue") or 0.0)
+    wake = float(st.get("wake") or _b.WAKE_DEFAULT_VALUE)
     arousal = float(st.get("arousal_d") or 0.0)
-    # 没漂过（body_ts=0）就先不显示，不然第一次永远是一句「精神」
+    # 没漂过（body_ts=0）就先不显示，不然第一次永远是一句「闲着」
     if float(st.get("body_ts") or 0) == 0 and fatigue <= 0:
         return ""
-    # 原来还传 awake（上次互动到现在的小时数），但那个不是「醒来多久」，
-    # 拿去当「醒了 N 小时」是在说假话。删掉，疲劳值本身已经含时间因素。
-    return _b.describe(fatigue, arousal)
+    return _b.describe(fatigue, wake, arousal)
 
 from pathlib import Path
 
@@ -182,7 +186,8 @@ def handle_get(handler, path: str, query: dict, store) -> bool:
                     # 档位名一起返回，面板直接读 —— 不然它得抄一份阈值表，
                     # 两边改一边就会对不上。
                     "fatigue_level": _body_levels(st)[0],
-                    "libido_level": _body_levels(st)[1],
+                    "wake_level": _body_levels(st)[1],
+                    "libido_level": _body_levels(st)[2],
                 }
             except Exception:  # noqa: BLE001
                 st["render"] = {}

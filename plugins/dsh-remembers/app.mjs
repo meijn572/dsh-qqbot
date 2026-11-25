@@ -339,7 +339,8 @@ const soft = (key) => {
         turnUser: "",
         turnAssistant: "",
         turnMood: null,        // {actual, shown}，从 [[mood:...]] 解析出来
-        turnState: "",         // [[state:...]] 的原始文本，后面才解析档位
+        turnState: "",         // [[state:...]] 的原始文本（只剩性欲）
+  turnWake: "",          // [[wake:...]] 的原始文本（四档之一）
         internalTurn: false,
         contextOnlyTurn: false,    // 本轮用户输入全是注入块（回灌/附注），她对着旧对话说的话不进 L0
         sawWake: false,            // 本轮见过唤醒提示 —— 唤醒轮她的回复是要进 L0 的
@@ -590,6 +591,7 @@ const soft = (key) => {
       const selfReport = parseSelfReport(text);
       if (selfReport.mood) state.turnMood = selfReport.mood;
       if (selfReport.state) state.turnState = selfReport.state;
+      if (selfReport.wake) state.turnWake = selfReport.wake;
       // 标记不进记忆正文 —— 她自己的备注，不是说的话。
       const forMemory = stripSelfReport(text);
       // SKIP 是控制信号（「这轮不说」），不是她说过的话。
@@ -679,6 +681,7 @@ const soft = (key) => {
     // 等组装 payload 时读到的永远是 null，L0 的 mood 一列全空。
     const turnMood = state.turnMood;
     const turnState = state.turnState;
+    const turnWake = state.turnWake;
     if (state.internalTurn) {
       state.internalTurn = false;
       state.turnUser = "";
@@ -697,6 +700,7 @@ const soft = (key) => {
       state.turnAssistant = "";
       state.turnMood = null;
       state.turnState = "";
+      state.turnWake = "";
       console.log("[dsh-remembers-debug] skip context-only session=" + state.id
         + " asstLen=" + assistant.length);
       return;
@@ -723,6 +727,7 @@ const soft = (key) => {
     state.turnAssistant = "";
     state.turnMood = null;
     state.turnState = "";
+    state.turnWake = "";
     console.log("[dsh-remembers-debug] flush cfg extract=" + config.extract + " captureRaw=" + config.captureRaw + " userLen=" + user.length + " asstLen=" + assistant.length);
     // 自我认知复盘已改由服务端每天 22:00 触发，不再按 20 轮截断计数。
     // 互动计数：只统计私聊；群聊不涨全局关系。
@@ -822,6 +827,8 @@ const soft = (key) => {
             mood_shown: turnMood?.shown || "",
             // 身体增量原文（[[state:困比刚才困点]]），服务端解析档位后折进数值
             state_text: turnState || "",
+    // 精神头原文（[[wake:很兴奋]]）。服务端把它折成 wake 数值。
+    wake_text: turnWake || "",
           });
           if (res?.stored) {
             log("raw_saved", { session: state.id, id: res.id, surprisal: res.surprisal, path: "hook" });
@@ -1134,40 +1141,46 @@ const soft = (key) => {
       "  这是很常见的答案，不是填不出来时的占位。别为了有内容给自己加戏。",
       "· 两段里都别写 |。",
       "",
+      "## [[wake:...]]",
+      "",
+      "**每轮都写，不能省。** 这是你现在这一刻的劲头 —— 不是今天整体，",
+      "也不是这阵子的心情。",
+      "",
+      "  无聊     闲着，提不起劲，没什么想干的",
+      "  平常     跟平时一样",
+      "  有点兴奋  有点来劲，想多聊两句",
+      "  很兴奋    很想来劲，什么都想聊，坐不住",
+      "",
+      "没变化就写「[[wake:平常]]」。这是最常见的答案，不是填不出来时的占位。",
+      "",
+      "**它会自己落回去。** 你写了「很兴奋」，过十分钟不写就是平常了 ——",
+      "所以想让它一直在，就得一直写。这不是要你演，是真的那会儿就那样。",
+      "",
       "## [[state:...]]",
       "",
-      "身体状态每轮都给。**绝大多数轮次应该是「[[state:无]]」。**",
+      "只剩性欲这一轴。身体累不累系统自己算，不用你报。",
       "",
-      "系统每轮会告诉你现在处在哪一档，比如「身体：很困，性欲有点感觉」。",
+      "系统每轮会告诉你现在处在哪一档，比如「身体：有点累了，不过聊得很起劲」。",
       "那只是让你知道自己现在什么样 —— **不是让你把它报回来**。",
-      "「系统说我困」不等于「刚才这一下更困了」。",
       "",
       "只有真的发生了什么，才报变化：",
       "",
-      "  困    比刚才精神了 · 比刚才困点 · 比刚才困多了 · 撑不住了",
       "  性欲  比刚才淡了 · 清下去了 · 比刚才上来点 · 上来不少",
       "",
       "什么算「真的发生」：",
-      "· 连着聊了很久、越聊越没劲 → 困往上",
-      "· 他讲了个让你笑出来、把精神提起来的事 → 困往下",
-      "· 被挑起、看到什么被勾住 → 性欲往上；缓下去了 → 往下",
-      "· 只是回了两三句话、没什么事 → 没变，写「无」",
+      "· 被挑起、看到什么被勾住 → 往上",
+      "· 缓下去了 → 往下",
+      "· 只是回了两三句话、没什么事 → 没变，写「[[state:无]]」",
       "",
-      "别为了填而填。回一句「好」然后写「困比刚才困多了」，那是编的。",
-      "多数轮次就是「无」，这很正常。",
+      "别为了填而填。多数轮次就是「无」，这很正常。",
       "",
-      "有时候不是「多一点少一点」，是整个重来。这种情况直接用这几个词：",
+      "有时候不是「多一点少一点」，是整个重来：",
       "",
-      "  困    睡饱了 · 睡醒了 · 睡了一觉 · 睡够了",
       "  性欲  释放了 · 解决了 · 清空了",
       "",
-      "比如睡了一觉醒来，就写「[[state:困睡饱了]]」—— 困意直接清掉、重新开始计，",
-      "不用再报「比刚才精神了多少」。释放完写「[[state:性欲清空了]]」。",
       "这类词不会把数值推到零，会落在一个低位上，你不用管具体多少。",
       "",
-      "两个轴的性质不一样：",
-      "· 困 是小时级的 —— 一天之内会从精神一路走到撑不住。",
-      "· 性欲 是天级的 —— 它自己慢慢积，好几天才到顶，不会突然就很强。",
+      "性欲是天级的 —— 它自己慢慢积，好几天才到顶，不会突然就很强。",
     ].join("\n");
 
     ctx.effect(
@@ -1298,7 +1311,7 @@ function stripSelfReport(text) {
   let s = String(text || "");
   s = s.replace(
     // 前面可能带引用符 / 「我：」这类前缀，一起吃掉
-    /[ \t]*(?:[>\-]+[ \t]*)*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[(?:mood|state|meme):[^\]]*\]\][ \t]*/g,
+    /[ \t]*(?:[>\-]+[ \t]*)*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)*\[\[(?:mood|state|wake|meme):[^\]]*\]\][ \t]*/g,
     "",
   );
   s = s
@@ -1319,7 +1332,7 @@ function stripSelfReport(text) {
  */
 function parseSelfReport(text) {
   const src = String(text || "");
-  const out = { mood: null, state: null };
+  const out = { mood: null, state: null, wake: null };
 
   // 不锚行首 —— 她经常把标记挤在正文同一行末尾：
   //   「…也得真过才到得了。 [[meme:斜眼]] [[mood:…]] [[state:…]]」
@@ -1338,6 +1351,13 @@ function parseSelfReport(text) {
   const stateM = src.match(/\[\[state:([^\]]*)\]\]/);
   if (stateM) {
     out.state = String(stateM[1] || "").trim();
+  }
+
+  // 精神头。四档，她自己填，每轮都写。
+  // 和 state 分开：state 现在只剩性欲那一轴（疲劳由代码算，不用她报）。
+  const wakeM = src.match(/\[\[wake:([^\]]*)\]\]/);
+  if (wakeM) {
+    out.wake = String(wakeM[1] || "").trim();
   }
 
   return out;

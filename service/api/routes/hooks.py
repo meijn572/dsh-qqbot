@@ -214,9 +214,14 @@ def turn_end(store, lock, gate, embedder, body: dict) -> dict:
         # 身体轴：把这轮的 [[state:...]] 折进数值。
         # 基线漂移在 store.apply_body 里先算，再叠她报的增量。
         state_text = str(body.get("state_text") or "").strip()
-        if state_text:
+        wake_text = str(body.get("wake_text") or "").strip()
+        # 2026-11-26：不再要求 state_text 非空才跑 apply_body。
+        # 疲劳靠时间漂、精神头靠半衰落 —— 她这轮什么都没报，
+        # 数值也该跟着时间走。以前只在 state_text 非空时才更新，
+        # 于是没报的轮次全冻住。
+        if state_text or wake_text:
             try:
-                got = store.apply_body(state_text)
+                got = store.apply_body(state_text, wake_text=wake_text)
                 before = got.get("before") or {}
                 # 记到这条 L0 上 —— 面板现在把身体变动直接显示在那一轮原话下面，
                 # 不再单独列一张变动表（脱离那一轮看不出这句话干了什么）。
@@ -232,6 +237,10 @@ def turn_end(store, lock, gate, embedder, body: dict) -> dict:
                     "fatigue": round(got.get("fatigue") or 0, 3),
                     "fatigue_before": round(float(before.get("fatigue") or 0), 3),
                     "level": got.get("level"),
+                    "wake": round(got.get("wake") or 0, 3),
+                    "wake_before": round(float(before.get("wake") or 0), 3),
+                    "wake_level": got.get("wake_level"),
+                    "slept": got.get("slept"),
                     "libido": round(got.get("arousal_d") or 0, 3),
                     "libido_before": round(float(before.get("arousal_d") or 0), 3),
                     "libido_level": got.get("libido_level"),

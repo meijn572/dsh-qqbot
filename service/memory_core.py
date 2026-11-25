@@ -376,7 +376,11 @@ class MemoryStore:
                        ("game_plays", "INTEGER DEFAULT 0"),
                        ("chat_since_wake", "INTEGER DEFAULT 0"),
                        ("interaction_count", "REAL DEFAULT 0"),
-                       ("activity_ts", "REAL DEFAULT 0")]),
+                       ("activity_ts", "REAL DEFAULT 0"),
+                       # 精神头：她自己填的四档，衰减很快（半衰 4 分钟）。
+                       # 和 fatigue 分开两条轴 —— 兴奋压不住账本，只是盖住。
+                       ("wake", "REAL DEFAULT 0.5"),
+                       ("wake_ts", "REAL DEFAULT 0")]),
             ("activity_log", [("thought", "TEXT DEFAULT ''"),
                               ("summary", "TEXT DEFAULT ''"),
                               ("insight", "TEXT DEFAULT ''"),
@@ -1842,8 +1846,12 @@ class MemoryStore:
             "arousal": float(row["arousal"] or 0.5),
             "chat_since_wake": int(row["chat_since_wake"] or 0),
             "interaction_count": float(row["interaction_count"] or 0.0),
-            # 身体轴：困倦 / 欲望，0~1。代码算基线，她报增量。
+            # 身体轴：疲劳 / 精神头 / 性欲。
+            # 疲劳代码算（只按时间），精神头她自己填，性欲她也报增量。
             "fatigue": float(row["fatigue"] or 0.0),
+            "wake": float(row["wake"] or 0.5) if "wake" in row.keys() else 0.5,
+            "wake_ts": float(row["wake_ts"] or 0.0)
+            if "wake_ts" in row.keys() else 0.0,
             "arousal_d": float(row["arousal_d"] or 0.0),
             "body_ts": float(row["body_ts"] or 0.0),
             "body_report_ts": float(row["body_report_ts"] or 0.0),
@@ -2073,7 +2081,8 @@ class MemoryStore:
         )
         return self.get_relationship()
 
-    def apply_body(self, state_text: str = "", now: float | None = None) -> dict:
+    def apply_body(self, state_text: str = "", now: float | None = None,
+                   wake_text: str = "") -> dict:
         """把这轮的 [[state:...]] 折进身体数值，返回新的三项。
 
         顺序很重要：先算基线漂移，再叠她报的增量。
@@ -2085,73 +2094,96 @@ class MemoryStore:
         now = float(now if now is not None else time.time())
         cur = self.get_state()
         fatigue = float(cur.get("fatigue") or 0.0)
+        wake = float(cur.get("wake") or 0.5)
         arousal = float(cur.get("arousal_d") or 0.0)
         last = float(cur.get("body_ts") or 0.0)
-
+        last_wake = float(cur.get("wake_ts") or 0.0)
         last_report = float(cur.get("body_report_ts") or 0.0)
-        # 上次各轴的档位，用来判断「还是同一档吗」。
-        # 同一档重复报只轻微推动 —— 她连说十次「有点困」不该等于「撑不住」。
-        try:
-            prev_levels = json.loads(cur.get("body_levels") or "{}")
-            if not isinstance(prev_levels, dict):
-                prev_levels = {}
-        except Exception:  # noqa: BLE001
-            prev_levels = {}
 
-        # 两条轴的漂移速度差两个数量级：
-        #   困倦  小时级，16 小时从 0 到撑不住
-        #   性欲  天级，十天左右才到「挺明显」
-        before_f = float(cur.get("fatigue") or 0.0)
-        before_a = float(cur.get("arousal_d") or 0.0)
+        before_f = fatigue
+        before_w = wake
+        before_a = arousal
 
-        fatigue = _body.drift(fatigue, last, now)
+        # ---- 疲劳：只按时间。静默够久就当睡了一觉 ----
+        # 这是唯一能让疲劳下降的路径。她报「困」不再影响它 ——
+        # 以前「聊爽了」会直接扣困意，等于电表倒转。
+        slept = bool(last and (now - last) / 3600 >= _body.SLEEP_GAP_HOURS)
+        fatigue = _body.drift(fatigue, last, now, slept=slept)
+
+        # ---- 精神头：先按半衰回落，她这轮写了就覆盖 ----
+        wake = _body.decay_wake(wake, last_wake, now)
+        # 她这轮填了精神头就覆盖。插件把 [[wake:很兴奋]] 单独传过来；
+        # 从 state_text 里找是兼容老调用方（桥接直接打 /hook/turn-end 时）。
+        reported = str(wake_text or "")
+        if not reported:
+            import re as _re
+            m2 = _re.search(r"wake\s*[:：]\s*([^,，\]]+)", str(state_text or ""), _re.I)
+            reported = m2.group(1) if m2 else ""
+        wake_filled = False
+        if reported:
+            v = _body.wake_value(reported.strip())
+            if v is not None:
+                wake = v
+                wake_filled = True
+
+        # ---- 性欲：漂移 + 她报的增量（唯一还需要报数值的轴）----
         arousal = _body.drift_libido(arousal, last, now)
-        fatigue, arousal, seen, reset = _body.apply_state_text(
-            fatigue, arousal, state_text,
-            last_report=last_report, now=now, prev_levels=prev_levels)
+        arousal, seen, reset = _body.apply_state_text(arousal, state_text)
 
         self.conn.execute(
-            "UPDATE state SET fatigue=?, arousal_d=?, body_ts=?, body_report_ts=?, "
-            "body_levels=? WHERE id=1",
-            (fatigue, arousal, now, now if seen else last_report,
-             json.dumps(prev_levels, ensure_ascii=False)),
+            "UPDATE state SET fatigue=?, wake=?, wake_ts=?, arousal_d=?, "
+            "body_ts=?, body_report_ts=? WHERE id=1",
+            (fatigue, wake,
+             now if wake_filled else last_wake,
+             arousal, now, now if seen else last_report),
         )
         self.conn.commit()
         return {
             "fatigue": fatigue,
+            "wake": wake,
             "arousal_d": arousal,
             "body_ts": now,
+            "slept": slept,
             "seen": seen,
             "reset": sorted(reset),
             "level": _body.fatigue_level(fatigue),
+            "wake_level": _body.wake_level(wake),
             "libido_level": _body.libido_level(arousal),
             # 变化前后，面板要显示「0.45 → 0.51」这种
-            "before": {"fatigue": before_f, "arousal_d": before_a},
+            "before": {"fatigue": before_f, "wake": before_w,
+                       "arousal_d": before_a},
         }
 
-    def set_body(self, fatigue=None, libido=None, now: float | None = None) -> dict:
+    def set_body(self, fatigue=None, libido=None, wake=None,
+                 now: float | None = None) -> dict:
         """把身体数值直接设成指定值。面板手动调节用。
 
         和 apply_body 的区别：那个是「按增量漂移+叠加」，这个是覆盖。
-        手动调完把 body_ts 挪到现在，否则下一次读取会立刻又往上漂一段，
+        手动调完把时间戳挪到现在，否则下一次读取会立刻又漂一段，
         看起来像没生效。
         """
         now = float(now if now is not None else time.time())
         cur = self.get_state()
         f = float(cur.get("fatigue") or 0.0) if fatigue is None else float(fatigue)
         a = float(cur.get("arousal_d") or 0.0) if libido is None else float(libido)
+        w = float(cur.get("wake") or 0.5) if wake is None else float(wake)
         f = max(0.0, min(1.0, f))
         a = max(0.0, min(1.0, a))
+        w = max(0.0, min(1.0, w))
         import body_state as _body
         self.conn.execute(
-            "UPDATE state SET fatigue=?, arousal_d=?, body_ts=? WHERE id=1",
-            (f, a, now),
+            "UPDATE state SET fatigue=?, wake=?, wake_ts=?, arousal_d=?, body_ts=? "
+            "WHERE id=1",
+            (f, w, now if wake is not None else float(cur.get("wake_ts") or 0.0),
+             a, now),
         )
         self.conn.commit()
         return {
             "fatigue": f,
+            "wake": w,
             "arousal_d": a,
             "fatigue_level": _body.fatigue_level(f),
+            "wake_level": _body.wake_level(w),
             "libido_level": _body.libido_level(a),
         }
 
@@ -2165,19 +2197,32 @@ class MemoryStore:
         0.00→0.00 这种噪音。
         """
         before = got.get("before") or {}
-        # 她报「无」= 这一轮她没让自己的身体变，那就不该在面板上多一行。
-        # 之前还会因为时间漂移算出 0.256→0.26 这种差值，配上「无」看着莫名其妙。
         text = str(body_text or "").strip()
         if not text or text in ("无", "没变", "不变"):
             return
         delta: dict[str, Any] = {}
-        f_after = float(got.get("fatigue") or 0)
-        f_before = float(before.get("fatigue") or 0)
-        if abs(f_after - f_before) > 0.004:
+
+        # 疲劳：只在「她说了睡了、疲劳归位」时记。
+        # 2026-11-26 改：以前疲劳也跟着她报的增量变，所以每轮都能记。
+        # 现在疲劳只按时间涨 —— 每轮都在变，全记下来就是噪音。
+        # 时间的事归时间，不该挂在她的某一句话下面。
+        if got.get("slept"):
             delta["fatigue"] = {
-                "before": round(f_before, 3), "after": round(f_after, 3),
+                "before": round(float(before.get("fatigue") or 0), 3),
+                "after": round(float(got.get("fatigue") or 0), 3),
                 "level": str(got.get("level") or ""),
+                "why": "睡了一觉",
             }
+
+        # 精神头：她填的就记 —— 这是她这一句真的改变了的东西
+        w_after = float(got.get("wake") or 0)
+        w_before = float(before.get("wake") or 0)
+        if abs(w_after - w_before) > 0.004:
+            delta["wake"] = {
+                "before": round(w_before, 3), "after": round(w_after, 3),
+                "level": str(got.get("wake_level") or ""),
+            }
+
         a_after = float(got.get("arousal_d") or 0)
         a_before = float(before.get("arousal_d") or 0)
         if abs(a_after - a_before) > 0.004:

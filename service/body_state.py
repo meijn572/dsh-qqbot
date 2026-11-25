@@ -1,27 +1,139 @@
-"""身体轴：困倦 + 欲望。
+"""身体三轴：疲劳 / 精神头 / 性欲。
 
-两条来源：
-  基线漂移   时间在走，每小时涨一点。代码算，因为模型看不到累积。
-  她报的增量  [[state:困比刚才更困一点]]。只有她知道刚聊了什么、看到了什么。
+## 分工
 
-关键：她报的是「跟刚才比」，不是「我现在是什么程度」。
-  连报「差不多」不该有变化；说「更困了」才真的往上走。
+    疲劳 fatigue    代码算。时间在走 + 睡觉。她不用报。
+    精神头 wake     她自己填四档。衰减很快。
+    性欲 arousal    代码按时间积，她只报增量。
+
+## 为什么疲劳不让她报
+
+以前有 15 个增量词（「比刚才困点」「困多了」…），但她没有尺子：
+不知道一格是多大，就干脆不写「无」。实测 1,801 条 L0 里只有 41 条带变动。
+
+而且那样写会「电表倒转」：聊兴奋了直接扣疲劳值。她说得很准——
+疲劳不会因为兴奋就降低，只是暂时压下去了。
+
+现在疲劳只有代码算，兴奋表现在 wake 上，压盖不了账本。
+
+## 为什么 wake 衰减这么快（半衰 4 分钟）
+
+它是「当下这一刻的劲头」，不是一段持续的状态。10 分钟就落回平常。
+所以实质上：她这轮写了什么，这轮就是什么；没写就是平常。
+
+详见 docs/current/body-state.md。
 """
 
 from __future__ import annotations
 
-# 她报的是增量 ——「比刚才更困一点」，不是「我现在有点困」。
-# 值是「这次比上次多/少多少」，直接加到累积上。
-DELTA_FATIGUE = {
-    "精神了": -0.06, "精神点": -0.06, "好点": -0.06, "清醒点": -0.06,
-    "差不多": 0.0, "没变": 0.0, "还行": 0.0, "一样": 0.0,
-    "困点": 0.06, "更困": 0.06, "困了": 0.06,
-    "困多": 0.12, "困很": 0.12,
-    "撑不住": 0.18, "顶不住": 0.18,
-}
+# ---------------------------------------------------------------------------
+# 疲劳：只按时间
+# ---------------------------------------------------------------------------
 
-# 性欲。她自己身体的，不是对他某句话的反应 —— 那个是情绪。
-# 这里的增量是「刚刚发生了什么让它变了多少」。
+# 醒着每小时涨这么多。0.055 → 醒 14.5 小时从 0.10 走到 0.90。
+# 实测：一天走完一整条线，早上低、深夜高，25 天里 12 天没到顶。
+FATIGUE_PER_HOUR = 0.055
+
+# 静默超过这么久，当作睡了一觉。
+# 为什么是 3 不是 6：实测静默 ≥3 小时共 40 次，33 次是夜里/早上的觉；
+# 设 6 小时一次都触发不了（她凌晨三四点还在说话、八点又醒）。
+SLEEP_GAP_HOURS = 3.0
+
+# 醒来不是满血，留一点余量。
+SLEEP_RESET_TO = 0.10
+
+# 疲劳四档。边界按真实回放定：白天 98% 落在低两档，凌晨 57% 在高两档。
+FATIGUE_BANDS = (
+    (0.40, "不累"),
+    (0.73, "正常"),
+    (0.90, "有点累了"),
+    (1.01, "快撑不住了"),
+)
+
+
+def fatigue_level(value: float) -> str:
+    """数值反查档位。注入时给这个词，不给数字。"""
+    for cut, name in FATIGUE_BANDS:
+        if float(value) < cut:
+            return name
+    return FATIGUE_BANDS[-1][1]
+
+
+def drift(fatigue: float, last_ts: float, now: float,
+          *, slept: bool = False) -> float:
+    """按经过的时间把疲劳推上去；静默够久就当睡了一觉。
+
+    last_ts=0 是「第一次」—— 用 8 小时当起点：一个刚醒的人本来就接近 0。
+
+    slept=True 时直接归到 SLEEP_RESET_TO —— 这是唯一能让疲劳下降的路径。
+    """
+    if slept:
+        return SLEEP_RESET_TO
+    if last_ts <= 0:
+        last_ts = now - 8 * 3600
+    hours = max(0.0, (now - last_ts) / 3600.0)
+    return _clamp(fatigue + hours * FATIGUE_PER_HOUR)
+
+
+# ---------------------------------------------------------------------------
+# 精神头：她自己填，衰减很快
+# ---------------------------------------------------------------------------
+
+# 四档。默认是「平常」（0.50）—— 有劲是偏高的状态，不该当基准。
+WAKE_LEVELS = {
+    "无聊": 0.20,
+    "平常": 0.50,
+    "有点兴奋": 0.70,
+    "很兴奋": 0.90,
+}
+WAKE_DEFAULT = "平常"
+WAKE_DEFAULT_VALUE = WAKE_LEVELS[WAKE_DEFAULT]
+
+WAKE_BANDS = (
+    (0.35, "无聊"),
+    (0.60, "平常"),
+    (0.78, "有点兴奋"),
+    (1.01, "很兴奋"),
+)
+
+# 半衰 4 分钟。从「很兴奋」0.90 向平常回落：
+#   3分=0.74  5分=0.67  10分=0.57  15分=0.53
+# 10 分钟一定落进平常档 —— 上一条消息的兴奋带不到下一条。
+WAKE_HALF_LIFE_MIN = 4.0
+
+
+def wake_level(value: float) -> str:
+    """数值反查档位。"""
+    for cut, name in WAKE_BANDS:
+        if float(value) < cut:
+            return name
+    return WAKE_BANDS[-1][1]
+
+
+def wake_value(name: str) -> float | None:
+    """档位名 → 数值。认不出返回 None（调用方跳过，不报错）。"""
+    v = WAKE_LEVELS.get(str(name or "").strip())
+    return v
+
+
+def decay_wake(wake: float, last_ts: float, now: float) -> float:
+    """按经过的时间让精神头向「平常」回落。
+
+    半衰 4 分钟。last_ts=0（从没填过）直接给默认值。
+    """
+    if last_ts <= 0:
+        return WAKE_DEFAULT_VALUE
+    minutes = max(0.0, (now - last_ts) / 60.0)
+    if minutes <= 0:
+        return _clamp(wake)
+    ratio = 0.5 ** (minutes / WAKE_HALF_LIFE_MIN)
+    return _clamp(WAKE_DEFAULT_VALUE + (float(wake) - WAKE_DEFAULT_VALUE) * ratio)
+
+
+# ---------------------------------------------------------------------------
+# 性欲：代码按时间积，她只报增量（唯一还需要她报数值的轴）
+# ---------------------------------------------------------------------------
+
 DELTA_LIBIDO = {
     "淡了": -0.10, "下去": -0.10, "没了": -0.10, "清了": -0.20,
     "差不多": 0.0, "没变": 0.0, "还行": 0.0,
@@ -29,245 +141,20 @@ DELTA_LIBIDO = {
     "明显": 0.12, "上来不少": 0.12,
 }
 
-# 「整个重来」类：不是变化量，是把这一轴直接拨回低位。
-# 这些事不适用增量模型 —— 睡一觉醒来不该是「比刚才精神了 0.06」。
-#
-# 目标值不是 0：刚醒也不是满血，留一点余量更接近真实。
-# 释放完同理，留一点点底，不是彻底空。
-RESET_FATIGUE = {
-    "睡饱了": 0.08, "睡醒了": 0.10, "睡了一觉": 0.12,
-    "睡够了": 0.08, "刚睡醒": 0.12, "睡回来了": 0.12,
-}
+# 「整个重来」类：把这一轴拨回低位。
 RESET_LIBIDO = {
     "释放了": 0.03, "解决了": 0.03, "清空了": 0.02,
     "泄了": 0.03, "做完了": 0.04, "弄完了": 0.04,
 }
 
-# 单次增量的上限。一句「撑不住」不该把累积拉满，
-# 一句「精神了」也不该把 20 小时的账抹平。
-MAX_STEP = 0.20
-
-# 基线漂移速度：醒着每小时涨这么多。
-# 0.055 对应「16 小时从 0 爬到 0.88」—— 对上一个凌晨两点睡、十一点起的人，
-# 到晚上十一点左右正好「很困」。
-FATIGUE_PER_HOUR = 0.055
-
 # 性欲漂移慢得多：小时级不动，天级才看出来。
-# 0.004/小时 ≈ 0.1/天，十天左右从 0 到顶。
-# 而且带饱和：越高涨得越慢 —— 一天一两次和一周一次，体感差别很大，
-# 线性漂移表达不出来。
+# 0.004/小时 ≈ 0.1/天，十天左右从 0 到顶。带饱和。
 LIBIDO_PER_HOUR = 0.004
 LIBIDO_CAP = 0.98
 
-# 生理上限：到这里就不再听「精神了」
-HARD_CAP = 0.95
+# 单次增量的上限。一句「上来不少」不该把累积拉满。
+MAX_STEP = 0.20
 
-
-def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
-    return max(lo, min(hi, float(v)))
-
-
-def drift(fatigue: float, last_ts: float, now: float) -> float:
-    """按经过的时间把基线推上去。
-
-    last_ts=0 是「第一次」—— 不能直接返回，否则永远不漂。
-    用 8 小时当起点：一个刚醒的人本来就接近 0。
-    """
-    if last_ts <= 0:
-        last_ts = now - 8 * 3600
-    hours = max(0.0, (now - last_ts) / 3600.0)
-    return _clamp(fatigue + hours * FATIGUE_PER_HOUR)
-
-
-def drift_libido(libido: float, last_ts: float, now: float) -> float:
-    """性欲随时间涨，但越接近顶越慢。
-
-    和困倦一样，last_ts=0 时按「一天前」算 —— 不然第一次永远不漂。
-
-    饱和公式：每小时增量 = BASE * (1 - v/CAP)
-    从 0 起，t 小时后 v = CAP * (1 - e^(-BASE*t/CAP))
-    十天到 0.63，二十天到 0.86 —— 这个节奏符合体感。
-    """
-    if last_ts <= 0:
-        last_ts = now - 24 * 3600
-    hours = max(0.0, (now - last_ts) / 3600.0)
-    if hours <= 0:
-        return _clamp(libido)
-    v = float(libido)
-    # 分步积分，避免大时间跨度时饱和算不准
-    step = 1.0
-    remain = hours
-    while remain > 0:
-        h = min(step, remain)
-        v += LIBIDO_PER_HOUR * max(0.0, 1.0 - v / LIBIDO_CAP) * h
-        remain -= h
-    return _clamp(v, 0.0, LIBIDO_CAP)
-
-
-def _match(axis: str, value: str) -> tuple[str, float]:
-    """把「比刚才更困一点」这类话，压成 (规范key, 增量)。
-
-    认不出就返回 ("", 0.0)，调用方跳过。
-    """
-    v = str(value or "").strip()
-    if not v:
-        return "", 0.0
-
-    table = DELTA_FATIGUE if axis == "困" else DELTA_LIBIDO
-
-    if v in table:
-        return v, table[v]
-
-    # 按关键字猜 —— 从强到弱找
-    order = (["撑不住", "顶不住", "困多", "困很", "更困", "困点", "困了",
-              "精神了", "精神点", "好点", "清醒点",
-              "差不多", "没变", "还行", "一样"]
-             if axis == "困" else
-             ["上来不少", "明显", "上来", "有点",
-              "淡了", "下去", "没了", "差不多", "没变", "还行"])
-    for key in order:
-        if key in v:
-            return key, table.get(key, 0.0)
-    return "", 0.0
-
-
-def _match_reset(axis: str, value: str) -> str:
-    """命中重置词返回规范 key，否则返回空串。"""
-    table = RESET_FATIGUE if axis == "困" else RESET_LIBIDO
-    v = str(value or "").strip()
-    if v in table:
-        return v
-    # 「已经睡饱了」「刚释放了」这类带前缀的说法
-    for key in table:
-        if key in v:
-            return key
-    return ""
-
-
-def apply_state_text(fatigue: float, arousal: float, raw: str,
-                     **_ignored) -> tuple[float, float, list[str], set[str]]:
-    """把 [[state:困比刚才更困了,欲有点上来]] 折进数值。
-
-    她报的是增量，所以直接累加。不需要参照上一轮报了什么 ——
-    「跟刚才比」这个「刚才」是她的感觉，不是我记录的绝对值。
-
-    认不出的项跳过，不报错：她可能写了别的词，不该因此丢整条。
-    """
-    seen: list[str] = []
-    reset: set[str] = set()
-    if not raw:
-        return fatigue, arousal, seen, reset
-
-    # 整条只是「无 / 差不多 / 没变」= 明确说没变化，两个轴都不动。
-    # 她常写 [[state:差不多]]（不带轴名）—— 协议里两个轴都列了这个词。
-    bare = str(raw).strip().strip("，,。 ")
-    if bare in ("无", "差不多", "没变", "一样", "没变化", "无变化"):
-        return fatigue, arousal, seen, reset
-
-    for piece in str(raw).replace("，", ",").split(","):
-        item = piece.strip()
-        if not item:
-            continue
-        # 「困:更困了」「困 更困了」「困更困了」都认
-        for sep in (":", "：", " "):
-            if sep in item:
-                axis, _, value = item.partition(sep)
-                item = f"{axis.strip()}{value.strip()}"
-                break
-
-        # 轴名有两种写法：协议里是「性欲」，她可能简写成「欲」。
-        # 也允许整个不带轴名（[[state:上来不少]]）—— 测下来她经常这么写，
-        # 而这些词本身已经能判断属于哪个轴。
-        matched_axis = None
-        for axis_name, prefixes, is_fatigue in (
-            ("困", ("困",), True),
-            ("欲", ("性欲", "欲"), False),
-        ):
-            hit = next((p for p in prefixes if item.startswith(p)), None)
-            if not hit:
-                continue
-            matched_axis = (axis_name, item[len(hit):].strip(), is_fatigue)
-            break
-        if matched_axis is None:
-            # 没轴名：先看能不能整条当重置词/增量词认出来
-            for axis_name, is_fatigue in (("困", True), ("欲", False)):
-                value = item
-                if _match_reset(axis_name, value) or _match(axis_name, value)[0]:
-                    matched_axis = (axis_name, value, is_fatigue)
-                    break
-        if matched_axis is None:
-            continue
-        axis_name, value, is_fatigue = matched_axis
-
-        # 先看是不是「整个重来」的词
-        reset_key = _match_reset(axis_name, value)
-        if reset_key:
-            table = RESET_FATIGUE if is_fatigue else RESET_LIBIDO
-            target = table[reset_key]
-            # 只往下拨：本来就更低的不要抬起来
-            if is_fatigue:
-                fatigue = min(fatigue, _clamp(target))
-            else:
-                arousal = min(arousal, _clamp(target))
-            reset.add(axis_name)
-            seen.append(f"{axis_name}{reset_key}")
-            continue
-
-        key, delta = _match(axis_name, value)
-        if not key:
-            # 「困点」这种：轴名被剥掉后只剩「点」，但整条「困点」是表里的词
-            key2, delta2 = _match(axis_name, item)
-            if key2:
-                key, delta = key2, delta2
-        if not key:
-            continue
-
-        delta = max(-MAX_STEP, min(MAX_STEP, delta))
-
-        if is_fatigue:
-            cur = fatigue
-            # 生理上限之上不许再降 —— 硬门槛，不是感觉
-            if cur > HARD_CAP and delta < 0:
-                continue
-            fatigue = _clamp(cur + delta)
-        else:
-            arousal = _clamp(arousal + delta)
-
-        seen.append(f"{axis_name}{key}")
-
-    return fatigue, arousal, seen, reset
-
-
-# 困倦档位。五档，和协议里那五个增量词一一对应：
-#   精神（↔ 比刚才精神了） / 还行（↔ 差不多） / 有点困（↔ 比刚才困点）
-#   很困（↔ 比刚才困多了） / 撑不住（↔ 撑不住）
-# 两边共用一个词根，她不用在脑子里换算。
-FATIGUE_BANDS = (
-    (0.15, "精神很好"),
-    (0.35, "还行"),
-    (0.55, "有点困"),
-    (0.75, "很困"),
-    (0.90, "困得有点睁不开眼"),
-    (1.01, "撑不住了"),
-)
-
-
-def fatigue_level(value: float) -> str:
-    """数值反查档位。注入时给这个词，不给数字。"""
-    for cut, name in FATIGUE_BANDS:
-        if value < cut:
-            return name
-    return FATIGUE_BANDS[-1][1]
-
-
-# 性欲的档位。
-# 它跨 0~0.98、走十几天，档太少表达不出中间那段的差别
-# （原来 0.15 和 0.68 都叫「挺明显」）。
-# 分七档，按「身体的反应」写，不按数值写 ——
-# 她读到的是「有点想了」，不是一个百分比。
-# 性欲档位。和协议的增量词共用词根：
-#   没什么（↔ 淡了 / 清下去了） / 有点感觉（↔ 比刚才上来点）
-#   上来了 / 很想要（↔ 上来不少） / 忍得很难受 / 压不住了
 LIBIDO_BANDS = (
     (0.08, "没什么"),
     (0.20, "不刺激就没感觉"),
@@ -282,25 +169,182 @@ LIBIDO_BANDS = (
 def libido_level(value: float) -> str:
     """数值反查档位。"""
     for cut, name in LIBIDO_BANDS:
-        if value < cut:
+        if float(value) < cut:
             return name
     return LIBIDO_BANDS[-1][1]
 
 
-def describe(fatigue: float, arousal: float) -> str:
-    """拼给模型看的那一行：她现在的**状态**。只给档位，不给数字。
+def drift_libido(libido: float, last_ts: float, now: float) -> float:
+    """性欲随时间涨，但越接近顶越慢。
 
-    这一行和协议里要她报的增量词不是一回事 ——
-    这里说「现在在第几档」，协议要的是「往哪边动了」。
-    硬做成同一套词会让两件事糊在一起。
-
-    原来还带「醒了 N 小时」，但那个值算的是「上次说话到现在」，
-    不是醒来多久 —— 说假话比不说更糟，先删掉。
+    饱和公式：每小时增量 = BASE * (1 - v/CAP)
+    从 0 起，十天到 0.63、二十天到 0.86 —— 这个节奏符合体感。
     """
-    bits = [fatigue_level(fatigue)]
+    if last_ts <= 0:
+        last_ts = now - 24 * 3600
+    hours = max(0.0, (now - last_ts) / 3600.0)
+    if hours <= 0:
+        return _clamp(libido, 0.0, LIBIDO_CAP)
+    v = float(libido)
+    step = 1.0
+    remain = hours
+    while remain > 0:
+        h = min(step, remain)
+        v += LIBIDO_PER_HOUR * max(0.0, 1.0 - v / LIBIDO_CAP) * h
+        remain -= h
+    return _clamp(v, 0.0, LIBIDO_CAP)
+
+
+# ---------------------------------------------------------------------------
+# 解析她报的 [[state:...]]
+# ---------------------------------------------------------------------------
+
+def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
+    return max(lo, min(hi, float(v)))
+
+
+def _match_libido(value: str) -> tuple[str, float]:
+    """把「比刚才上来点」压成 (规范key, 增量)。认不出返回 ("", 0.0)。"""
+    v = str(value or "").strip()
+    if not v:
+        return "", 0.0
+    if v in DELTA_LIBIDO:
+        return v, DELTA_LIBIDO[v]
+    for key in ("上来不少", "明显", "上来", "有点",
+                "淡了", "下去", "没了", "差不多", "没变", "还行"):
+        if key in v:
+            return key, DELTA_LIBIDO.get(key, 0.0)
+    return "", 0.0
+
+
+def _match_libido_reset(value: str) -> str:
+    """命中性欲重置词返回规范 key，否则空串。"""
+    v = str(value or "").strip()
+    if v in RESET_LIBIDO:
+        return v
+    for key in RESET_LIBIDO:
+        if key in v:
+            return key
+    return ""
+
+
+def apply_state_text(arousal: float, raw: str, **_) -> tuple[float, list[str], set[str]]:
+    """把 [[state:性欲比刚才上来点]] 折进数值。
+
+    2026-11-26 改：只处理性欲。疲劳不再由她报 —— 那会让「聊爽了扣困意」
+    变成数据结构上可能的事，而这正是要避免的。
+
+    返回 (新 arousal, 认出来的词, 哪些轴被重置了)。
+
+    认不出的项跳过，不报错：她可能写了别的词，不该因此丢整条。
+    """
+    seen: list[str] = []
+    reset: set[str] = set()
+    a = _clamp(arousal)
+    if not raw:
+        return a, seen, reset
+
+    bare = str(raw).strip().strip("，,。 ")
+    if bare in ("无", "差不多", "没变", "一样", "没变化", "无变化"):
+        return a, seen, reset
+
+    for piece in str(raw).replace("，", ",").split(","):
+        item = piece.strip()
+        if not item:
+            continue
+        # 「性欲:上来点」「性欲 上来点」「性欲上来点」都认
+        for sep in (":", "：", " "):
+            if sep in item:
+                axis, _, value = item.partition(sep)
+                item = f"{axis.strip()}{value.strip()}"
+                break
+
+        # 剥轴名。带「困」的整条跳过 —— 疲劳不再由她报。
+        if item.startswith("困"):
+            continue
+        value = item
+        for prefix in ("性欲", "欲"):
+            if item.startswith(prefix):
+                value = item[len(prefix):].strip()
+                break
+
+        # 重置优先
+        reset_key = _match_libido_reset(value)
+        if reset_key:
+            a = min(a, _clamp(RESET_LIBIDO[reset_key]))
+            reset.add("欲")
+            seen.append(f"欲{reset_key}")
+            continue
+
+        key, delta = _match_libido(value)
+        if not key and value != item:
+            key, delta = _match_libido(item)
+        if not key:
+            continue
+        a = _clamp(a + max(-MAX_STEP, min(MAX_STEP, delta)))
+        seen.append(f"欲{key}")
+
+    return a, seen, reset
+
+
+# ---------------------------------------------------------------------------
+# 注入：查表，一句话
+# ---------------------------------------------------------------------------
+
+# 疲劳四档 × 精神头四档 = 16 格。
+#
+# 三条原则（写在文档里，这里只重复最要紧的一条）：
+#   **每格是一句话，不是两个短语拼起来。**
+#     坏  「累 / 很兴奋」
+#     好  「有点累了，不过聊得很起劲，一时没感觉到」
+#   并列两个形容词，模型读到的还是一对矛盾；写成一句话，
+#   矛盾就被消解成了一件具体的事。
+#
+# 为了一张表填空而说"×× 但 ××"是错的：如果读起来别扭，
+# 那说明这两档不该这么组合，先改表。
+BODY_TABLE = {
+    ("不累", "无聊"): "闲着没劲，想找人说话",
+    ("不累", "平常"): "闲着，什么事都能接",
+    ("不累", "有点兴奋"): "有点来劲，想聊点长的",
+    ("不累", "很兴奋"): "精神很好，什么都想干",
+
+    ("正常", "无聊"): "没什么事，等他说点什么",
+    ("正常", "平常"): "跟平时一样",
+    ("正常", "有点兴奋"): "聊得有点热",
+    ("正常", "很兴奋"): "聊得正起劲",
+
+    ("有点累了", "无聊"): "有点累了，又没事做，提不起劲",
+    ("有点累了", "平常"): "有点累了，话说得短",
+    ("有点累了", "有点兴奋"): "有点累了，不过聊起来还撑得住",
+    ("有点累了", "很兴奋"): "有点累了，不过聊得很起劲，一时没感觉到",
+
+    ("快撑不住了", "无聊"): "累得什么都不想管",
+    ("快撑不住了", "平常"): "累得只想收",
+    ("快撑不住了", "有点兴奋"): "累得快撑不住了，还想再说两句",
+    ("快撑不住了", "很兴奋"): "很想聊，但实在累得快撑不住了，话都接不上",
+}
+
+
+def describe(fatigue: float, wake: float, arousal: float) -> str:
+    """拼给模型看的那一行。
+
+    只给状态，不给数字 —— 她读到的是「有点累了，不过聊得很起兴」，
+    不是一个 0.62。
+    """
+    f = fatigue_level(fatigue)
+    w = wake_level(wake)
+    body = BODY_TABLE.get((f, w)) or "跟平时一样"
+    text = f"身体：{body}。"
     if arousal >= 0.08:
-        bits.append("性欲" + libido_level(arousal))
-    body = "，".join(bits)
-    # 硬到极限时补一句，否则她可能硬撑着措辞
-    hint = " 真到极限了，话都接不太上，别硬撑。" if fatigue >= 0.90 else ""
-    return f"身体：{body}。{hint}".strip()
+        text += f"性欲{libido_level(arousal)}。"
+    # 硬到极限时补一句**行动建议**。
+    # 不重复描述状态 —— 表里那几格已经说了「话都接不上」，
+    # 再说一遍是浪费，而且会让她以为这是在强调。
+    if fatigue >= 0.90:
+        text += " 别硬撑。"
+    return text.strip()
+
+
+def describe_levels(fatigue: float, wake: float) -> tuple[str, str]:
+    """给面板/接口用的两档名字。"""
+    return fatigue_level(fatigue), wake_level(wake)
