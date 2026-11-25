@@ -221,7 +221,8 @@ def handle_post(handler, path: str, parsed) -> None:
         handler._json(start_qr())
     elif path == "/api/body":
         body = _body(handler)
-        handler._json(set_body(body.get("fatigue"), body.get("libido")))
+        handler._json(set_body(body.get("fatigue"), body.get("libido"),
+                               body.get("wake")))
     elif path == "/api/proactive":
         handler._json(set_proactive(_body(handler)))
     elif path == "/api/style/apply":

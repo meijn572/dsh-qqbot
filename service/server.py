@@ -552,10 +552,12 @@ class Handler(BaseHTTPRequestHandler):
             data = store.set_state(**kwargs)
         # 身体轴：面板手动调节走这里。
         # 和 apply_body 的区别是覆盖而不是累加，且顺带把漂移起点挪到现在。
-        if "fatigue" in body or "libido" in body:
+        if "fatigue" in body or "libido" in body or "wake" in body:
             try:
                 with _lock:
-                    data = store.set_body(body.get("fatigue"), body.get("libido"))
+                    data = store.set_body(body.get("fatigue"),
+                                          body.get("libido"),
+                                          body.get("wake"))
             except Exception as exc:  # noqa: BLE001
                 self._json(500, {"ok": False, "error": str(exc)[:200]})
                 return

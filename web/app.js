@@ -370,9 +370,12 @@ async function load(){
       `<button class="${name===cur?'on':''}" onclick="setBody('${axis}',${v})">${esc(name)}</button>`).join('')+`</div>`;
     let h=`<div class="card"><div class="k">身体</div>
       <div class="grid" style="margin-top:10px">
-        <div><div class="k">困倦</div>
+        <div><div class="k">疲劳</div>
           <div class="v" style="font-size:19px;margin:2px 0 6px">${esc(b.fatigue_level||'—')}</div>
           ${bar(b.fatigue)}${picks('fatigue',FATIGUE,b.fatigue_level)}</div>
+        <div><div class="k">精神头</div>
+          <div class="v" style="font-size:19px;margin:2px 0 6px">${esc(b.wake_level||'—')}</div>
+          ${bar(b.wake)}${picks('wake',WAKE,b.wake_level)}</div>
         <div><div class="k">性欲</div>
           <div class="v" style="font-size:19px;margin:2px 0 6px">${esc(b.libido_level||'—')}</div>
           ${bar(b.libido)}${picks('libido',LIBIDO,b.libido_level)}</div>
