@@ -1041,12 +1041,39 @@ const soft = (key) => {
   // 注入成 user/message 混在对话流里，试了两轮模型都没照做。
   //
   // 内容稳定（只有格式，不随轮次变），放 system 对前缀缓存友好。
-  if (registerSection && config.protocolEnabled) {
-    const QQ_PROTOCOL = [
-      "【QQ 接口约定】",
+  // -------------------------------------------------------------------------
+  // 语言：说话和想事情都用中文
+  // -------------------------------------------------------------------------
+  // 这句原来在 QQ_PROTOCOL 的第一句。复盘 profile 为了省事把协议关了
+  //（「复盘只输出 JSON，发消息格式是噪音」），连带把语言要求也关了 ——
+  // 实测四个复盘的思考中文占比：风格 12% / 画像 40% / 人格 20% / 关系 70%。
+  // 不是随机的，是这一个开关。
+  //
+  // 所以单独成段：复盘不要「怎么发消息」，但「想事情用中文」要有。
+  if (registerSection && config.thinkLangEnabled) {
+    const THINK_LANG = [
+      "【语言】",
       "",
       "说话和想事情都用中文。想的时候用中文，想出来的话就是中文的，",
       "不用再翻一遍 —— 语气不会在翻译里丢掉。",
+    ].join("\n");
+
+    ctx.effect(
+      () => registerSection({
+        name: "dsh-remembers:think-language",
+        // order 大的排后面（实测 review：persona order=5 在 @111，
+        // language order=10 在 @4516 —— 越小越靠前）。
+        // 取 1 让它排在人格和协议之前：语言是理解其他所有段的前提。
+        order: 1,
+        text: () => THINK_LANG,
+      }),
+      "dsh-remembers.thinkLanguageSection()",
+    );
+  }
+
+  if (registerSection && config.protocolEnabled) {
+    const QQ_PROTOCOL = [
+      "【QQ 接口约定】",
       "",
       "这段只管「怎么发」，不管说什么 —— 说什么看你自己。",
       "",

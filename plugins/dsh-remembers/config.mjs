@@ -22,6 +22,7 @@ const ENV = {
   logRequests: ["CMEM_LOG"],
   personaEnabled: ["CMEM_PERSONA"],
   protocolEnabled: ["CMEM_PROTOCOL"],
+  thinkLangEnabled: ["CMEM_THINK_LANG"],
   personaOrder: ["CMEM_PERSONA_ORDER"],
   personaMaxChars: ["CMEM_PERSONA_MAX_CHARS"],
   personaRefreshMs: ["CMEM_PERSONA_REFRESH_MS"],
@@ -101,6 +102,10 @@ export function resolveConfig(input = {}, env = process.env) {
   // 给它们这段是纯噪音。默认跟随 personaEnabled。
   protocolEnabled: toBool(
     value("protocolEnabled"), toBool(value("personaEnabled"), true)),
+  // 「说话和想事情都用中文」这一段是否注册。
+  // 它原来在 QQ_PROTOCOL 里头，复盘关掉协议就一并没了 ——
+  // 于是四个复盘里只有一次碰巧用中文思考。单独一个开关。
+  thinkLangEnabled: toBool(value("thinkLangEnabled"), true),
     // 排序：0 是官方 persona 段的位置，5 让本插件排在它之后、工具指引之前
     personaOrder: toInt(value("personaOrder"), 5, -10000, 10000),
     personaMaxChars: toInt(value("personaMaxChars"), 4000, 200, 16000),
