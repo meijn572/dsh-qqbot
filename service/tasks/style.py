@@ -125,8 +125,12 @@ def run(store, llm, embedder, body: dict) -> dict:
         return {"ok": True, "task": "style", "changed": False,
                 "reason": "too-similar", "seconds": seconds}
 
+    # 顺手记一份「改动了哪几条」，只给面板看，不参与写入。
+    # 风格仍然整段产出 + 人工确认（它影响每一句话，改错了要能整体对比），
+    # 但四个复盘的「改了哪几条」口径统一在这里。
+    changed = _diff_bullets(current, style)
     proposal = {"style": style, "reason": reason, "base": current,
-                "ts": int(now)}
+                "changed": changed, "ts": int(now)}
     if body.get("dry_run"):
         return {"ok": True, "task": "style", "dry_run": True, "changed": True,
                 "ops": {"bullets": len(bullets)}, "preview": style,

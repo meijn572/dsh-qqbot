@@ -76,13 +76,21 @@ def run(store, llm, embedder, body: dict) -> dict:
         store.meta_set(META_LAST_RUN, f"{now:.3f}")
 
     recent_new = str(payload.get("recent") or "").strip()
-    bond_add = payload.get("bond_add")
-    adds = [str(x) for x in bond_add] if isinstance(bond_add, list) else []
     reason = str(payload.get("reason") or "").strip()
 
+    # ops 是新的；bond_add 是旧的写法，转成 add op 继续认
+    bond_ops = payload.get("ops")
+    ops = [dict(x) for x in bond_ops if isinstance(x, dict)] \
+        if isinstance(bond_ops, list) else []
+    legacy = payload.get("bond_add")
+    if isinstance(legacy, list):
+        ops.extend({"op": "add", "text": str(x)} for x in legacy if str(x).strip())
+
     old_recent = str((old.get("recent") or {}).get("text") or "")
-    bond_new, bond_added = store.append_relationship(
-        "bond", adds, dry_run=True)
+    applied = store.apply_relationship_ops(ops, dry_run=True)
+    bond_new = str(applied.get("text") or "")
+    bond_added = int(applied.get("applied") or 0)
+    missed = list(applied.get("missed") or [])
 
     changed_recent = bool(recent_new) and recent_new != old_recent.strip()
     changed_bond = bond_added > 0
@@ -95,17 +103,19 @@ def run(store, llm, embedder, body: dict) -> dict:
         return {"ok": True, "task": "relationship", "dry_run": True, "changed": True,
                 "recent_chars": len(recent_new), "bond_added": bond_added,
                 "reason": reason, "preview_recent": recent_new,
-                "preview_bond": bond_new, "seconds": round(float(result.get("seconds") or 0), 1)}
+                "preview_bond": bond_new, "missed": missed,
+                "seconds": round(float(result.get("seconds") or 0), 1)}
 
     try:
         if changed_recent:
             store.set_relationship_slot("recent", recent_new)
         if changed_bond:
-            store.append_relationship("bond", adds)
+            store.apply_relationship_ops(ops)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"write-failed: {exc}", "task": "relationship"}
 
     return {"ok": True, "task": "relationship", "changed": True,
             "recent_chars": len(recent_new), "bond_added": bond_added,
             "chars_before": len(old_recent), "reason": reason,
+            "missed": missed,
             "seconds": round(float(result.get("seconds") or 0), 1)}

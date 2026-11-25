@@ -1954,6 +1954,115 @@ class MemoryStore:
             self.set_relationship_slot(slot, new_text)
         return new_text, added
 
+    def apply_relationship_ops(self, ops, *, dry_run: bool = False) -> dict:
+        """按 ops 改「我们之间」那一节。返回 {text, applied, missed}。
+
+        支持的 op（和画像 / 人格那两套同名）：
+            add     {"op":"add","text":"2026-11-25 …"}
+            edit    {"op":"edit","from":"原句","text":"改后"}
+            drop    {"op":"drop","from":"原句"}
+            merge   {"op":"merge","from":["旧1","旧2"],"text":"合并后"}
+
+        **点不到原句就跳过，记进 missed，不抛异常** —— 一条对不上不该毁掉整轮。
+
+        为什么不让模型交整段：它会顺手把没提到的旧条目改掉或删掉。
+        给 op 就只能动它引用的那几行。
+        """
+        old = str(self.get_relationship_slot("bond")["text"] or "")
+        lines = [line for line in old.splitlines() if line.strip()]
+        missed: list[str] = []
+        applied = 0
+
+        def find(quote: str) -> int | None:
+            """找原句。先整行比，再剥日期前缀比。都是确定性比较。"""
+            raw = str(quote or "").strip()
+            if not raw:
+                return None
+            target = raw if raw.startswith("- ") else "- " + raw
+            for k, line in enumerate(lines):
+                if line.strip() == target:
+                    return k
+            key = _bond_key(target)
+            for k, line in enumerate(lines):
+                if _bond_key(line) == key:
+                    return k
+            return None
+
+        def date_prefix(line: str) -> str:
+            """取「- 2026-11-17 」这个前缀，改的时候要保住日期。"""
+            m = _BOND_DATE.match(str(line or "").strip())
+            return m.group(0) if m else "- "
+
+        def as_line(text: str, keep_from: str = "") -> str:
+            body = str(text or "").strip()
+            if body.startswith("- "):
+                return body
+            # 模型新写的那条如果自己带了日期，就照它的；否则沿用旧行的日期
+            if _BOND_DATE.match("- " + body):
+                return "- " + body
+            return date_prefix(keep_from) + body
+
+        for op in ops or []:
+            if not isinstance(op, dict):
+                continue
+            kind = str(op.get("op") or "add").strip().lower()
+            text = str(op.get("text") or "").strip()
+
+            if kind == "add":
+                if not text:
+                    continue
+                line = as_line(text)
+                key = _bond_key(line)
+                if not key or any(_bond_key(x) == key for x in lines):
+                    continue        # 已经有同一条，不重复加
+                lines.append(line)
+                applied += 1
+                continue
+
+            if kind in ("edit", "modify", "drop", "remove"):
+                quote = str(op.get("from") or "").strip() or text
+                hit = find(quote)
+                if hit is None:
+                    missed.append(f"{'删' if kind.startswith(('d', 'r')) else '改'}：{quote[:80]}")
+                    continue
+                if kind.startswith(("d", "r")):
+                    lines.pop(hit)
+                else:
+                    if not text:
+                        continue
+                    lines[hit] = as_line(text, keep_from=lines[hit])
+                applied += 1
+                continue
+
+            if kind == "merge":
+                srcs = op.get("from")
+                if isinstance(srcs, str):
+                    srcs = [srcs]
+                srcs = [str(x).strip() for x in (srcs or []) if str(x).strip()]
+                merged = str(op.get("text") or op.get("to") or "").strip()
+                if len(srcs) < 2 or not merged:
+                    continue
+                idxs = []
+                for one in srcs:
+                    hit = find(one)
+                    if hit is None:
+                        missed.append(f"并：{one[:60]}")
+                        continue
+                    idxs.append(hit)
+                if len(idxs) < 2:
+                    continue        # 凑不齐就不合，原样留着
+                idxs.sort()
+                lines[idxs[0]] = as_line(merged, keep_from=lines[idxs[0]])
+                for hit in reversed(idxs[1:]):
+                    lines.pop(hit)
+                applied += 1
+                continue
+
+        new_text = "\n".join(lines)
+        if applied and not dry_run:
+            self.set_relationship_slot("bond", new_text)
+        return {"text": new_text, "applied": applied, "missed": missed}
+
     def set_relationship(self, summary: str, evidence_ids: list[int] | None = None) -> dict:
         """写今天那一行的 relationship 列。"""
         import datetime as _dt
