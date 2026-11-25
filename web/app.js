@@ -118,7 +118,8 @@ function renderMem(){
       let d=null;
       try{ d=it.body_delta?JSON.parse(it.body_delta):null; }catch(_e){ d=null; }
       const bits=[];
-      if(d&&d.fatigue) bits.push(`困倦 <span class="mut">${Number(d.fatigue.before).toFixed(2)}→</span>${esc(d.fatigue.level||'')}`);
+      if(d&&d.fatigue) bits.push(`疲劳 <span class="mut">${Number(d.fatigue.before).toFixed(2)}→</span>${esc(d.fatigue.level||'')}${d.fatigue.why?`（${esc(d.fatigue.why)}）`:''}`);
+      if(d&&d.wake) bits.push(`精神 <span class="mut">${Number(d.wake.before).toFixed(2)}→</span>${esc(d.wake.level||'')}`);
       if(d&&d.libido) bits.push(`性欲 <span class="mut">${Number(d.libido.before).toFixed(2)}→</span>${esc(d.libido.level||'')}`);
       bodyLine=`<div class="moodline"><span class="k">身体</span>`
         + `<span class="a">${esc(_bt)}</span>`

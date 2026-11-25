@@ -386,6 +386,10 @@ _SELF_PREFIX = r"(?:[>-]+[ \t]*)*(?:(?:我|大肥鱼|洄)\s*[:：]\s*)?"
 # 剥完是空的行留给下面收空行那步处理。
 MOOD_RE = re.compile(rf"[ \t]*{_SELF_PREFIX}\[\[mood:[^\]]*\]\][ \t]*\n?")
 STATE_RE = re.compile(rf"[ \t]*{_SELF_PREFIX}\[\[state:[^\]]*\]\][ \t]*\n?")
+# 精神头。2026-11-26 加这条轴时忘了在 bridge 这边加 —— 插件剥过一遍，
+# 但 bridge 自己还有一套（主动说 / 唤醒那些路的正文会再过一次），
+# 结果 [[wake:平常]] 原样发到 QQ 上。
+WAKE_RE = re.compile(rf"[ \t]*{_SELF_PREFIX}\[\[wake:[^\]]*\]\][ \t]*\n?")
 
 
 def strip_self_report(text: str) -> str:
@@ -405,6 +409,7 @@ def strip_self_report(text: str) -> str:
     # 2) 剥标记
     out = MOOD_RE.sub("", out)
     out = STATE_RE.sub("", out)
+    out = WAKE_RE.sub("", out)
     # 3) 收掉多余空行
     out = re.sub(r"\n{3,}", "\n\n", out)
     return out.strip()
@@ -585,6 +590,7 @@ class OneBot:
         # 和 MEME_RE 同一个位置剥 —— 这里已经是发送前最后一道。
         clean = MOOD_RE.sub("", clean)
         clean = STATE_RE.sub("", clean)
+        clean = WAKE_RE.sub("", clean)
         clean = clean.strip()
         clean = sanitize_markdown(clean)
         if len(clean) > 1500:
