@@ -1,6 +1,6 @@
 # 文档地图
 
-> 版本：2026-11-23
+> 版本：2026-11-25
 > 对应代码：`service/server.py` @ `4822268`
 
 三个目录，按「这份文档会不会随代码变」分：
@@ -23,6 +23,7 @@ archive/   历史记录 —— 不改了，查旧决策时看
 | [interface-contract.md](current/interface-contract.md) | 谁调谁、传什么、返回什么 | ⚠ 接口分类要更新 |
 | [sysprompt-structure.md](current/sysprompt-structure.md) | system prompt 由哪几段组成 | ✅ 2026-11-23 |
 | [memory-writing.md](current/memory-writing.md) | L1 / L3 怎么写 | ⚠ 要更新 |
+| [review-ops.md](current/review-ops.md) | 四个复盘怎么表达改动（增删改合并）、出错怎么看见 | ✅ 2026-11-25 |
 | [model-facing-language.md](current/model-facing-language.md) | 设计原则：模型看自然语言，存储看结构 | ✅ |
 | [open-source.md](current/open-source.md) | 公开与第三方依赖说明 | ✅ |
 
