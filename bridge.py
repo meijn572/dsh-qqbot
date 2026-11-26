@@ -218,6 +218,9 @@ class Dsh:
         self.cookie = ""
         self.cookie_at = 0.0
         self._titled: set[tuple[str, str]] = set()
+        # 上一轮 wait_reply 里她调过的工具。只给诊断看 ——
+        # 正文为空时靠它判断她是「去写小本子了」还是「真的没说」。
+        self.last_tools: list[str] = []
 
     def _authority(self) -> str:
         return CONFIG["dsh_base"].split("://", 1)[-1]
@@ -347,6 +350,9 @@ class Dsh:
     async def wait_reply(self, sid: str, after_seq: int, timeout: float = 150.0) -> str:
         deadline = time.time() + timeout
         text = ""
+        # 这轮调了哪些工具。只给诊断用 —— 正文是空的时侯，
+        # 光看「0 字」看不出她是去写小本子还是真的什么都没说。
+        self.last_tools: list[str] = []
         while time.time() < deadline:
             await asyncio.sleep(1.5)
             proj = await self.projections(sid)
@@ -362,8 +368,14 @@ class Dsh:
                     data = ev.get("data") or {}
                     msg = data.get("message") or {}
                     for c in msg.get("content") or []:
-                        if isinstance(c, dict) and c.get("type") in ("text", "markdown"):
+                        if not isinstance(c, dict):
+                            continue
+                        if c.get("type") in ("text", "markdown"):
                             parts.append(c.get("text", ""))
+                        elif c.get("type") in ("tool-call", "tool_call"):
+                            name = str(c.get("name") or c.get("tool") or "")
+                            if name and name not in self.last_tools:
+                                self.last_tools.append(name)
                 if ev.get("type") == "turn/end":
                     ended = True
             if parts:
@@ -1407,7 +1419,8 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
                 if _note:
                     save_handoff(chat_key, _note, _used)
                     note_session_event("rotate", chat_key, sid,
-                                       f"上下文到 {_used} tok，交接后换新",
+                                       f"聊天会话到 {_used} tok"
+                                       f"（阈值 {_limit}），交接后换新",
                                        tokens=_used)
                     # 交接已经写了，告诉下面 rebuilt 那段别再写一遍
                     old_sid_for_handoff = ""
@@ -1824,8 +1837,12 @@ async def task_sid(dsh: Dsh, cache: dict[str, str], kind: str, task: str) -> str
         used = await _pressure_tokens(dsh, sid)
         if used >= ROTATE_TOKENS:
             log.info("维护会话 %s/%s 已 %s tok，换新的", kind, task, used)
-            note_session_event("rotate", kind, sid, f"上下文到 {used} tok 换新",
-                               task=task, tokens=used)
+            # kind 用 rotate-maint，和聊天会话的 rotate 分开 ——
+            # 两边阈值差 5 倍（维护 3w / 聊天 15w），混在一起看不出是哪种。
+            note_session_event(
+                "rotate-maint", kind, sid,
+                f"{kind}/{task} 维护会话到 {used} tok（阈值 {ROTATE_TOKENS}）换新",
+                task=task, tokens=used, limit=ROTATE_TOKENS)
             sid = ""
     if not sid:
         sid = await dsh.create_session()
@@ -1908,7 +1925,12 @@ HANDOFF_PROMPT = (
 
 
 async def build_handoff(dsh: Dsh, sid: str, chat_key: str) -> str:
-    """让她看一眼会话、写一份交接。失败返回空串（那就不交接，下次再说）。"""
+    """让她看一眼会话、写一份交接。失败返回空串（那就不交接，下次再说）。
+
+    2026-11-26 加了诊断：以前失败只写「交接内容太短，跳过：''」，
+    看不出为什么空。实际原因是她拿 write_note 把小本子写了、正文回 SKIP ——
+    日志里一个字都没体现，查了很久。
+    """
     try:
         proj = await dsh.projections(sid)
         baseline = int(proj.get("asOfSeq") or 0)
@@ -1917,10 +1939,16 @@ async def build_handoff(dsh: Dsh, sid: str, chat_key: str) -> str:
     except Exception as exc:  # noqa: BLE001
         log.warning("写交接失败：%s", exc)
         return ""
-    body = strip_self_report(str(text or "")).strip()
+    raw = str(text or "")
+    body = strip_self_report(raw).strip()
     body = strip_skip_lines(body)
     if len(body) < 10:
-        log.info("交接内容太短，跳过：%r", body[:40])
+        # 把「为什么空」写清楚：原始回复、工具名、字数。
+        # 她要是不按提示写在正文里（比如去调 write_note），一眼能看出来。
+        tools = getattr(dsh, "last_tools", None)
+        log.warning(
+            "交接没写成：正文只有 %s 字（原始回复 %s 字）原文=%r 工具=%r",
+            len(body), len(raw), body[:60] or raw[:60], tools)
         return ""
     log.info("交接已生成：%s 字", len(body))
     return body

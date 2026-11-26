@@ -657,16 +657,28 @@ const soft = (key) => {
     // 桥接没登记的会话 = 内部维护/测试/DSH 面板，不写记忆
     if (scopeOf.scope === "global" && !String(state.id).startsWith("onebot-")) {
       // 这条以前是静默 return：真对话只要没登记上就整轮消失，事后查不出来。
-      // 有 user 内容却说「不是给记忆的」，就值得在外层日志里留一行。
+      //
+      // 2026-11-26 改：内部会话不再记 miss。
+      // 原来这两种算成一类，结果今天 44 条事件里 34 条是 miss，
+      // 其中 24 条是表情复盘/内部探索/L3 shadow —— 它们本来就不该写 L0，
+      // 报成「漏」是纯噪音，把真正的信号（压缩、重建）淹掉了。
+      //
+      // 判据用 state.internalTurn：解析用户消息时 INTERNAL_HEAD 命中就置 true，
+      // 这个分支之前没清过，所以这里读到的就是「这轮是不是她干活」。
+      //   是内部轮     → 她正常干活，只留调试日志，不记 miss
+      //   不是内部轮   → 真对话丢了 scope，这才是漏，要记
       if (state.turnUser.trim() || state.turnAssistant.trim()) {
         console.log("[dsh-remembers-debug] skip unscoped session=" + state.id
+          + " internal=" + state.internalTurn
           + " userLen=" + state.turnUser.trim().length
           + " asstLen=" + state.turnAssistant.trim().length
           + " raw=" + JSON.stringify(state.turnUser.trim().slice(0, 100)));
-        noteSessionEvent("miss", state.id,
-          "L0 跳过：会话没登记 scope（当成内部会话）",
-          "userLen=" + state.turnUser.trim().length
-            + " raw=" + state.turnUser.trim().slice(0, 50));
+        if (!state.internalTurn) {
+          noteSessionEvent("miss", state.id,
+            "L0 跳过：会话没登记 scope（真对话丢了 scope）",
+            "userLen=" + state.turnUser.trim().length
+              + " raw=" + state.turnUser.trim().slice(0, 50));
+        }
       }
       state.turnUser = "";
       state.turnAssistant = "";

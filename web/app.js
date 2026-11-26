@@ -398,10 +398,18 @@ async function load(){
     // 会话变动单独拉一次：换会话、压缩这些是异步发生的，不跟 /api/status 一起走
     try{
       const se=await j('/api/session-events?limit=12');
+      // 标签要分清「聊天会话」和「维护会话」——
+      // 维护会话（表情/B站/空间）3w 就换，是设计如此；聊天会话 15w 才换。
+      // 以前两者都叫「轮换」，看日志的人会以为聊天断了四次。
+      const TAGS={compact:'聊天·压缩', rotate:'聊天·轮换',
+                  'rotate-maint':'维护·轮换', miss:'漏存', rebuild:'重建'};
       const rows=(se.events||[]).map(e=>{
-        const tag=e.kind==='compact'?'压缩':e.kind==='rotate'?'轮换':e.kind==='miss'?'漏存':'重建';
+        const tag=TAGS[e.kind]||e.kind||'变动';
+        // 只有「聊天会话被重建 / L0 漏存」才算要留意的；
+        // 维护轮换和 DSH 压缩都是正常机制。
         const bad=e.kind==='rebuild'||e.kind==='miss';
-        return `<div style="margin:5px 0;font-size:13px">`
+        const dim=e.is_maint?'opacity:.62':'';
+        return `<div style="margin:5px 0;font-size:13px;${dim}">`
           +`<span class="badge ${bad?'bad':'ok'}">${tag}</span> `
           +`<span class="mut">${esc(e.time)}</span> `
           +`${esc(e.reason)}`

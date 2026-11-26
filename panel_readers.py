@@ -293,12 +293,25 @@ def session_events_payload(limit: int = 20) -> dict:
         except Exception:  # noqa: BLE001
             continue
         ts = float(row.get("ts") or 0)
+        kind = str(row.get("kind") or "")
+        chat = str(row.get("chat") or "")
+        # 维护会话（表情 / B站 / 空间那些后台流程）和聊天会话混在一起看
+        # 会误导：两边阈值差 5 倍（3w / 15w），面板上都写「上下文到 N tok 换新」，
+        # 于是「今天换了四次会话」听起来像聊天断了四次。
+        #
+        # 新记录用 rotate-maint 区分；老的 rotate 只能看 chat 字段 ——
+        # 维护会话那时的 chat 写的是 maint / activity，聊天写的是 private:/group:。
+        is_maint = kind == "rotate-maint" or (
+            kind == "rotate" and chat in ("maint", "activity"))
+        if is_maint:
+            kind = "rotate-maint"
         events.append({
             "time": time.strftime("%m-%d %H:%M:%S", time.localtime(ts)) if ts else "",
             "ts": ts,
-            "kind": str(row.get("kind") or ""),
+            "kind": kind,
+            "is_maint": is_maint,
             "reason": str(row.get("reason") or ""),
-            "chat": str(row.get("chat") or ""),
+            "chat": chat,
             "detail": str(row.get("detail") or ""),
         })
     events.reverse()
