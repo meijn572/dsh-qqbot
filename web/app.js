@@ -402,13 +402,15 @@ async function load(){
       // 维护会话（表情/B站/空间）3w 就换，是设计如此；聊天会话 15w 才换。
       // 以前两者都叫「轮换」，看日志的人会以为聊天断了四次。
       const TAGS={compact:'聊天·压缩', rotate:'聊天·轮换',
-                  'rotate-maint':'维护·轮换', miss:'漏存', rebuild:'重建'};
+                  'rotate-maint':'维护·轮换', miss:'漏存', rebuild:'重建',
+                  skip:'她不说'};
       const rows=(se.events||[]).map(e=>{
         const tag=TAGS[e.kind]||e.kind||'变动';
         // 只有「聊天会话被重建 / L0 漏存」才算要留意的；
         // 维护轮换和 DSH 压缩都是正常机制。
         const bad=e.kind==='rebuild'||e.kind==='miss';
-        const dim=e.is_maint?'opacity:.62':'';
+        // 她回 SKIP（选择不说）是正常行为，不算异常，灰显就行
+        const dim=(e.is_maint||e.kind==='skip')?'opacity:.62':'';
         return `<div style="margin:5px 0;font-size:13px;${dim}">`
           +`<span class="badge ${bad?'bad':'ok'}">${tag}</span> `
           +`<span class="mut">${esc(e.time)}</span> `

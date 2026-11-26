@@ -340,7 +340,8 @@ const soft = (key) => {
         turnAssistant: "",
         turnMood: null,        // {actual, shown}，从 [[mood:...]] 解析出来
         turnState: "",         // [[state:...]] 的原始文本（只剩性欲）
-  turnWake: "",          // [[wake:...]] 的原始文本（四档之一）
+        turnWake: "",          // [[wake:...]] 的原始文本（四档之一）
+        turnSkipped: false,    // 这轮她只回了 SKIP（选择不说），不是漏
         internalTurn: false,
         contextOnlyTurn: false,    // 本轮用户输入全是注入块（回灌/附注），她对着旧对话说的话不进 L0
         sawWake: false,            // 本轮见过唤醒提示 —— 唤醒轮她的回复是要进 L0 的
@@ -597,6 +598,8 @@ const soft = (key) => {
       // SKIP 是控制信号（「这轮不说」），不是她说过的话。
       // 存进去会变成「我：SKIP」，之后召回还会把它当历史。
       const skipOnly = /^\s*(?:SKIP|跳过)\s*$/i.test(forMemory);
+      // 纯 SKIP = 她明确选择不说。这不是「漏」，flushTurn 里要分开记。
+      if (skipOnly) state.turnSkipped = true;
       if (forMemory && !skipOnly) {
         state.turnAssistant = clip(`${state.turnAssistant}\n${forMemory}`.trim(), 800);
       }
@@ -694,6 +697,7 @@ const soft = (key) => {
     const turnMood = state.turnMood;
     const turnState = state.turnState;
     const turnWake = state.turnWake;
+    const turnSkipped = state.turnSkipped;
     if (state.internalTurn) {
       state.internalTurn = false;
       state.turnUser = "";
@@ -713,6 +717,7 @@ const soft = (key) => {
       state.turnMood = null;
       state.turnState = "";
       state.turnWake = "";
+      state.turnSkipped = false;
       console.log("[dsh-remembers-debug] skip context-only session=" + state.id
         + " asstLen=" + assistant.length);
       return;
@@ -740,6 +745,7 @@ const soft = (key) => {
     state.turnMood = null;
     state.turnState = "";
     state.turnWake = "";
+    state.turnSkipped = false;
     console.log("[dsh-remembers-debug] flush cfg extract=" + config.extract + " captureRaw=" + config.captureRaw + " userLen=" + user.length + " asstLen=" + assistant.length);
     // 自我认知复盘已改由服务端每天 22:00 触发，不再按 20 轮截断计数。
     // 互动计数：只统计私聊；群聊不涨全局关系。
@@ -796,11 +802,22 @@ const soft = (key) => {
       // 这一条必须打得出来：静默跳过等于这一轮在记忆里没发生过，
       // 而事后只能从 hook-events 里看到一个「有 pre_step、没 turn_end」的空洞。
       console.log("[dsh-remembers-debug] skip empty session=" + state.id
+        + " skipped=" + turnSkipped
         + " rawLen=" + user.length + " imageCount=" + imageCount
         + " stickerCount=" + stickerCount + " raw=" + JSON.stringify(user.slice(0, 120)));
-      noteSessionEvent("miss", state.id,
-        "L0 跳过：剥掉系统片段后没有内容",
-        "rawLen=" + user.length + " img=" + imageCount + " raw=" + user.slice(0, 50));
+      // 2026-11-26：把「她选择不说」和「真空白」拆开。
+      // 原来两种都记 miss，面板全标红 —— 今天 64 条里 48 条是 SKIP，
+      // 看的人会以为记忆漏了一半。
+      if (turnSkipped) {
+        noteSessionEvent("skip", state.id,
+          "L0 跳过：她回了 SKIP（这轮不说）",
+          "rawLen=" + user.length);
+      } else {
+        noteSessionEvent("miss", state.id,
+          "L0 跳过：两边都没内容",
+          "rawLen=" + user.length + " img=" + imageCount
+            + " raw=" + user.slice(0, 50));
+      }
       return;
     }
     if (!keptUser) {
