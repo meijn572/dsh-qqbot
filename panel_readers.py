@@ -912,6 +912,144 @@ def delete_memory(mem_id) -> dict:
     return {"ok": True, "id": mid, **out}
 
 
+def l0_candidates_payload(limit: int = 50) -> dict:
+    """被门控拒掉的 L0 候选。面板上人工确认用。"""
+    path = HOME / "remembers-data" / "l0-candidates.jsonl"
+    if not path.exists():
+        return {"items": [], "count": 0}
+    items = []
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            at = int(r.get("at") or 0)
+            items.append({
+                "at": at,
+                "time": time.strftime("%m-%d %H:%M:%S", time.localtime(at)) if at else "",
+                "session": str(r.get("session") or ""),
+                "scope": str(r.get("scope") or ""),
+                "user": str(r.get("user") or ""),
+                "assistant": str(r.get("assistant") or ""),
+                "reason": str(r.get("reason") or ""),
+                "score": r.get("score"),
+                "threshold": r.get("threshold"),
+            })
+    except OSError:
+        return {"items": [], "count": 0}
+    items.sort(key=lambda x: x["at"], reverse=True)
+    return {"items": items[:max(1, min(limit, 200))], "count": len(items)}
+
+
+def l0_candidate_keep(at: int) -> dict:
+    """把一条候选收进记忆。
+
+    先看库里有没有同一轮的「半条」（同样 scope、user 文本相同、没有「我：」）——
+    有就更新它补上她的回复，避免留一条半截对话 + 一条完整的重复。
+    """
+    path = HOME / "remembers-data" / "l0-candidates.jsonl"
+    if not path.exists():
+        return {"ok": False, "error": "没有候选文件"}
+    row = None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if int(r.get("at") or 0) == int(at):
+            row = r
+            break
+    if row is None:
+        return {"ok": False, "error": "这条候选不在了"}
+
+    user = str(row.get("user") or "").strip()
+    assistant = str(row.get("assistant") or "").strip()
+    merged = "\n".join(p for p in (
+        f"主人：{user}" if user else "",
+        f"我：{assistant}" if assistant else "",
+    ) if p)
+    if not merged:
+        return {"ok": False, "error": "这条候选是空的"}
+
+    # 找半条：走服务端 /search（参数名是 q / tier / top_k，不是 tiers / limit）
+    half_id = 0
+    if user:
+        try:
+            probe = user[:40]
+            from urllib.parse import quote as _q
+            qs = (f"q={_q('主人：' + probe)}&tier=L0&top_k=8&min_fused=0.2")
+            found = cmem_get(f"/search?{qs}") or {}
+            hits = found.get("items") or found.get("hits") or []
+            for h in hits:
+                text = str(h.get("text") or "")
+                hid = int(h.get("id") or 0)
+                if not hid or "我：" in text:
+                    continue
+                if probe and probe in text:
+                    half_id = hid
+                    break
+        except Exception:  # noqa: BLE001
+            half_id = 0
+
+    if half_id:
+        out = cmem_post("/memories/update_text", {"id": half_id, "text": merged})
+        if not out or not out.get("ok"):
+            return {"ok": False, "error": "补全半条失败"}
+        l0_candidates_drop(at)
+        return {"ok": True, "mode": "filled", "id": half_id}
+
+    out = cmem_post("/ingest", {
+        "text": merged, "tier": "L0",
+        "tags": ["raw", f"session:{row.get('session') or ''}", "manual-keep"],
+        "scope": str(row.get("scope") or "global"),
+        "embed": True,
+    })
+    if not out:
+        return {"ok": False, "error": "服务端没响应"}
+    l0_candidates_drop(at)
+    return {"ok": True, "mode": "created", "id": out.get("id")}
+
+
+def l0_candidates_drop(at: int) -> dict:
+    """从候选里删一条。
+
+    直接在面板这边操作文件，不 import 服务的 l0_candidates 模块 ——
+    那个在 service/ 下，面板的 sys.path 里没有它（之前就这么报过
+    ModuleNotFoundError）。文件格式简单，两边各读写一次就行。
+    """
+    path = HOME / "remembers-data" / "l0-candidates.jsonl"
+    if not path.exists():
+        return {"ok": True, "removed": False}
+    kept: list[str] = []
+    found = False
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            row = line.strip()
+            if not row:
+                continue
+            try:
+                r = json.loads(row)
+            except ValueError:
+                kept.append(row)
+                continue
+            if not found and int(r.get("at") or 0) == int(at):
+                found = True
+                continue
+            kept.append(row)
+        path.write_text("\n".join(kept) + ("\n" if kept else ""),
+                        encoding="utf-8")
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)[:120]}
+    return {"ok": True, "removed": found}
+
+
 def update_memory_text(mem_id, text) -> dict:
     try:
         mid = int(mem_id)

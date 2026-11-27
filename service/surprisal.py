@@ -138,6 +138,7 @@ class SurprisalGate:
                 length = self.length_bonus
 
         score = max(0.0, min(1.0, base + emotion + length))
+        store = score >= self.threshold
         return {
             "score": round(score, 4),
             "base": round(base, 4),
@@ -145,7 +146,10 @@ class SurprisalGate:
             "length": round(length, 4),
             "small_talk": 0.0,
             "threshold": self.threshold,
-            "store": score >= self.threshold,
+            "store": store,
+            # 没过阈值时要给 reason：以前这里是空串，日志和候选里都写着
+            # reason=''，看的人不知道被什么拒的（是重复？还是太短？）。
+            "reason": "" if store else "low_surprisal",
             "method": method,
         }
 

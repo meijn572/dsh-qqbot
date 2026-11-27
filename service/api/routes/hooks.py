@@ -167,6 +167,17 @@ def turn_end(store, lock, gate, embedder, body: dict) -> dict:
         # 直接放行，不拿惊讶度门控去判「值不值得记」。
         result = {"store": True, "score": None, "reason": ""}
     if not result.get("store"):
+        # 被门控拒了。除了记日志，也把这一轮存成候选 ——
+        # 它偶尔会拒掉真该留的那轮（典型：他重发同一条，她那 279 字回复
+        # 因为和前一条重叠被判不值得存，于是「她怎么答的」就没了）。
+        # 不自动放行（那样寒暄也会进来），存下来等人在面板上看一眼。
+        # 纯寒暄不存：那些拒得对，存了只是噪音。
+        if str(result.get("reason") or "") != "small_talk":
+            try:
+                import l0_candidates
+                l0_candidates.add(body, result)
+            except Exception:  # noqa: BLE001
+                pass
         _log({
             "event": "turn_end",
             "session": body.get("session") or "",

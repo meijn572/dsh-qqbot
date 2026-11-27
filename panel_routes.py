@@ -32,6 +32,9 @@ from panel_readers import (
     memory_payload,
     update_memory_text,
     delete_memory,
+    l0_candidates_payload,
+    l0_candidate_keep,
+    l0_candidates_drop,
     notebook_payload,
     persona_payload,
     proactive_payload,
@@ -77,6 +80,12 @@ def handle_get(handler, path: str, parsed) -> None:
         except (TypeError, ValueError):
             limit = 20
         handler._json(session_events_payload(limit))
+    elif path == "/api/l0-candidates":
+        try:
+            limit = int((query.get("limit") or ["50"])[0])
+        except (TypeError, ValueError):
+            limit = 50
+        handler._json(l0_candidates_payload(limit))
     elif path == "/api/memory":
         # 前端滑条控制每层取多少
         try:
@@ -244,6 +253,12 @@ def handle_post(handler, path: str, parsed) -> None:
     elif path == "/api/memory/update_text":
         body = _body(handler)
         handler._json(update_memory_text(body.get("id"), str(body.get("text") or "")))
+    elif path == "/api/l0-candidates/keep":
+        body = _body(handler)
+        handler._json(l0_candidate_keep(int(body.get("at") or 0)))
+    elif path == "/api/l0-candidates/drop":
+        body = _body(handler)
+        handler._json(l0_candidates_drop(int(body.get("at") or 0)))
     elif path == "/api/memory/delete":
         body = _body(handler)
         handler._json(delete_memory(body.get("id")))

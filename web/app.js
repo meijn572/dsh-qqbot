@@ -71,6 +71,53 @@ function memBadgeClass(status){
   if(status==='closed') return 'tag';
   return 'tag';
 }
+/** 被门控拒掉的对话：人看一眼决定收不收。
+ *
+ * 这些是「服务端说不值得存」的轮次。多数是重复/寒暄，拒得对。
+ * 但偶尔会拒掉真该留的 —— 典型是他重发同一条，她那 279 字回复因为
+ * 和前一条重叠被判不值得存，于是「她怎么答的」就没了。
+ */
+async function loadCandidates(){
+  const box=document.getElementById('memcand');
+  if(!box) return;
+  try{
+    const d=await j('/api/l0-candidates?limit=20');
+    const items=d.items||[];
+    if(!items.length){ box.innerHTML=''; return; }
+    let h=`<div class="card" style="border-color:#5a4a2f"><div class="k">被拒的对话 ${items.length} 条</div>
+      <div class="mut" style="margin:4px 0 8px">服务端判「不值得存」，但可能有真东西。看一眼，要就收。</div>`;
+    for(const it of items){
+      const u=esc(it.user||''); const a=esc(it.assistant||'');
+      h+=`<div style="margin:10px 0;padding:8px;border:1px solid #232a33;border-radius:8px">
+        <div class="mut">${esc(it.time)} · ${esc(it.reason)}${it.score!=null?(' · 得分 '+Number(it.score).toFixed(2)):''}</div>
+        ${u?`<div style="margin-top:4px"><span class="mut">他：</span>${u.slice(0,200)}</div>`:''}
+        ${a?`<div style="margin-top:4px"><span class="mut">她：</span>${a.slice(0,200)}</div>`:'<div class="mut" style="margin-top:4px">（没有回复）</div>'}
+        <div style="margin-top:6px">
+          <button onclick="keepCand(${it.at})">收进记忆</button>
+          <button onclick="dropCand(${it.at})">丢掉</button>
+        </div>
+      </div>`;
+    }
+    h+=`</div>`;
+    box.innerHTML=h;
+  }catch(e){ box.innerHTML=''; }
+}
+async function keepCand(at){
+  try{
+    const r=await fetch('/api/l0-candidates/keep',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({at})});
+    const d=await r.json();
+    if(!d.ok){ memMsg('收不进去：'+(d.error||''), true); return; }
+    memMsg(d.mode==='filled'?'补进了已有的那条 #'+d.id:'新存了一条 #'+d.id);
+    await load();
+  }catch(e){ memMsg('收不进去：'+e, true); }
+}
+async function dropCand(at){
+  try{
+    await fetch('/api/l0-candidates/drop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({at})});
+    await loadCandidates();
+  }catch(e){ /* 忽略 */ }
+}
+
 function renderMem(){
   const q=(document.getElementById('memq')?.value||'').trim().toLowerCase();
   const items=(window.__memItems||[]).filter(it=>{
@@ -468,6 +515,7 @@ async function load(){
     const stat=(label,n)=>`<div><div class="k">${label}</div><div class="v">${n||0}</div></div>`;
     let h=`<div class="card"><div class="k">记忆 · ${m.count} 条</div>
       <div class="grid" style="margin-top:8px">${stat('L1 总结',tiers.L1)}${stat('L2 判断',tiers.L2)}${stat('L3 事件',tiers.L3)}${stat('进行中',l3.open)}${stat('已结束',l3.closed)}${stat('片段',l3.standalone)}${stat('沉睡',l3.dormant)}${stat('L4 核心',tiers.L4)}</div>
+      <div id="memcand" style="margin:10px 0"></div>
       <div style="margin:10px 0"><input id="memq" placeholder="搜标题 / 内容…" style="background:#0b0f13;border:1px solid #232a33;color:#e6edf3;border-radius:8px;padding:7px 10px;width:260px" oninput="renderMem()"></div>
       <div style="margin:8px 0;display:flex;align-items:center;gap:8px">
         <span class="mut">每层取</span>
@@ -496,6 +544,7 @@ async function load(){
     $('#memory').innerHTML=h;
     window.__memItems=m.items||[];
     renderMem();
+    void loadCandidates();
   }
   if(!$('#persona').hidden && !window.__coreLock){
     const p=await j('/api/persona');
