@@ -990,7 +990,9 @@ def l0_candidate_keep(at: int) -> dict:
             for h in hits:
                 text = str(h.get("text") or "")
                 hid = int(h.get("id") or 0)
-                if not hid or "我：" in text:
+                # 「我：」= 她说过的话；「（自己刷到的）」= 她自己的活动记录。
+                # 两种都不算「只有主人的那半条」。
+                if not hid or "我：" in text or text.startswith("（自己刷到的）"):
                     continue
                 if probe and probe in text:
                     half_id = hid

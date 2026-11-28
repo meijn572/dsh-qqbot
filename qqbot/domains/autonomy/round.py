@@ -35,6 +35,10 @@ class Deps:
     maintenance_turn: Callable[[str], Awaitable[str]]
     recent_scene: Callable[[str], Awaitable[str]]
     recent_text: dict[str, str]
+    # 最近几段对话（空闲 5 分钟切段），给选材当「我最近在聊什么」
+    recent_dialogue: Callable[[], Awaitable[str]]
+    # 刷完往聊天会话注入一轮（她知道刚刷了什么，但不发给他）
+    inject_browse_turn: Callable[..., Awaitable[bool]]
     last_share: dict[str, dict]
     add_l0: Callable[[str, str], None]
     add_bili_l0: Callable[[str], None]   # 写完的视频写进 L0，走统一提炼管线
@@ -90,12 +94,24 @@ async def run_round(deps: Deps) -> dict | None:
         recent_l3 = await deps.recent_l3_titles(10)
     except Exception:  # noqa: BLE001
         recent_l3 = []
+    # 最近几段对话 —— 「我最近在聊什么」，选材的另一半输入。
+    # 以前这里是空的（只有一个从没用过的 recent 死变量），于是选材
+    # 只能靠「我是谁 + 我最近在想什么」，接不上当天的事。
+    try:
+        recent_chat = await deps.recent_dialogue()
+    except Exception:  # noqa: BLE001
+        recent_chat = ""
 
     prompt = (
         "（内部探索，不要回复用户、不要把结果直接发出去）现在是 " + time.strftime("%Y-%m-%d %H:%M") + "。\n\n"
+        + (("你最近在聊这些：\n" + recent_chat[-4000:] + "\n\n") if recent_chat else "")
         + (("最近记得的事：\n" + "\n".join(f"- {x}" for x in recent_l3) + "\n\n") if recent_l3 else "")
         + "别从你最近看的视频里找题目——那些已经翻篇了。\n"
-        + "要的是你现在真的想知道什么，不是上一个问题往下再挖一层。\n\n"
+        + "要的是你现在真的想知道什么，不是上一个问题往下再挖一层。\n"
+        # 加了「你最近在聊这些」之后，得说清它是参考、不是题目。
+        # 不然她会把当天聊的事当成唯一选题依据 —— 那就退回窄化的老毛病了。
+        + "刚聊的那几段只是参考，不是题目。他聊他的，你想弄明白什么就想什么；"
+        "两边都算数，但别让最近这几句话把范围圈死。\n\n"
         + ("推荐流（实在没想法可以从这里挑，有想法就搜你自己的）：\n" + feed_lines + "\n\n")
         + f"最近已经看过的 BV（不要重复看）：{seen_lines}\n\n"
         + "先想清楚你这会儿想弄明白什么，再去搜。来源可以自己选：\n"
@@ -196,6 +212,19 @@ async def run_round(deps: Deps) -> dict | None:
         deps.add_bili_l0("\n".join(l0_bits))
     except Exception as exc:  # noqa: BLE001
         log.warning("自主刷写 L0 失败：%s", exc)
+
+    # 刷完立刻往聊天会话注入一轮 —— 她知道刚刷了什么，但这一轮不发给他。
+    #
+    # 为什么单独起一轮、不拼在下一段对话里：拼进下一段，那句提醒就紧贴在
+    # 他说的话后面，引导性太强（像是为了回应他才想起来）。
+    # 独立一轮是「刷完这件事本身」，位置对。
+    #
+    # 为什么这一轮不发：刷完就能分享，会让选材从「我想知道什么」偏成
+    # 「什么值得给他看」。分享统一留给唤醒轮那个「要不要找他说话」的时刻。
+    try:
+        await deps.inject_browse_turn(round_topic, summary, thought)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("刷完注入失败：%s", exc)
 
 
 def _active_block(cfg: dict, hour: int) -> dict | None:

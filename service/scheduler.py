@@ -461,13 +461,40 @@ class Scheduler:
         _log(f"wake: injected (hour={hour} silent={silent} action={action})")
         return True
 
-    def _pick_actions(self, mode: str, n: int = 1) -> list:
-        """从配置里抽 n 条动作。
+    # 刷 B 站只走 autonomy 的独立节奏 —— 唤醒动作里再抽一次就是重复刷
+    #（API 读取翻倍、可能撞 B站 412），而且它没有 seen 防重复。
+    #
+    # 2026-11-28：原来只认 "bili_feed" 一个字符串，9 条 B 站相关动作只滤掉 1 条，
+    # 于是静默唤醒轮和 autonomy 同时在刷。改成按**工具名**判：
+    # 动作里出现任何 bili_* 工具就滤掉。
+    #
+    # ⚠️ 不能连「想分享刚刷到的东西（B 站视频）」一起滤 —— 那是**分享**的入口，
+    #   不是刷的动作，唤醒轮要靠它把 autonomy 的成果说出来。
+    #   所以判据只看工具名，不看「B 站」这个词。
+    BILI_TOOLS = (
+        "bili_feed", "bili_run", "bili_watch", "bili_comment", "bili_comments",
+        "bili_frames", "bili_subtitle", "bili_search", "bili_transcribe",
+        "bili_cover", "bili_sheet", "bili_recommend",
+    )
+    # 没有工具名、但明显是「去刷一轮」的中文说法。只挡这两个具体动作，
+    # 不用「B 站」泛匹配（会把分享入口一起挡掉）。
+    BILI_ACTION_PHRASES = ("自己上网逛逛", "刷会儿 B 站")
 
-        过滤掉「刷 B 站」这类动作：B 站只走 autonomy 的独立节奏。
-        唤醒动作里再抽一次就会重复刷，导致 API 读取翻倍、撞 B站 412。
+    def _is_scroll_action(self, text: str) -> bool:
+        """这条动作是不是「去刷 B 站」。"""
+        t = str(text or "")
+        if not t:
+            return True                      # 空动作直接当无效
+        low = t.lower()
+        if any(tool in low for tool in self.BILI_TOOLS):
+            return True
+        return any(ph in t for ph in self.BILI_ACTION_PHRASES)
+
+    def _pick_actions(self, mode: str, n: int = 1) -> list:
+        """从配置里抽 n 条动作（不重复）。
+
+        刷 B 站的动作会滤掉 —— 那条路只留给 autonomy。
         """
-        """抽 n 条动作给她选（不重复）。"""
         try:
             cfg = self._proactive_cfg()
             pool = cfg.get("silentActions" if mode == "silent" else "talkActions") or []
@@ -479,11 +506,9 @@ class Scheduler:
                 if isinstance(a, dict):
                     if a.get("enabled", True):
                         txt = str(a.get("text") or "").strip()
-                        # 「刷B站」类动作排除掉：B站只走 autonomy 的独立节奏。
-                        # 这里再抽一次就会重复刷，API 读取翻倍，撞 B站 412。
-                        if txt and "bili_feed" not in txt:
+                        if txt and not self._is_scroll_action(txt):
                             texts.append(txt)
-                elif isinstance(a, str) and a.strip() and "bili_feed" not in a:
+                elif isinstance(a, str) and a.strip() and not self._is_scroll_action(a):
                     texts.append(a)
             if not texts:
                 return ["随便待会儿"]

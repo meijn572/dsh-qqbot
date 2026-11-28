@@ -1924,6 +1924,116 @@ HANDOFF_PROMPT = (
 )
 
 
+# 刷完注入那一轮的提示词。用 bridge-note 包住：
+# 插件看得到、会整块剥掉，不进 L0（不然又会变成「我说过」的假记录）。
+BROWSE_TURN_HEAD = (
+    "[[bridge-note]]\n"
+    "（你刚自己刷完 B 站。以下是这一轮看到的东西，不用回这句，"
+    "想说什么随你；想记下来就写便签（write_note），不想说也可以只回 SKIP。\n\n"
+)
+BROWSE_TURN_TAIL = "\n[[/bridge-note]]"
+
+
+async def inject_browse_turn(dsh: Dsh, chat_key: str, topic: str,
+                             summary: str, thought: str) -> bool:
+    """刷完往聊天会话注入一轮：她知道刚刷了什么，但这一轮不发给主人。
+
+    和 `_wake_turn(silent=True)` 是同一个思路 —— 借聊天会话跑一轮，
+    产出留在会话里（下一轮她自然看得见），但不 onebot.send。
+
+    参数来自 autonomy 的 JSON 输出（topic / summary / thought）。
+    """
+    entry = state_entry(chat_key)
+    sid = str(entry.get("sid") or "")
+    if not sid:
+        log.info("刷完注入：没有聊天会话，跳过")
+        return False
+    body = (BROWSE_TURN_HEAD
+            + f"主题：{topic}\n"
+            + (f"讲的是：{summary}\n" if summary else "")
+            + (f"你当时的反应：{thought}\n" if thought else "")
+            + BROWSE_TURN_TAIL)
+    lock = chat_lock(chat_key)
+    if lock.locked():
+        # 她正跟你聊着，别插进去 —— 那一轮的上下文会把这条盖过去
+        log.info("刷完注入：聊天会话正忙，跳过")
+        return False
+    try:
+        async with lock:
+            proj = await dsh.projections(sid)
+            baseline = int(proj.get("asOfSeq") or 0)
+            await dsh.prompt(sid, body)
+            reply = await dsh.wait_reply(sid, baseline)
+            try:
+                proj_after = await dsh.projections(sid)
+                set_state(chat_key, sid, int(proj_after.get("asOfSeq") or 0))
+            except Exception:  # noqa: BLE001
+                pass
+            body_txt = strip_skip_lines(reply)
+            if body_txt:
+                # 她真说了话也不发 —— 刷 B 站是她自己的事，
+                # 想分享统一走唤醒轮的「想分享刚刷到的」那条。
+                log.info("刷完注入：她说了话但不发（留给唤醒轮决定要不要分享）：%s",
+                         body_txt[:80])
+            else:
+                log.info("刷完注入：她选择不说（SKIP）")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("刷完注入失败：%s", exc)
+        return False
+
+
+async def recent_dialogue(segments: int = 8) -> str:
+    """最近 N 段对话，给 autonomy 选材当「我最近在聊什么」的参照。
+
+    为什么按「段」不按「条」：按条数切会切在对话中间。一段的边界是
+    空闲 5 分钟 —— 和 L1 的 source_ids 口径一致（L1 一段就是 36~54 条）。
+
+    为什么从 L0 读不读会话：会话在 DSH 那边，要 page 一遍才拿得到；
+    L0 就是聊天的落地，一条一轮，读它更省。
+
+    实测：最近 8 段约 32 条 / 3,866 字，覆盖约 3 小时。
+    """
+    try:
+        data = await cmem_call("GET", "/memories?tier=L0&limit=80")
+    except Exception:  # noqa: BLE001
+        return ""
+    items = (data or {}).get("items") or []
+    if not items:
+        return ""
+    # list_memories 按时间倒序返回，翻回正序
+    rows = sorted(items, key=lambda x: float(x.get("ts") or 0))
+
+    # 按空闲 5 分钟切段
+    blocks: list[list[dict]] = []
+    cur: list[dict] = []
+    for r in rows:
+        if cur and (float(r.get("ts") or 0) - float(cur[-1].get("ts") or 0)) >= 300:
+            blocks.append(cur)
+            cur = []
+        cur.append(r)
+    if cur:
+        blocks.append(cur)
+
+    picked = blocks[-max(1, int(segments)):]
+    lines = []
+    for block in picked:
+        for r in block:
+            text = str(r.get("text") or "").strip()
+            if not text:
+                continue
+            # 自己刷 B 站的那几条不算「聊过」——
+            # 那是她的活动记录，不是对话。判据是 tags 里的 "bili"
+            #（第 4 步会把正文前缀也改了，这里双保险）。
+            tags = r.get("tags")
+            tag_text = " ".join(str(t) for t in tags) if isinstance(tags, list) else str(tags or "")
+            if "bili" in tag_text or text.startswith("（自己刷到的）"):
+                continue
+            lines.append(text)
+        lines.append("")          # 段之间空一行
+    return "\n".join(lines).strip()
+
+
 async def build_handoff(dsh: Dsh, sid: str, chat_key: str) -> str:
     """让她看一眼会话、写一份交接。失败返回空串（那就不交接，下次再说）。
 
@@ -2059,8 +2169,15 @@ def add_l0_message(chat_key: str, text: str, tags_extra: list[str] | None = None
         if tag and tag not in tags:
             tags.append(tag)
     try:
+        # 前缀区分「说出去的」和「自己刷到的」。
+        #
+        # 以前两种都写「我：」，于是 L0 里分不清哪句发到 QQ 过。
+        # 2026-11-28：outbound=False 那些（自主刷 B 站、写笔记）改成
+        # 「（自己刷到的）」——她翻记忆时一眼就知道那些没发出去，
+        # 不会以为自己跟他分享过。
+        head = "我：" if outbound else "（自己刷到的）"
         payload = json.dumps({
-            "text": f"我：{text[:1000]}",
+            "text": f"{head}{text[:1000]}",
             "tier": "L0",
             "tags": tags,
             "embed": False,
@@ -2209,6 +2326,12 @@ def _autonomy_deps(dsh: Dsh, onebot: OneBot) -> autonomy_round.Deps:
                 out.append(title)
         return out
 
+    async def inject_browse_cb(topic: str, summary: str, thought: str) -> bool:
+        """刷完往聊天会话注入一轮（不发给他）。"""
+        return await inject_browse_turn(
+            dsh, f"private:{users[0] if users else 0}",
+            topic, summary, thought)
+
     def add_bili_l0(text: str) -> None:
         """自主刷的每一轮都写进 L0，走和聊天一样的提炼管线。
 
@@ -2227,6 +2350,8 @@ def _autonomy_deps(dsh: Dsh, onebot: OneBot) -> autonomy_round.Deps:
                                                           task="autonomy"),
         recent_scene=recent_scene,
         recent_text=RECENT_TEXT,
+        recent_dialogue=recent_dialogue,
+        inject_browse_turn=inject_browse_cb,
         last_share=LAST_SHARE,
         add_l0=add_l0_message,
         add_bili_l0=add_bili_l0,
