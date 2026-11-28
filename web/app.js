@@ -482,7 +482,7 @@ async function load(){
     const WAKE=[[0.20,'无聊'],[0.50,'平常'],[0.70,'有点兴奋'],[0.90,'很兴奋']];
     // 性欲五档（和后端 body_state.LIBIDO_BANDS 同源）。
     // 原来七档，前两档只差 1.5 天 —— 她感觉不到，收成五档。
-    const LIBIDO=[[0.04,'没什么'],[0.16,'有点感觉'],[0.35,'很想要'],[0.58,'忍得很难受'],[0.85,'压不住了']];
+    const LIBIDO=[[0.04,'没什么'],[0.16,'隐约的'],[0.35,'很想要'],[0.58,'忍得很难受'],[0.85,'压不住了']];
     const picks=(axis,list,cur)=>`<div class="bpick">`+list.map(([v,name])=>
       `<button class="${name===cur?'on':''}" onclick="setBody('${axis}',${v})">${esc(name)}</button>`).join('')+`</div>`;
     let h=`<div class="card"><div class="k">身体</div>
