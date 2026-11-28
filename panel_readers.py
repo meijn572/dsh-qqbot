@@ -447,6 +447,50 @@ def review_thinking(task: str = "", n: int = 1) -> dict:
 CHAT_SESS_DIR = HOME / "sessions" / "--D-QQBot-dshbot-workspace--"
 
 
+def chat_session_sid() -> str:
+    """当前聊天会话的 sid（从 bridge 的 runtime/state.json 读）。
+
+    为什么不用 mtime 猜：聊天会话和 activity 会话在同一个 workspace 目录下，
+    autonomy 刷完 activity 的 mtime 往往更新，按 mtime 会拿错。
+    """
+    import json as _json
+
+    for cand in (BOT / "runtime" / "state.json",):
+        if not os.path.exists(cand):
+            continue
+        try:
+            d = _json.loads(io.open(cand, encoding="utf-8").read())
+        except Exception:  # noqa: BLE001
+            continue
+        for key, val in (d or {}).items():
+            if "private:" not in str(key):
+                continue
+            sid = val.get("sid") if isinstance(val, dict) else val
+            if sid:
+                return str(sid)
+    return ""
+
+
+def known_non_chat_sids() -> list[str]:
+    """已知的非聊天会话（activity / maintenance），按 mtime 猜会话时要排掉。"""
+    import json as _json
+
+    out: list[str] = []
+    for name in ("activity-session.json", "maintenance-session.json",
+                 "activity-bili.json", "maint-autonomy.json"):
+        p = HOME / name
+        if not os.path.exists(p):
+            continue
+        try:
+            d = _json.loads(io.open(p, encoding="utf-8").read())
+        except Exception:  # noqa: BLE001
+            continue
+        sid = d.get("sid") if isinstance(d, dict) else ""
+        if sid:
+            out.append(str(sid))
+    return out
+
+
 def chat_thinking(turns: int = 3) -> dict:
     """最近一个聊天会话里，最后几轮的思考过程。
 
@@ -464,7 +508,25 @@ def chat_thinking(turns: int = 3) -> dict:
     files = _glob.glob(str(CHAT_SESS_DIR / "*" / "session.v4.jsonl.zstd"))
     if not files:
         return {"ok": False, "error": "没有聊天会话"}
-    p = max(files, key=os.path.getmtime)
+    # ⚠️ 不能按 mtime 取最近的那个 —— 聊天会话和 activity 会话在同一个
+    # workspace 目录下（--D-QQBot-dshbot-workspace--），autonomy 刷完
+    # activity 会话的 mtime 往往比聊天会话还新，取到它就会把「刷 B 站」
+    # 的思考显示成「日常对话」（2026-11-28 实测：两个只差 3 秒）。
+    #
+    # 正确做法：用 bridge 的 state 拿当前聊天会话的 sid。
+    p = ""
+    want = chat_session_sid()
+    if want:
+        for f in files:
+            if want in os.path.basename(os.path.dirname(f)):
+                p = f
+                break
+    if not p:
+        # 退路：排除掉已知的 activity / maint 会话，再按 mtime 取
+        skip = known_non_chat_sids()
+        cands = [f for f in files
+                 if not any(x in os.path.basename(os.path.dirname(f)) for x in skip)]
+        p = max(cands or files, key=os.path.getmtime)
 
     try:
         with io.open(p, "rb") as fh:
