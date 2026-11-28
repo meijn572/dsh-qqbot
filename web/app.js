@@ -812,8 +812,12 @@ function thinkingHtml(d){
   if(!d.ok){
     return `<span class="mut">${esc(d.error || '没有记录')}</span>`;
   }
-  return `<div class="mut" style="margin-bottom:6px">${esc(d.file||'')} · ${esc(d.when||'')} · ${d.steps||0} 段 · ${d.chars||0} 字</div>`
-    + `<pre style="white-space:pre-wrap;font-size:12.5px;line-height:1.6;max-height:480px;overflow:auto;background:#0b0f13;border:1px solid #232a33;border-radius:8px;padding:10px">${esc(d.text||'')}</pre>`
+  // 有 total 就说清「显示几段 / 一共几段」，不然会以为这就是全部
+  const more = (d.total && d.total > (d.steps||0))
+    ? `（显示最近 ${d.steps} 段，共 ${d.total} 段）`
+    : `（共 ${d.steps||0} 段）`;
+  return `<div class="mut" style="margin-bottom:6px">${esc(d.file||'')} · ${esc(d.when||'')} · ${more} · ${d.chars||0} 字</div>`
+    + `<pre style="white-space:pre-wrap;font-size:12.5px;line-height:1.6;max-height:70vh;overflow:auto;background:#0b0f13;border:1px solid #232a33;border-radius:8px;padding:10px">${esc(d.text||'')}</pre>`
     + `<div style="margin-top:6px"><button onclick="closeThinking()">关闭</button></div>`;
 }
 
@@ -836,7 +840,7 @@ async function showChatThinking(){
   if(!box) return;
   box.textContent='读取中…';
   try{
-    const d=await j('/api/chat/thinking?turns=3');
+    const d=await j('/api/chat/thinking?turns=30');
     if(!d.ok){ window.__thinking={task:'chat', d}; box.innerHTML=thinkingHtml(d); return; }
     d.file=`会话 ${d.session}`;
     window.__thinking={task:'chat', d};

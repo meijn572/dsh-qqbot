@@ -106,8 +106,9 @@ def handle_get(handler, path: str, parsed) -> None:
     elif path == "/api/review":
         handler._json(review_payload())
     elif path == "/api/chat/thinking":
+        # 默认 30 段（原来是 3，太少了，一个会话就有 20 多段）
         handler._json(chat_thinking(
-            int((query.get("turns") or ["3"])[0] or 3)))
+            int((query.get("turns") or ["30"])[0] or 30)))
     elif path == "/api/review/thinking":
         handler._json(review_thinking(
             str((query.get("task") or [""])[0]),

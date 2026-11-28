@@ -491,11 +491,15 @@ def known_non_chat_sids() -> list[str]:
     return out
 
 
-def chat_thinking(turns: int = 3) -> dict:
-    """最近一个聊天会话里，最后几轮的思考过程。
+def chat_thinking(turns: int = 30) -> dict:
+    """最近一个聊天会话里的思考过程（默认最近 30 段）。
 
     思考在 assistant 消息的 content 里，是 type=="reasoning" 的那个 part ——
     和正文分开存，所以记忆里不会有它。
+
+    2026-11-28：默认从 3 段改成 30 段。3 段看不到什么 —— 实测一个
+    十几轮的会话里有 23 段、4,080 字，3 段只有 478 字。面板上看的东西
+    不进任何 prompt，不占模型成本，没必要省。
     """
     import glob as _glob
     import json as _json
@@ -557,12 +561,15 @@ def chat_thinking(turns: int = 3) -> dict:
 
     if not blocks:
         return {"ok": False, "error": "这个会话没留下思考过程"}
-    picked = blocks[-max(1, int(turns)):]
+    want = int(turns) if turns and int(turns) > 0 else 30
+    picked = blocks[-want:]
     return {
         "ok": True,
         "session": os.path.basename(os.path.dirname(p))[-12:],
         "when": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(p))),
         "steps": len(picked),
+        # total 是"这个会话一共这么多段"，面板据此说明"还有多少没显示"
+        "total": len(blocks),
         "chars": sum(len(b) for b in picked),
         "text": "\n\n".join(picked),
     }
