@@ -43,7 +43,6 @@ class Deps:
     send_private: Callable[[int, str], Awaitable[None]]
     lock: asyncio.Lock
     consolidate: Callable[[str], Awaitable[None]]
-    persona_text: Callable[[], Awaitable[str]]                 # 渲染好的人格
     recent_l3_titles: Callable[[int], Awaitable[list[str]]]    # 最近 L3 的标题
 
 
@@ -82,11 +81,11 @@ async def run_round(deps: Deps) -> dict | None:
     feed_lines = "\n".join(f"- {it['title']}" for it in feed[:5]) or "（没拿到新的）"
     seen_lines = "、".join(str(i.get("bvid")) for i in load_aut_seen()[-15:]) or "（无）"
 
-    # 她现在是谁、最近记得什么 —— 选材只靠这两样，不靠兴趣清单
-    try:
-        persona = await deps.persona_text()
-    except Exception:  # noqa: BLE001
-        persona = ""
+    # 选材靠「我最近在想什么」，不靠兴趣清单。
+    #
+    # 2026-11-28：这里原本还拼了一段 `persona[:2000]`，标签写着「以下是你自己」，
+    # 内容其实是主人的画像 —— 而 system prompt 里两段都有（主人画像 + 我是谁，
+    # 实测 7117 字）。既重复又写错了对象，删掉；连带那次 GET /persona 也省了。
     try:
         recent_l3 = await deps.recent_l3_titles(10)
     except Exception:  # noqa: BLE001
@@ -94,7 +93,6 @@ async def run_round(deps: Deps) -> dict | None:
 
     prompt = (
         "（内部探索，不要回复用户、不要把结果直接发出去）现在是 " + time.strftime("%Y-%m-%d %H:%M") + "。\n\n"
-        + (("以下是你自己。按它来决定你现在想知道什么：\n" + persona[:2000] + "\n\n") if persona else "")
         + (("最近记得的事：\n" + "\n".join(f"- {x}" for x in recent_l3) + "\n\n") if recent_l3 else "")
         + "别从你最近看的视频里找题目——那些已经翻篇了。\n"
         + "要的是你现在真的想知道什么，不是上一个问题往下再挖一层。\n\n"

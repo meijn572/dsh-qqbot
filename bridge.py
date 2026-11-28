@@ -2193,10 +2193,6 @@ def _autonomy_deps(dsh: Dsh, onebot: OneBot) -> autonomy_round.Deps:
     async def consolidate(chat_key: str) -> None:
         """自主刷之后不再做兴趣合并，留空占位给 Deps 签名。"""
 
-    async def persona_text() -> str:
-        data = await cmem_call("GET", "/persona")
-        return str(data.get("text") or "")
-
     async def recent_l3_titles(limit: int = 10) -> list[str]:
         """最近记得的事，给选材当「我最近在想什么」的参照。"""
         try:
@@ -2239,7 +2235,6 @@ def _autonomy_deps(dsh: Dsh, onebot: OneBot) -> autonomy_round.Deps:
         send_private=send_private,
         lock=ACTIVITY_LOCK,
         consolidate=consolidate,
-        persona_text=persona_text,
         recent_l3_titles=recent_l3_titles,
     )
 
