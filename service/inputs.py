@@ -652,87 +652,6 @@ RECALL_HEADER = ("以下是你记得的事（不是刚听到的话）。\n"
                  "记忆是背景，不是事实数据库。如果和现在听到的对不上，以现在听到的为准，\n"
                  "自然地按新信息更新，不要拿记忆跟主人争。")
 RECENT_HEADER = "以下是最近的对话原话（按时间从早到晚）："
-
-
-def _l3_quotes(store, l3_id: int, l3_text: str = "", *,
-               max_lines: int = 3, max_chars: int = 240) -> list[str]:
-    """取一条 L3 底下最值得看的几句原话。
-
-    挑法不是「取前几条」——那些常常是开场寒暄。也不是「首尾 + 最长」——
-    实测那样会挑到收尾的「结束了，抱着你躺着」，而叙事里最重的
-    「害羞不是不敢，是不好意思」挑不到。
-
-    真正该挑的是「被这条叙事采纳过的原话」：把那句原话切成人话片段，
-    看有多少片段出现在 L3 正文里。命中多的说明 L3 就是靠它写的，
-    附上去她才能想起当时怎么说出口的。
-
-    兜底（一句都没命中）：她说的最长那句 + 第一条，保证不为空。
-    """
-    try:
-        rows = store.conn.execute(
-            "SELECT m.text AS text, m.ts AS ts "
-            "FROM memory_links l JOIN memory m ON m.id = l.parent_id "
-            "WHERE l.child_id = ? AND m.tier = 'L0' ORDER BY m.ts",
-            (int(l3_id),),
-        ).fetchall()
-    except Exception:  # noqa: BLE001
-        return []
-    if not rows:
-        return []
-
-    def one(raw) -> str:
-        return " ".join(str(raw or "").split())
-
-    body = one(l3_text)
-
-    def score(raw: str) -> int:
-        """这句原话有多少片段被写进了叙事。"""
-        if not body:
-            return 0
-        # 按标点切片段，只留 4 字以上的 —— 太短的（「嗯」「好」）到处都命中
-        parts = [p for p in re.split(r"[，。！？；、,.!?;\s]+", raw) if len(p) >= 4]
-        return sum(1 for p in parts if p in body)
-
-    scored = []
-    for r in rows:
-        t = one(r["text"])
-        if t:
-            scored.append((score(t), len(t), t))
-
-    picked: list[str] = []
-    seen: set[str] = set()
-
-    def take(t: str) -> None:
-        if not t or t in seen or len(picked) >= max_lines:
-            return
-        seen.add(t)
-        picked.append(t)
-
-    # 一、按「被叙事采纳的程度」挑
-    for sc, _ln, t in sorted(scored, key=lambda x: (-x[0], -x[1])):
-        if sc <= 0:
-            break
-        take(t)
-
-    # 二、兜底：她说的最长那句 + 第一条
-    if not picked:
-        mine = [t[2:].strip() for _sc, _ln, t in scored if t.startswith("我：")]
-        if mine:
-            take(max(mine, key=len))
-        take(scored[0][2])
-
-    # 三、压字数
-    out: list[str] = []
-    used = 0
-    for t in picked:
-        room = max_chars - used
-        if room <= 20:
-            break
-        out.append(t[:room])
-        used += min(len(t), room)
-    return out
-
-
 def recipe_recall(store, body: dict, embedder=None) -> dict:
     """对话/主动说用的召回。
 
@@ -858,34 +777,28 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
         items.sort(key=lambda x: (TIER_ORDER.get(x["tier"], 9), -float(x["ts"] or 0)))
 
     # ---- 渲染 ----
-    # L1 现在是索引（「聊了体测，他没真动」），命中时把它下面的 1–2 句原话带上。
-    # 不然她只知道聊过什么，不知道当时说了什么 —— 索引本身不是内容。
-    quotes_by: dict[int, list[str]] = {}
-    l1_hit = [int(it["id"]) for it in items
-              if it.get("tier") == "L1" and it.get("id")]
-    if l1_hit:
-        try:
-            marks = ",".join("?" for _ in l1_hit)
-            for q in store.conn.execute(
-                f"SELECT l.child_id AS l1_id, m.text AS text "
-                f"FROM memory_links l JOIN memory m ON m.id = l.parent_id "
-                f"WHERE l.child_id IN ({marks}) AND m.tier = 'L0' "
-                f"ORDER BY l.child_id, m.ts", l1_hit):
-                bucket = quotes_by.setdefault(int(q["l1_id"]), [])
-                if len(bucket) >= 2:
-                    continue
-                one = " ".join(str(q["text"] or "").split())
-                if one:
-                    bucket.append(one[:120])
-        except Exception:  # noqa: BLE001
-            quotes_by = {}
+    # 2026-12-01：原来这里查一遍 L1 底下的原话（quotes_by），现在一条原话
+    # 都不带，那段查询删掉了。
 
     lines: list[str] = []
     counts: dict[str, int] = {}
     recalled: list[int] = []
-    # 每条记忆单独一份（含它的「当时：…」行）。
-    # 插件按 id 去重后只注入本会话没出现过的 —— 否则同一件事会在历史里
-    # 被重复注入几十遍，把上下文吃掉（实测召回注入占会话 81%）。
+
+    # 2026-12-01 削减（实测召回占会话 43%，每轮 2,538 字）：
+    #
+    #   一、**完全不再附原话。**
+    #       原来 L3 会挑 2~3 句附在「当时：」后面。那些细节真需要时她
+    #       按标题 read_event 一条就取回来了（那个工具的说明里就写着
+    #       「召回里已经带了标题 → 直接按标题取」）。而每轮白白多几百字，
+    #       36 轮就是两万字。
+    #
+    #   二、**三天以前的只给标题。**
+    #       实测一次召回 12 条里 8 条是两周前的老事，每条 200~400 字。
+    #       她的实际需要是「知道有这件事」；要不要细节、哪件事值得细看，
+    #       由她按标题自己决定。
+    FRESH_DAYS = 3.0
+    cut_ts = time.time() - FRESH_DAYS * 86400
+
     entries: list[dict] = []
     for item in items:
         text = str(item["text"]).strip()
@@ -896,29 +809,24 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
         mid = int(item.get("id") or 0)
         if tier in ("L1", "L2", "L3") and mid:
             recalled.append(mid)
-        one_lines = [render_memory_line(
-            {**item, "text": text}, collapse=False,
-            # L3 带标题：她靠标题指认是哪件事，想细看时按标题精确取。
-            # L1/L0 不带 —— 那边标题是空的，加了也没用。
-            with_title=(tier == "L3"),
-        )]
-        # 只有「短索引」才补原话。老的便签本身就是一段转述（六七十字往上），
-        # 再补一遍原话等于同一条内容出现两次。
-        if tier == "L1" and len(text) <= 60:
-            got = quotes_by.get(mid) or []
-            if got:
-                one_lines.append("    当时：" + " ／ ".join(got))
-        # L3 也补原话。原来只有 L1 会带，而 L3 才是叙事主体 ——
-        # 不带原话的话，她只知道「那晚聊了恋人这件事」，不知道当时怎么说出口的。
-        elif tier == "L3" and mid:
-            got = _l3_quotes(store, mid, text)
-            if got:
-                one_lines.append("    当时：" + " ／ ".join(got))
+
+        title = str(item.get("thread_title") or "").strip()
+        ts = float(item.get("ts") or 0)
+        # 老事只给一行标题（约 30 字 vs 正文 200~400 字）
+        if tier == "L3" and title and ts and ts < cut_ts:
+            stamp = time.strftime("%m-%d %H:%M", time.localtime(ts))
+            one_lines = [f"[记得的事 · {title[:20]} · {stamp}]"]
+        else:
+            one_lines = [render_memory_line(
+                {**item, "text": text}, collapse=False,
+                # L3 带标题：她靠标题指认是哪件事，想细看时按标题精确取。
+                with_title=(tier == "L3"),
+            )]
         lines.extend(one_lines)
         entries.append({
             "id": mid,
             "tier": tier,
-            "title": str(item.get("thread_title") or ""),
+            "title": title,
             "text": "\n".join(one_lines),
         })
 

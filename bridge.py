@@ -1492,11 +1492,9 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
         link_hint = await bili_link_hint(text)
         if link_hint:
             extras.append(link_hint)
-        if mtype == "private":
-            extras.append(SILENT_REPLY_RULE)
-            # 「想问他的」不再单独注入。它现在是便签正文的一部分
-            # （「他那下午到底干嘛去了，我还是想问一句」），
-            # 跟着记忆一起召回就够了；单开一条括号旁白太刻意。
+        # 「什么时候可以不回」这条规则 2026-12-01 挪进插件的 QQ_PROTOCOL 了。
+        # 它本来就不随轮次变，每轮注入 200 字纯属浪费（36 轮 7,200 字）。
+        # 而且 SKIP 的解析逻辑本来就在插件里（skipOnly），放协议里位置更对。
         payload = text
         if extras:
             payload = text + "\n[[bridge-note]]\n" + "\n".join(extras) + "\n[[/bridge-note]]"
@@ -2837,18 +2835,7 @@ async def ask(dsh: Dsh, sid: str, prompt_text: str) -> str:
     return await dsh.wait_reply(sid, baseline)
 
 
-SILENT_REPLY_RULE = (
-    "这轮如果你判断不用接话，只回 SKIP，不要解释。\n"
-    "适合不回：\n"
-    "- 主人像是在分几条说，话还没说完（停在「然后」「还有」「就是」「我想」「你猜」，或明显说到一半）\n"
-    "- 主人只是发个表情收尾、嗯、好、晚安\n"
-    "- 话已经说完了，没有需要接的\n"
-    "- 你确实没什么想说的\n"
-    "不适合不回：\n"
-    "- 主人在问你\n"
-    "- 主人在难受、求助\n"
-    "- 你刚才说错了，需要补"
-)
+# SILENT_REPLY_RULE 已移入插件 QQ_PROTOCOL（2026-12-01）。
 
 
 SPONTANEOUS_PROMPT = (

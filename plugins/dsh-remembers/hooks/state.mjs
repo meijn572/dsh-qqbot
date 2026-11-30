@@ -88,6 +88,23 @@ export function renderState(state, prev, proactive, thinkCn) {
   // 这三条是配置（"大约每 N 句配一张"），性质和人设一样稳定，
   // 不该每轮伪装成用户消息。现在在 persona.mjs 的【铁律】里。
 
+  // ---------- 6. 现在几点（按小时去重） ----------
+  // 2026-12-01：DSH 的 time-context 插件关掉了（它每轮 262 字，其中有用
+  // 的只有时间戳本身）。改在这里带一行。
+  //
+  // ⚠️ 必须按「小时」去重，不能按分钟：每轮都变的话，缓存前缀每轮都断，
+  //    那些本来能命中的历史全部要重算。
+  const nowStamp = (() => {
+    const d = new Date();
+    const p2 = (n) => String(n).padStart(2, "0");
+    return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:00`;
+  })();
+  const nowHash = hash(nowStamp);
+  if (hashes.clock !== nowHash) {
+    hashes.clock = nowHash;
+    blocks.push(`现在：${nowStamp}。`);
+  }
+
   if (!blocks.length) return { text: "", hashes };
   return {
     text: '<dsh-remembers source="state">\n' + blocks.join("\n") + "\n</dsh-remembers>",
