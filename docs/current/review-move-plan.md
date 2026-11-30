@@ -1,0 +1,140 @@
+# 搬移清单：把复盘搬到主对话
+
+日期：2026-12-01
+
+---
+
+## 一、现在的链路（四段）
+
+```
+① service/scheduler.py 的 _tick_review
+     每 6 小时探一次，实际周期看 schedule.persona_review.days
+     ↓ POST /task/review（自己调自己）
+② service/server.py 的 /task/<name>
+     task_mod.run(store, llm, embedder, name, body)
+     ↓
+③ service/tasks/<name>.py 的 run()
+     拼 prompt = SYSTEM + build_task_prompt(events, since, until)
+     ↓ run_session("profile", prompt, expect="ops")
+④ service/session_run.py
+     subprocess.run([DSH_EXE, --profile review, prompt])
+     起一个一次性子进程，读 stdout 里的 JSON
+```
+
+**要搬的只有第 ④ 段。**
+
+**①②③ 全部保留** —— 它们只管「什么时候跑、拼什么、怎么解析」。
+
+---
+
+## 二、搬到哪
+
+**④ 从「起子进程」改成「在主会话跑一轮」。**
+
+```python
+# service/session_run.py
+run(task, prompt, expect)           # 子进程（保留，作回退）
+run_in_main(task, prompt, expect)   # 主会话（新）
+```
+
+### 怎么把 prompt 送进主会话：方向反转，bridge 主动来取
+
+```
+bridge 的新定时器 review_loop
+  ↓ 到点（3 天 / 窗口 80%，取先到）
+  ↓ GET /task/next?name=profile       service 返回拼好的 prompt
+  ↓ internal_turn(dsh, main_sid, chat_key, prompt)
+  ↓ 拿到回复
+  ↓ POST /task/apply {name, data}     service 解析 + 写库
+```
+
+**为什么不让 service 推给 bridge：**
+
+```
+bridge 没有 HTTP 服务端（查过 aiohttp.web 用量 0）
+给它加 = 多一套服务、多一个端口、多一份攻击面
+而 bridge 本来就有定时器和 internal_turn
+```
+
+---
+
+## 三、具体要改什么
+
+### 3.1 service 侧
+
+| 改哪 | 改什么 | 量 |
+|---|---|---|
+| `tasks/__init__.py` | `run()` 加 `mode` 参数 | 10 行 |
+| `tasks/<name>.py` × 4 | `run()` 拆成 `prepare(body)` + `apply(body, data)` | 各 30 行 |
+| `server.py` | 加 `GET /task/next`（返回 prompt 不跑）<br>加 `POST /task/apply`（收 JSON 写库） | 40 行 |
+
+**最后一条是最大的改动** —— 现在 `run()` 是一体的（拼+跑+写库），
+要拆开才能让 bridge 插手。
+
+### 3.2 bridge 侧
+
+| 改哪 | 改什么 | 量 |
+|---|---|---|
+| `bridge.py` | 加 `review_loop()` | 60 行 |
+| `bridge.py` | `run()` 里 `create_task(review_loop(dsh))` | 1 行 |
+| `bridge.py` | 复用 `chat_lock`，复盘时占锁 | 5 行 |
+
+### 3.3 提示词侧
+
+| 改哪 | 改什么 | 量 |
+|---|---|---|
+| `tasks/<name>.py` × 4 | prompt 开头加「（内部整理，不回复用户）」 | 各 2 行 |
+| `prompts/<name>.py` × 4 | 把「用 read_window 读原话」改成「这段对话里说过的都在上面」 | 各 5 行 |
+
+**第二项是关键。** 不这么改，她在主会话里还是会调 24 次工具。
+
+---
+
+## 四、要处理的失败情况
+
+**`/task/next` 返回 prompt，「写库」在 `/task/apply`，中间隔着一次 DSH 调用。**
+
+```
+甲  service 不记「跑过」，下次再来       代价：可能重复跑
+乙  bridge 重试                          代价：复杂
+丙  和现在一样 —— 跑坏了就报错，面板能看到   现在的做法
+```
+
+**我倾向丙。** `review_runs` 已经会记录失败。
+
+---
+
+## 五、一个简化机会（现在不做）
+
+**四个复盘的 `run()` 里，「解析 JSON、清洗 ops」可以共用，不用各写一遍。**
+
+**但现在不动** —— 搬到主会话本身已经要改四个文件，再同时重构风险叠加。
+
+**等搬完、跑通了再收。**
+
+---
+
+## 六、实施顺序
+
+```
+1  tasks/__init__ 加 mode + server.py 加两个端点      骨架
+2  profile 拆 prepare / apply，子进程模式仍能跑       第一个，验证不破坏
+3  bridge.py 加 review_loop                          接通
+4  真跑一次 profile 复盘，端到端验收                   验收
+5  relationship / style / review 依次跟上             复制模式
+6  四个 prompt 加「（内部」前缀 + 改证据获取方式        配套
+```
+
+**先做一个验证，通了再复制。不要四个一起改。**
+
+---
+
+## 七、要你确认
+
+```
+一、bridge 主动来取（GET /task/next），还是 service 推？
+二、先拆 profile 一个验证，还是四个一起？
+三、拆的时候顺手把「解析 JSON」收成共用吗？
+```
+
+**我建议：bridge 主动取 / 先 profile 一个 / 共用等搬完再说。**
