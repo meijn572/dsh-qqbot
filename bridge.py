@@ -1426,7 +1426,7 @@ async def _process_locked(dsh: Dsh, onebot: OneBot, mtype: str, target: int, cha
         # 压成摘要，压出来的未必是接着聊要用的。交接只留三块真需要的。
         try:
             _used, _win = await _pressure_info(dsh, sid)
-            _limit = handoff_threshold()
+            _limit = handoff_threshold(_win)
             if _used and _used >= _limit:
                 log.info("会话已用 %s tok（窗口 %s 的 %.1f%%），先写交接",
                          _used, _win, (_used / _win * 100) if _win else 0)
@@ -2088,20 +2088,36 @@ async def build_handoff(dsh: Dsh, sid: str, chat_key: str) -> str:
     return body
 
 
-def handoff_threshold() -> int:
+def handoff_threshold(win: int = 0) -> int:
     """触发交接的 token 阈值。
 
-    用固定值不用比例：实际窗口是 1,048,576（1M），按比例算 0.55 就是 576K，
-    那要几百轮才触发 —— 那时内容早重复得没法看了。
+    2026-12-01：改成**按窗口比例**算（`chat_handoff_ratio`，默认 0.85）。
 
-    150K 的依据（实测）：
-      新会话起步价约 18K（system 1.8K + tools 4.2K + 历史 tool/result）
-      67 轮的会话 69K，平均每轮约 1K
-      150K ≈ 130 轮，接近「聊了一两周」
+    以前是固定 150K，那是「一轮约 4K、聊四十轮换一次」那套参数的遗留。
+    现在会话要攒三天才复盘（实测约 450~500K），150K 会在第一天就把会话换掉，
+    复盘永远等不到三天 —— 那就成了「每次换会话都顺手复个盘」，
+    而复盘要的原话根本还没攒够。
 
-    下限 30000：会话起步就 18K，阈值必须明显高于它，
+    三层阈值，越靠后越少发生：
+
+        0.80 窗口   复盘循环触发，跑完换会话（正常路径）
+        0.85 窗口   万一复盘没跑成，收到消息时先写交接再换（这里是那条）
+        0.90 窗口   DSH 自己压缩（cordis.patch.yml 里 compaction 那节）
+
+    下限 30000 留着：会话起步就 18~40K，阈值必须明显高于它，
     否则会「刚聊几句就换会话」→ 新会话又是 18K → 无限换。
     """
+    try:
+        win = int(win or 0)
+    except (TypeError, ValueError):
+        win = 0
+    try:
+        ratio = float(CONFIG.get("chat_handoff_ratio") or 0.85)
+    except (TypeError, ValueError):
+        ratio = 0.85
+    if win > 0 and ratio > 0:
+        return max(30000, int(win * ratio))
+    # 不知道窗口（探测失败）就退回固定值；配了就用配的
     try:
         raw = CONFIG.get("chat_handoff_tokens") or CONFIG.get("chat_context_tokens")
         return max(30000, int(raw or 150000))

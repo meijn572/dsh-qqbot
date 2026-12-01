@@ -212,5 +212,6 @@
   "split_max_bubbles": 0,
   "merge_seconds": 12,
   "group_merge_seconds": 20
- }
+ },
+ "chat_handoff_ratio": 0.85
 }
