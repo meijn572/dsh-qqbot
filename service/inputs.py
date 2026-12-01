@@ -813,9 +813,13 @@ def recipe_recall(store, body: dict, embedder=None) -> dict:
         title = str(item.get("thread_title") or "").strip()
         ts = float(item.get("ts") or 0)
         # 老事只给一行标题（约 30 字 vs 正文 200~400 字）
+        #
+        # 标题不再截到 20 字：12-01 把 218 条 L3 的标题批量重写过，中位 17 字、
+        # 最长 29 字 —— 截在 20 会把「他申请毕业论文导师，发完就一直看有没有回复」
+        # 切成半句，正好把「后来怎样」切掉，反而比原来五个字的标题还难认。
         if tier == "L3" and title and ts and ts < cut_ts:
             stamp = time.strftime("%m-%d %H:%M", time.localtime(ts))
-            one_lines = [f"[记得的事 · {title[:20]} · {stamp}]"]
+            one_lines = [f"[记得的事 · {title[:32]} · {stamp}]"]
         else:
             one_lines = [render_memory_line(
                 {**item, "text": text}, collapse=False,

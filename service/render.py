@@ -55,8 +55,10 @@ def render_memory_line(item: dict, *, with_id: bool = False,
     with_time    带时间戳；None 时按层决定
     text_chars   截断长度，0 表示不截
     with_title   L3 带上标题。标题是她指认某件事的把手 ——
-                 7 个字、几乎不重名，比正文好记，比编号自然。
+                 写的是「当时发生了什么」，比正文好记，比编号自然。
                  她想细看时用 read_event(title=…) 精确取，不用模糊搜。
+                 截断放宽到 32 字：12-01 重写后标题中位 17 字，
+                 原来卡 20 会把「…发完就一直看有没有回复」这种尾巴切掉。
     """
     tier = str(item.get("tier") or "").upper()
     text = str(item.get("text") or "").strip()
@@ -71,7 +73,7 @@ def render_memory_line(item: dict, *, with_id: bool = False,
     title = str(item.get("thread_title") or item.get("title") or "").strip()
     if with_title and title:
         # 标题排在时间前面：她扫一眼就知道是哪件事，不用读完整段
-        label = f"{label} · {title[:20]}"
+        label = f"{label} · {title[:32]}"
     if with_id and item.get("id"):
         # 复盘要能指回具体条目（source 字段要填这个数字）。
         # 用括注而不是冒号，读起来像注解，不像编号：「上次聊到的（1481）」
