@@ -739,6 +739,14 @@ _PROMPT_CODE_FILES = (
     "hooks/state.mjs",
 )
 
+# 不止插件代码：profile 的开关（哪些工具给她用、time-context 开不开）
+# 也改 system prompt 和工具表。以前它不在指纹里，于是改完 cordis.patch.yml
+# 重启 DSH，旧会话照旧跑旧的一套 —— 2026-12-01 就踩过一次：工具从 44 个
+# 改成 38 个，会话里还是 38 个，只能手工 bump prompt_version 才生效。
+# 只算 patch 这份（我们自己写的）；cordis.yml 是 DSH 每次启动重写的，
+# 算进来会导致「每重启一次 DSH 就换一次会话」。
+_PROMPT_CONFIG_FILES = ("cordis.patch.yml",)
+
 
 def prompt_code_sig() -> str:
     """构建 system prompt 的插件代码签名。
@@ -752,6 +760,13 @@ def prompt_code_sig() -> str:
     for rel in _PROMPT_CODE_FILES:
         try:
             st = (base / rel).stat()
+        except OSError:
+            continue
+        parts.append(f"{rel}:{st.st_size}:{int(st.st_mtime)}")
+    profile_dir = DSH_HOME / "profiles" / "qqbot2"
+    for rel in _PROMPT_CONFIG_FILES:
+        try:
+            st = (profile_dir / rel).stat()
         except OSError:
             continue
         parts.append(f"{rel}:{st.st_size}:{int(st.st_mtime)}")
