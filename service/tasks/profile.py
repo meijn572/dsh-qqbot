@@ -108,7 +108,12 @@ def prepare(store, llm, embedder, body: dict) -> dict:
     since, until = win["since"], win["until"]
     draft = str(store.get_user_profile() or "").strip()
     events = inputs.events_in_window(store, since, until)
-    prompt = (PROFILE_SYSTEM + "\n\n"
+    # 「（内部整理」这个开头不是给人看的，是给记忆插件的判据：
+    # INTERNAL_HEAD 命中 → 整轮不进 L0。复盘的任务书有三千字，
+    # 跑在主会话里如果不带这个前缀，会被当成主人说的话存一条 L0，
+    # 她过几天翻记忆会看到「主人让我改画像」这种根本没发生过的事。
+    prompt = ("（内部整理，不回复用户）\n\n"
+              + PROFILE_SYSTEM + "\n\n"
               + build_task_prompt(events, since, until,
                                   in_main=bool(body.get("in_main"))))
     return {"ok": True, "task": "profile", "prompt": prompt, "expect": "ops",

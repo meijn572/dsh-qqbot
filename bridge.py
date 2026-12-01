@@ -2041,11 +2041,17 @@ async def recent_dialogue(segments: int = 8) -> str:
             if not text:
                 continue
             # 自己刷 B 站的那几条不算「聊过」——
-            # 那是她的活动记录，不是对话。判据是 tags 里的 "bili"
-            #（第 4 步会把正文前缀也改了，这里双保险）。
+            # 那是她的活动记录，不是对话。判据是 tags 里的 "bili"，
+            # 加上两种「没发出去」的前缀：
+            #   （自己刷到的）  桥接替她写的笔记
+            #   （没发给他）    她自己的时间那一轮说的话（插件写的）
+            # 后一种是 2026-12-01 补的：以前那轮被记成「我：…」，
+            # 于是她刷完 B 站的自言自语会混进「我们最近在聊什么」。
             tags = r.get("tags")
             tag_text = " ".join(str(t) for t in tags) if isinstance(tags, list) else str(tags or "")
-            if "bili" in tag_text or text.startswith("（自己刷到的）"):
+            if "bili" in tag_text:
+                continue
+            if text.startswith(("（自己刷到的）", "（没发给他）")):
                 continue
             lines.append(text)
         lines.append("")          # 段之间空一行
@@ -2218,7 +2224,8 @@ async def review_once(dsh: Dsh, chat_key: str, task: str = "profile") -> dict:
              task, len(prompt), used)
 
     started = time.time()
-    reply = await internal_turn(dsh, sid, chat_key, prompt)
+    # 复盘要一口气写完几十条 ops（还常常先想一想），150 秒不够。
+    reply = await internal_turn(dsh, sid, chat_key, prompt, timeout=600.0)
     seconds = time.time() - started
     if not str(reply or "").strip():
         return {"ok": False, "error": "empty-reply", "seconds": round(seconds, 1)}
@@ -2403,13 +2410,19 @@ def quiet_now() -> bool:
     return hour >= start or hour < end
 
 
-async def internal_turn(dsh: Dsh, sid: str, chat_key: str, prompt: str, images: list[str] | None = None) -> str:
+async def internal_turn(dsh: Dsh, sid: str, chat_key: str, prompt: str, images: list[str] | None = None,
+                        timeout: float = 150.0) -> str:
+    """在主会话里跑一轮内部提示，不发 QQ、不进 L0（提示以「内部」开头时）。
+
+    `timeout` 默认 150 秒，够日常维护轮用。复盘要一次写完几十条 ops，
+    可能比这久，所以那边显式调大 —— 等不到回复等于这一轮白跑。
+    """
     SUPPRESS[chat_key] = SUPPRESS.get(chat_key, 0) + 1
     try:
         proj = await dsh.projections(sid)
         baseline = int(proj.get("asOfSeq") or 0)
         await dsh.prompt(sid, prompt, images=images)
-        reply = await dsh.wait_reply(sid, baseline)
+        reply = await dsh.wait_reply(sid, baseline, timeout=timeout)
     except Exception as exc:  # noqa: BLE001
         log.warning("internal_turn failed: %s", exc)
         reply = ""

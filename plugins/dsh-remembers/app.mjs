@@ -626,6 +626,15 @@ const soft = (key) => {
       // cleanNudge 靠开头判断，认不出，第 2、3 行当成主人说的话进了 L0。
       // #3117 就是这样：只剩「3. 想撒个娇（…）」一行。
       const cleanedBody = cleanNudge(body);
+      // 「她自己的时间」轮：整条 prompt 就是一个 bridge-note，剥完什么都不剩。
+      //
+      // 典型是刷完 B 站那一轮（「你刚自己刷完 B 站…这一轮你说的话不会发到他手机上」），
+      // 还有换会话时注入的交接便条。这两轮里她确实会说话，但**一个字都没发出去**。
+      //
+      // 以前这种轮和唤醒轮长得一模一样（都是 user 空、assistant 有内容），
+      // flushTurn 就按「我：…」写进 L0 —— 她事后翻记忆会以为自己跟他分享过。
+      // 内容该留（刷到什么、什么反应是她的经历），格式不能和真说过的话一样。
+      state.noteOnlyTurn = /\[\[bridge-note\]\]/.test(body) && !cleanedBody;
       if (!cleanedBody) {
         // 剥完什么都不剩 = 这条是唤醒提示（或内部提示）。记一下见过唤醒，
         // 这样即使同一轮里先有回灌、后有唤醒，她对着唤醒说的话也不会被
@@ -702,6 +711,7 @@ const soft = (key) => {
       state.internalTurn = false;
       state.turnUser = "";
       state.turnAssistant = "";
+      state.noteOnlyTurn = false;
       console.log("[dsh-remembers-debug] skip internal session=" + state.id
         + " user=" + JSON.stringify(user.slice(0, 120)));
       return;
@@ -746,7 +756,11 @@ const soft = (key) => {
     state.turnState = "";
     state.turnWake = "";
     state.turnSkipped = false;
-    console.log("[dsh-remembers-debug] flush cfg extract=" + config.extract + " captureRaw=" + config.captureRaw + " userLen=" + user.length + " asstLen=" + assistant.length);
+    // 这一轮是不是「她自己的时间」（prompt 只有 bridge-note）—— capture 里置的。
+    // 必须在清 turnXxx 之前取走，和 turnMood 那边一个道理。
+    const noteOnlyTurn = state.noteOnlyTurn === true;
+    state.noteOnlyTurn = false;
+    console.log("[dsh-remembers-debug] flush cfg extract=" + config.extract + " captureRaw=" + config.captureRaw + " userLen=" + user.length + " asstLen=" + assistant.length + " noteOnly=" + noteOnlyTurn);
     // 自我认知复盘已改由服务端每天 22:00 触发，不再按 20 轮截断计数。
     // 互动计数：只统计私聊；群聊不涨全局关系。
     if (keptUser && assistant && scopeOf.scope.startsWith("private:")) {
@@ -831,9 +845,14 @@ const soft = (key) => {
         + " user=" + JSON.stringify(keptUser));
     }
     // 用户侧可能是空的（唤醒轮），那就只记她说的那句
+    //
+    // 「她自己的时间」轮（noteOnlyTurn）换个前缀：那些话没发出去。
+    // 写成「我：」会让她以后翻到这条时以为自己跟他说过 ——
+    // 桥接写自主笔记时用的「（自己刷到的）」是同一个道理。
+    const selfHead = noteOnlyTurn ? "（没发给他）" : "我：";
     const merged = [
       keptUser ? `主人：${keptUser}` : "",
-      assistant ? `我：${assistant}` : "",
+      assistant ? `${selfHead}${assistant}` : "",
     ].filter(Boolean).join("\n");
 
     // ---- 门控 1：惊讶度决定这一轮值不值得进 L0 ----
