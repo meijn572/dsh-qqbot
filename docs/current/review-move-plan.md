@@ -27,10 +27,19 @@ POST /task/apply  {"raw":"…[[state:无]]…{ops}"} → 挖出 JSON、dry_run �
 in_main 没打开时  /task/next 直接回 skipped: not-in-main（bridge 什么都不做）
 ```
 
-**端到端还没跑过** —— 真跑一次要么等 72 小时，要么手工 force。
-跑的办法：`POST /task/next {"name":"profile","force":true}` 拿到 prompt 之后，
-bridge 那边挑个她正闲的时刻手动触发一次（或直接把 meta 里的
-`profile.last_run` 往前挪，让 review_loop 自己到期）。
+**端到端验过一遍（2026-12-01 18:52，`scripts/try_review_in_main.py`）：**
+另开一个 scratch 会话（不碰她真正的聊天会话），把 `/task/next` 出的题目丢进去：
+
+```
+题目 2,929 字，第一个字是「（」        ← INTERNAL_HEAD 认得出，这轮不进 L0
+她的回复 11 字：{"ops": []}            ← 干净 JSON，没有 [[state:…]] 夹带
+apply: ok=True changed=False reason=nothing-to-change
+```
+
+**还没跑过的只剩「真会话里那一轮」** —— 现在等 72 小时自然到期，
+或者把 meta 里 `profile.last_run` 往前挪，让 review_loop 自己到期。
+（这次窗口里没有新事件，所以她正确地给了空 ops，没验到「有 ops 时怎么落库」——
+那一段是 apply 的单元，`--dry-run` 打接口时验过了。）
 
 ---
 
