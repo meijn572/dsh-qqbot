@@ -1,6 +1,36 @@
 # 搬移清单：把复盘搬到主对话
 
 日期：2026-12-01
+状态：**profile 已搬通（2026-12-01 18:40），其余三个还没动**
+
+---
+
+## 零、已经落地的部分（profile）
+
+```
+config.json    schedule.profile_refresh.in_main = true      ← 开关，翻一个加一个
+service        task_config.py（新）  读 schedule.*，in_main / interval_hours
+               tasks/__init__.py     run(mode=run|prepare|apply) + EXPECT 表
+               tasks/profile.py      prepare / apply / run(=prepare+子进程+apply)
+               prompts/profile.py    build_task_prompt(in_main=) 两种措辞
+               server.py             POST /task/next（出题） /task/apply（落库）
+               scheduler.py          搬过来的任务不再叫子进程（_moved_in_main）
+bridge.py      review_loop / review_once / rotate_after_review / _svc_post
+```
+
+**验证过的**（服务重启后手工打）：
+
+```
+POST /task/next   {"name":"profile"}            → skipped: too-soon（72h 内）
+POST /task/next   {"name":"profile","force":1}  → prompt 2,915 字，尾段是「原话就在上面」
+POST /task/apply  {"raw":"…[[state:无]]…{ops}"} → 挖出 JSON、dry_run 预览正确
+in_main 没打开时  /task/next 直接回 skipped: not-in-main（bridge 什么都不做）
+```
+
+**端到端还没跑过** —— 真跑一次要么等 72 小时，要么手工 force。
+跑的办法：`POST /task/next {"name":"profile","force":true}` 拿到 prompt 之后，
+bridge 那边挑个她正闲的时刻手动触发一次（或直接把 meta 里的
+`profile.last_run` 往前挪，让 review_loop 自己到期）。
 
 ---
 

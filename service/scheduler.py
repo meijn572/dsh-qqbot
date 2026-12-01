@@ -27,6 +27,20 @@ import time
 import datetime
 
 
+def _moved_in_main(task: str) -> bool:
+    """这个复盘是不是已经搬到主对话里了。
+
+    搬过去之后「跑」由 bridge 在主聊天会话里做，这边再叫一次
+    就是白起一个子进程 —— 两边还会抢同一个 last_run。
+    所以搬一个，这边就静一个。开关在 config 的 schedule.<node>.in_main。
+    """
+    try:
+        import task_config
+        return task_config.in_main(task)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _log(msg: str) -> None:
     print(f"[scheduler] {msg}", flush=True)
 
@@ -200,6 +214,8 @@ class Scheduler:
         last = float(st.get("profile_poke") or 0)
         if now - last < 3600:
             return False
+        if _moved_in_main("profile"):
+            return False
         st["profile_poke"] = now
         threading.Thread(target=self._post, args=("/task/profile", {}),
                          name="dsh-profile", daemon=True).start()
@@ -218,6 +234,8 @@ class Scheduler:
         last = float(st.get("style_poke") or 0)
         if now - last < 6 * 3600:
             return False
+        if _moved_in_main("style"):
+            return False
         st["style_poke"] = now
         threading.Thread(target=self._post, args=("/task/style", {}),
                          name="dsh-style", daemon=True).start()
@@ -235,6 +253,8 @@ class Scheduler:
         """
         last = float(st.get("relationship_poke") or 0)
         if now - last < 2 * 3600:
+            return False
+        if _moved_in_main("relationship"):
             return False
         st["relationship_poke"] = now
         threading.Thread(target=self._post, args=("/task/relationship", {}),
@@ -348,6 +368,8 @@ class Scheduler:
         """
         last = float(st.get("review_poke") or 0)
         if now - last < 6 * 3600:
+            return False
+        if _moved_in_main("review"):
             return False
         st["review_poke"] = now
         threading.Thread(target=self._post, args=("/task/review", {}),

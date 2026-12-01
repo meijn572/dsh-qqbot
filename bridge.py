@@ -2089,6 +2089,163 @@ def handoff_threshold() -> int:
 
 
 # ---------------------------------------------------------------------------
+# 复盘：在主对话里跑
+# ---------------------------------------------------------------------------
+#
+# 以前四个复盘各自起一个一次性子进程（--profile review），证据靠
+# read_window 从记忆库里重新读一遍 —— 一次 2~5 万字、24 次工具调用。
+#
+# 搬到主会话之后，那些原话本来就在上下文里，一次工具调用都不用。
+# 分工是反的：bridge 主动来取（service 里没有 push 通道，bridge 也没有
+# HTTP 服务端），所以：
+#
+#     POST /task/next    → service 拼好题目（只管出题，不跑不写）
+#     internal_turn      → 在主聊天会话里跑一轮（不发 QQ，内部轮不进 L0）
+#     POST /task/apply   → 她原话整段送回去，由 service 挖 JSON 并落库
+#
+# 出题和落库都在 service，bridge 只负责中间那一下 —— 两条路（子进程/主会话）
+# 的业务逻辑因此还是只有一份。
+#
+# 哪个任务搬过来了由 config 的 schedule.<node>.in_main 决定：没搬的，
+# /task/next 会直接回 skipped: not-in-main，这边什么都不做。
+
+REVIEW_POLL_SECONDS = 600          # 多久问一次「到期没」
+REVIEW_FORCE_RATIO = 0.80          # 窗口占到这么多就提前复盘
+
+
+def _svc_post(path: str, body: dict, timeout: float = 120.0) -> dict:
+    """给记忆服务发一个 JSON POST，同步返回解析后的 JSON。
+
+    全是短请求，所以同步写；调用点用 asyncio.to_thread 包一层，
+    别把事件循环卡住 —— 拼题目那条要读几天的 L3，几百毫秒到几秒。
+    """
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        CMEM_BASE + path, data=data,
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8") or "{}")
+
+
+async def rotate_after_review(dsh: Dsh, chat_key: str) -> str:
+    """复盘跑完换个新会话 —— 那一轮任务书（几千字）不该跟着往下聊。
+
+    和「上下文满了换会话」同一套做法：让旧会话自己写交接 → 存盘 →
+    新会话带着便条起步。交接没写成就不换（否则新会话等于从零开始）。
+    """
+    entry = state_entry(chat_key)
+    old_sid = str(entry.get("sid") or "")
+    if not old_sid:
+        return ""
+    note = ""
+    used = 0
+    try:
+        used = await _pressure_tokens(dsh, old_sid)
+        note = await build_handoff(dsh, old_sid, chat_key)
+        if note:
+            save_handoff(chat_key, note, used)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("复盘后写交接失败：%s", exc)
+    if not note:
+        note = load_handoff(chat_key)
+    if not note:
+        log.warning("复盘后交接是空的，先不换会话（旧会话 %s tok）", used)
+        return ""
+
+    ph = await persona_fingerprint()
+    sid = await dsh.create_session()
+    set_state(chat_key, sid, 0, ph=ph)
+    try:
+        await dsh.ensure_title(sid, f"qqbot:{chat_key}")
+        proj = await dsh.projections(sid)
+        await dsh.prompt(
+            sid,
+            "[[bridge-note]]\n"
+            "（这是你换会话前给自己留的便条，接着用就行，"
+            "别提「交接」这件事。）\n\n"
+            + note
+            + "\n[[/bridge-note]]",
+        )
+        await dsh.wait_reply(sid, int(proj.get("asOfSeq") or 0))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("复盘后注入新交接失败：%s", exc)
+    note_session_event("rotate", chat_key, old_sid,
+                       f"复盘后换新会话（旧会话 {used} tok）", tokens=used)
+    log.info("复盘后已换新会话 %s，便条 %s 字", sid[-12:], len(note))
+    return sid
+
+
+async def review_once(dsh: Dsh, chat_key: str, task: str = "profile") -> dict:
+    """跑一轮复盘：取题 → 主会话跑 → 落库 → 换会话。"""
+    entry = state_entry(chat_key)
+    sid = str(entry.get("sid") or "")
+    if not sid:
+        return {"ok": False, "error": "no-session"}
+
+    # 窗口快到顶就别等那个三天了 —— 先复盘再换会话，比让 DSH 自己压缩好。
+    used, win = await _pressure_info(dsh, sid)
+    force = bool(win) and used >= win * REVIEW_FORCE_RATIO
+    if force:
+        log.info("上下文 %s/%s（%.0f%%），提前复盘", used, win, used / win * 100)
+
+    prep = await asyncio.to_thread(_svc_post, "/task/next",
+                                   {"name": task, "force": force})
+    if not prep.get("ok"):
+        return {"ok": False, "error": prep.get("error") or "prepare-failed"}
+    if prep.get("skipped"):
+        return {"ok": True, "skipped": prep.get("skipped"),
+                "next_in_min": prep.get("next_in_min")}
+
+    prompt = str(prep.get("prompt") or "")
+    if not prompt:
+        return {"ok": False, "error": "empty-prompt"}
+    log.info("开始 %s 复盘：题目 %s 字（%s tok）",
+             task, len(prompt), used)
+
+    started = time.time()
+    reply = await internal_turn(dsh, sid, chat_key, prompt)
+    seconds = time.time() - started
+    if not str(reply or "").strip():
+        return {"ok": False, "error": "empty-reply", "seconds": round(seconds, 1)}
+
+    out = await asyncio.to_thread(
+        _svc_post, "/task/apply",
+        {"name": task, "raw": reply, "now": prep.get("now"),
+         "seconds": seconds})
+    log.info("%s 复盘跑完 %.0fs：ok=%s changed=%s err=%s",
+             task, seconds, out.get("ok"), out.get("changed"), out.get("error"))
+    if not out.get("ok"):
+        return out
+
+    # 复盘的结果她本来就知道（是她自己刚改的），所以这里不做任何交接说明 ——
+    # 换会话时那份便条（HANDOFF_PROMPT）是另一件事，那条路已经在了。
+    await rotate_after_review(dsh, chat_key)
+    return out
+
+
+async def review_loop(dsh: Dsh, chat_key: str) -> None:
+    """定时问 service「该复盘了吗」，该跑就在主会话里跑。
+
+    周期判断（3 天 / 窗口 80% 取先到）都在 service 和 review_once 里，
+    这里只负责按时问一句。
+    """
+    await asyncio.sleep(180)      # 刚起来别跟启动抢 DSH
+    while True:
+        try:
+            lock = chat_lock(chat_key)
+            if lock.locked():
+                # 正在聊天，等下一轮 —— 复盘要占着会话好几分钟，
+                # 插在两人对话中间会让她把正在说的话当成素材。
+                pass
+            else:
+                async with lock:
+                    await review_once(dsh, chat_key)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("review_loop err: %s", exc)
+        await asyncio.sleep(REVIEW_POLL_SECONDS)
+
+
+# ---------------------------------------------------------------------------
 def note_last_said(chat_key: str, text: str) -> None:
     """记下「她主动说过的最后一句」，等下次接话时提醒她一句。"""
     body = str(text or "").strip()
@@ -3419,8 +3576,11 @@ async def run() -> None:
     onebot = OneBot()
     asyncio.create_task(inject_watch(dsh, onebot))
     asyncio.create_task(group_proactive_loop(dsh, onebot))
-    # 画像刷新、风格复盘、关系复盘、人格复盘的闹钟都已经在服务端
-    # scheduler 里了，这边不再起任何复盘循环 —— 那本来就不是桥接的事。
+    # 画像刷新、风格复盘、关系复盘、人格复盘的**闹钟**还在服务端 scheduler 里，
+    # 但评审搬进主对话之后，它们由 review_loop 到点来取题、在这里跑。
+    # 哪个任务搬过来了由 config 的 schedule.<node>.in_main 决定 ——
+    # 没搬的（现在还没搬的都算），scheduler 照旧叫子进程，这边什么都不做。
+    asyncio.create_task(review_loop(dsh, OWNER_CHAT_KEY))
     asyncio.create_task(qzone_loop(dsh, onebot))
     asyncio.create_task(observation_archive_loop())
     # 日记的开关和时刻都在 schedule.diary 里（原来读顶层 CONFIG["diary"]，

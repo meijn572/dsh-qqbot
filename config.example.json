@@ -123,7 +123,8 @@
    "days": 3
   },
   "profile_refresh": {
-   "hours": 24
+   "hours": 72,
+   "in_main": true
   },
   "persona_review": {
    "days": 5

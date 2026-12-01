@@ -16,8 +16,6 @@
 """
 from __future__ import annotations
 
-import json
-import os
 import re
 import time
 
@@ -75,46 +73,72 @@ ALIASES = {
 }
 
 
-def run(store, llm, embedder, body: dict) -> dict:
-    import inputs
+def _window(store, body: dict) -> dict:
+    """算这次要覆盖的时间窗，顺便做节流判断。
+
+    prepare 和 run 共用 —— 少一份就少一处会算错的地方。
+    """
     now = time.time()
     last_run = store.meta_get_float(META_LAST_RUN, 0.0)
     hours = _interval_hours()
     # dry_run 和 force 都不受节流限制，否则没法手工验证
     bypass = bool(body.get("force") or body.get("dry_run"))
     if not bypass and hours > 0 and last_run and now - last_run < hours * 3600:
-        return {"ok": True, "task": "profile", "skipped": "too-soon",
+        return {"due": False,
                 "next_in_min": int((hours * 3600 - (now - last_run)) / 60)}
-
     # 窗口：上次跑到现在；第一次跑退 3 天。
     since = float(body.get("since") or 0) or last_run or (now - 3 * 86400)
     until = float(body.get("until") or 0) or now
+    return {"due": True, "now": now, "since": since, "until": until,
+            "last_run": last_run}
 
-    old_text = str(store.get_user_profile() or "").strip()
-    # 任务书不再贴现有画像（system prompt 里逐字都有），改成给 L3 事件
+
+def prepare(store, llm, embedder, body: dict) -> dict:
+    """只拼任务书，不跑模型、不写库。
+
+    搬进主对话之后，"跑"这一步是 bridge 在主聊天会话里做的，
+    service 只负责把题目出好 —— 这样两边都不用知道对方的窗口怎么算。
+    """
+    import inputs
+    win = _window(store, body)
+    if not win["due"]:
+        return {"ok": True, "task": "profile", "skipped": "too-soon",
+                "next_in_min": win["next_in_min"]}
+
+    since, until = win["since"], win["until"]
+    draft = str(store.get_user_profile() or "").strip()
     events = inputs.events_in_window(store, since, until)
     prompt = (PROFILE_SYSTEM + "\n\n"
-              + build_task_prompt(events, since, until))
-    result = run_session("profile", prompt, timeout=900, expect="ops")
-    if not result.get("ok"):
-        return {"ok": False, "task": "profile",
-                "error": result.get("error"),
-                "seconds": round(float(result.get("seconds") or 0), 1),
-                "raw_tail": result.get("raw_tail")}
+              + build_task_prompt(events, since, until,
+                                  in_main=bool(body.get("in_main"))))
+    return {"ok": True, "task": "profile", "prompt": prompt, "expect": "ops",
+            "since": since, "until": until, "now": win["now"],
+            "prompt_chars": len(prompt), "profile_chars": len(draft),
+            "events_chars": len(events)}
 
-    payload = result.get("data")
+
+def apply(store, llm, embedder, body: dict) -> dict:
+    """把跑回来的 ops 落到画像上。
+
+    从 run() 尾巴上原样拆出来的 —— 以前这段和"拼提示"黏在一起，
+    搬的时候只能整段搬走；拆开之后子进程和主会话两条路都走这里。
+    """
+    now = float(body.get("now") or 0) or time.time()
+    payload = body.get("data")
     if not isinstance(payload, dict):
         return {"ok": False, "error": "bad-shape", "task": "profile"}
 
+    old_text = str(store.get_user_profile() or "").strip()
     ops, junk = _clean_ops(payload.get("ops"))
     # 模型跑通了就算处理过这一窗素材，哪怕它说没东西要改。
     # 不推进的话，同一窗会被反复读、反复问。
     if not body.get("dry_run"):
         store.meta_set(META_LAST_RUN, f"{now:.3f}")
+    seconds = round(float(body.get("seconds") or 0), 1)
 
     if not ops:
         return {"ok": True, "task": "profile", "changed": False,
-                "reason": "nothing-to-change", "seconds": round(float(result.get("seconds") or 0), 1),
+                "reason": "nothing-to-change", "seconds": seconds,
                 "ignored_ops": junk}
 
     new_text, stats = apply_ops(old_text, ops)
@@ -125,13 +149,13 @@ def run(store, llm, embedder, body: dict) -> dict:
                 "ignored_ops": junk, "preview": new_text,
                 # 提到顶层：review_runs 读的是这里，面板靠它报「哪几句没对上」
                 "missed": (stats or {}).get("missed") or [],
-                "seconds": round(float(result.get("seconds") or 0), 1)}
+                "seconds": seconds}
 
     if new_text == old_text:
         return {"ok": True, "task": "profile", "changed": False,
                 "reason": "no-op", "ops": stats, "ignored_ops": junk,
                 "missed": (stats or {}).get("missed") or [],
-                "seconds": round(float(result.get("seconds") or 0), 1)}
+                "seconds": seconds}
 
     try:
         store.set_user_profile(new_text)
@@ -142,29 +166,36 @@ def run(store, llm, embedder, body: dict) -> dict:
             "ops": stats, "ignored_ops": junk,
             "missed": (stats or {}).get("missed") or [],
             "chars_before": len(old_text), "chars_after": len(new_text),
-            "seconds": round(float(result.get("seconds") or 0), 1)}
+            "seconds": seconds}
+
+
+def run(store, llm, embedder, body: dict) -> dict:
+    """老路：拼提示 → 起子进程 → 写库。
+
+    现在它只是 prepare + 子进程 + apply 的组合 —— 逻辑不再有第二份。
+    留着是因为主会话那条路万一不好使，还能退回这里跑。
+    """
+    prep = prepare(store, llm, embedder, body)
+    if not prep.get("ok") or not prep.get("prompt"):
+        return prep
+
+    result = run_session("profile", prep["prompt"], timeout=900, expect="ops")
+    if not result.get("ok"):
+        return {"ok": False, "task": "profile",
+                "error": result.get("error"),
+                "seconds": round(float(result.get("seconds") or 0), 1),
+                "raw_tail": result.get("raw_tail")}
+
+    return apply(store, llm, embedder,
+                 {**body, "data": result.get("data"),
+                  "now": prep.get("now"),
+                  "seconds": result.get("seconds")})
 
 
 def _interval_hours() -> float:
-    """多久跑一次。config 的 schedule.profile_refresh 优先 hours，其次 days。"""
-    node: dict = {}
-    path = os.environ.get("CMEM_MAIN_CONFIG") or ""
-    if path:
-        try:
-            with open(path, encoding="utf-8") as f:
-                schedule = (json.load(f) or {}).get("schedule") or {}
-            node = schedule.get("profile_refresh") or {}
-        except Exception:  # noqa: BLE001
-            node = {}
-    if not isinstance(node, dict):
-        return 24.0
-    for key, scale in (("hours", 1.0), ("days", 24.0)):
-        if key in node:
-            try:
-                return max(0.0, float(node[key]) * scale)
-            except (TypeError, ValueError):
-                continue
-    return 24.0
+    """多久跑一次。配置的 schedule.profile_refresh 决定（默认 72 小时）。"""
+    import task_config
+    return task_config.interval_hours("profile")
 
 
 # ---------------------------------------------------------------------------

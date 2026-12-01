@@ -382,6 +382,40 @@ class Handler(BaseHTTPRequestHandler):
                 r = store.meme_pack_remove(str(body.get("id") or ""))
             self._json(200, r)
             return
+        if path == "/task/next":
+            # 给 bridge 出题：只拼任务书，不跑模型、不写库。
+            #
+            # 为什么要分成"出题"和"落库"两步：复盘搬进主聊天会话之后，
+            # 中间那一步（跑模型）由 bridge 在主会话里做，service 够不着。
+            # 所以它先在 /task/next 拿题，跑完把结果送到 /task/apply。
+            body = self._body()
+            name = str(body.get("name") or "").strip().lower()
+            import task_config
+            if not task_config.in_main(name):
+                # 还没搬的任务：这里直接说「不归我出题」，免得 bridge
+                # 拿着一份给子进程写的题目去主会话里跑。
+                self._json(200, {"ok": True, "task": name,
+                                 "skipped": "not-in-main"})
+                return
+            body["in_main"] = True
+            import tasks as task_mod
+            self._json(200, task_mod.run(store, extractor.llm if extractor else None,
+                                         embedder, name, body, mode="prepare"))
+            return
+        if path == "/task/apply":
+            # 收 bridge 在主会话里跑回来的 JSON，解析 + 写库。
+            # 和 /task/<name> 走的是同一套 apply()，所以两条路的落库逻辑只有一份。
+            body = self._body()
+            name = str(body.get("name") or "").strip().lower()
+            import task_config
+            if not task_config.in_main(name):
+                self._json(200, {"ok": True, "task": name,
+                                 "skipped": "not-in-main"})
+                return
+            import tasks as task_mod
+            self._json(200, task_mod.run(store, extractor.llm if extractor else None,
+                                         embedder, name, body, mode="apply"))
+            return
         if path.startswith("/task/"):
             name = path[len("/task/"):].strip("/")
             body = self._body()

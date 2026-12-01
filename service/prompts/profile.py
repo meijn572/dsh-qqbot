@@ -159,13 +159,19 @@ MAX_EVIDENCE_CHARS = 24000
 
 
 def build_task_prompt(events: str, since: float, until: float,
-                      budget_chars: int = 60000) -> str:
+                      budget_chars: int = 60000,
+                      in_main: bool = False) -> str:
     """拼这次的任务书（会话的 user 消息）。
 
     2026-11-24 改：不再贴现有画像 —— 它逐字都在 system prompt 的人格段里。
     ops 里要按原句匹配的那些行，从 system prompt 里照抄就行（已核对是原样）。
 
     改成给这段时间的 L3 事件当骨架；要找原话再自己 read_window。
+
+    `in_main=True`（2026-12-01）：这段任务书是发给**主聊天会话**的，
+    那个窗口里本来就有这三天的全部原话。所以这次不能再说「用 read_window 读原话」——
+    她会照着去读一遍，一次复盘 24 次工具调用、几万字，正好把主会话撑爆。
+    两边只有这一句不同，其余（事件骨架、ops 规则）共用。
     """
     import time as _time
 
@@ -176,10 +182,18 @@ def build_task_prompt(events: str, since: float, until: float,
     parts = []
     if events.strip():
         parts.append("【上次刷新以来发生的事 —— 只用来找新特征】\n" + events)
-    parts.append(
-        "【本次窗口】\n"
-        f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
-        "要看某件事当时怎么说的，用 read_window 读原话（一次读不完就分几次，"
-        f"总共别超过 {budget_chars} 字），或者拿上面事件里的 id 用 read_event。"
-    )
+    if in_main:
+        parts.append(
+            "【本次窗口】\n"
+            f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
+            "这段时间的对话原话就在上面 —— 直接看，不用再读一遍。\n"
+            "只有落在上面这段对话之前的旧事，才用 search_events / read_event 去翻。"
+        )
+    else:
+        parts.append(
+            "【本次窗口】\n"
+            f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
+            "要看某件事当时怎么说的，用 read_window 读原话（一次读不完就分几次，"
+            f"总共别超过 {budget_chars} 字），或者拿上面事件里的 id 用 read_event。"
+        )
     return "\n\n".join(parts) + PROFILE_TAIL
