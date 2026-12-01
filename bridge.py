@@ -2205,11 +2205,11 @@ async def rotate_after_review(dsh: Dsh, chat_key: str) -> str:
 
 async def review_once(dsh: Dsh, chat_key: str, task: str = "profile", *,
                       force: bool = False, since: float | None = None,
-                      dry_run: bool = False) -> dict:
+                      dry_run: bool = False, rotate: bool = True) -> dict:
     """跑一轮复盘：取题 → 主会话跑 → 落库 →（人格复盘跑完）换会话。
 
-    `force` / `since` / `dry_run` 只给手工验用（`scripts/try_review_in_main.py`）：
-    平时由 service 自己的节流决定跑不跑，跑多大窗口。
+    `force` / `since` / `dry_run` / `rotate` 只给手工验用（`scripts/try_review_in_main.py`）：
+    平时由 service 自己的节流决定跑不跑、跑多大窗口。
     """
     entry = state_entry(chat_key)
     sid = str(entry.get("sid") or "")
@@ -2262,7 +2262,7 @@ async def review_once(dsh: Dsh, chat_key: str, task: str = "profile", *,
     #
     # 复盘的结果她本来就知道（是她自己刚改的），这里不做任何交接说明 ——
     # 换会话时那份便条（HANDOFF_PROMPT）是另一件事，那条路已经在了。
-    if task == ROTATE_AFTER:
+    if task == ROTATE_AFTER and rotate:
         await rotate_after_review(dsh, chat_key)
     return out
 

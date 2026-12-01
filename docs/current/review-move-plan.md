@@ -1,45 +1,62 @@
 # 搬移清单：把复盘搬到主对话
 
 日期：2026-12-01
-状态：**profile 已搬通（2026-12-01 18:40），其余三个还没动**
+状态：**四个都搬完了（2026-12-01 19:33），开关全开**
 
 ---
 
-## 零、已经落地的部分（profile）
+## 零、已经落地的部分
 
 ```
-config.json    schedule.profile_refresh.in_main = true      ← 开关，翻一个加一个
+config.json    四个都打开了 in_main：
+                 schedule.profile_refresh / relationship / style_review / persona_review
 service        task_config.py（新）  读 schedule.*，in_main / interval_hours
                tasks/__init__.py     run(mode=run|prepare|apply) + EXPECT 表
-               tasks/profile.py      prepare / apply / run(=prepare+子进程+apply)
-               prompts/profile.py    build_task_prompt(in_main=) 两种措辞
+               tasks/{profile,relationship,style,review}.py
+                                     prepare / apply / run(=prepare+子进程+apply)
+               prompts/{同四}.py     build_task_prompt(in_main=) 两种措辞
                server.py             POST /task/next（出题） /task/apply（落库）
                scheduler.py          搬过来的任务不再叫子进程（_moved_in_main）
 bridge.py      review_loop / review_once / rotate_after_review / _svc_post
 ```
 
-**验证过的**（服务重启后手工打）：
+**跑的顺序和换会话的时机：**
 
 ```
-POST /task/next   {"name":"profile"}            → skipped: too-soon（72h 内）
-POST /task/next   {"name":"profile","force":1}  → prompt 2,915 字，尾段是「原话就在上面」
-POST /task/apply  {"raw":"…[[state:无]]…{ops}"} → 挖出 JSON、dry_run 预览正确
-in_main 没打开时  /task/next 直接回 skipped: not-in-main（bridge 什么都不做）
+REVIEW_ORDER = (profile, relationship, style, review)    一轮只跑一件，跑成就收工
+ROTATE_AFTER = "review"                                  只有它跑完才换会话
 ```
 
-**端到端验过一遍（2026-12-01 18:52，`scripts/try_review_in_main.py`）：**
-另开一个 scratch 会话（不碰她真正的聊天会话），把 `/task/next` 出的题目丢进去：
+**为什么要分轮**：四个多半同时到期，一次连着跑会占着会话十几分钟；
+一轮一件、十分钟一件，中间还能插话。
+
+**为什么只有 review 换会话**：四个都换＝一晚上连换四次、交接便条写四遍。
+review 排最后，它换完那一份 system prompt 里已经带着刚更新的画像和关系两节。
+
+**验证过的：**
 
 ```
-题目 2,929 字，第一个字是「（」        ← INTERNAL_HEAD 认得出，这轮不进 L0
-她的回复 11 字：{"ops": []}            ← 干净 JSON，没有 [[state:…]] 夹带
-apply: ok=True changed=False reason=nothing-to-change
+四个 /task/next --force    首字「（」、有「原话就在上面」、无 read_window
+                （scripts/check_task_prompts.py）
+scratch 会话真跑三个新任务  都吐出了可解析 JSON（scripts/try_review_in_main.py）
+真会话里跑一轮 review       turns 2→3、压力 +8K、L0 一条没多
+                （scripts/run_review_in_chat.py review 6，rotate=False）
 ```
 
-**还没跑过的只剩「真会话里那一轮」** —— 现在等 72 小时自然到期，
-或者把 meta 里 `profile.last_run` 往前挪，让 review_loop 自己到期。
-（这次窗口里没有新事件，所以她正确地给了空 ops，没验到「有 ops 时怎么落库」——
-那一段是 apply 的单元，`--dry-run` 打接口时验过了。）
+**没验的：** `rotate_after_review` 没在真会话里跑过（她刚换过会话，为验一次流程
+再换一次不值）。它的失败分支都是坏的轻：交接没写成就不换会话、建会话失败就抛出来
+被循环接住，两种情况都会留个日志、会话不动。等自然到期（3 天）时看第一次。
+
+---
+
+## 零点五、顺手修掉的 bug
+
+`service/tasks/style.py` 里 `_diff_bullets` **只有调用、没有定义**。
+只要她真给出一段新风格，那里就 `NameError` —— 提议一条都落不下来，
+子进程那条路也一样。面板上还能看到的是插件时期留下的旧文件。
+
+这次是 scratch 会话真跑一遍才撞出来的（`review_run.style` 里那行 NameError）。
+现在补上了：按行做序列对齐，返回 `[{from, to}]`，上限 20 条，只给面板看。
 
 ---
 
