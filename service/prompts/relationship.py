@@ -189,13 +189,17 @@ merge  两条说的是同一件事，并成一条      —— from 列两条，t
 
 
 def build_task_prompt(events: str, since: float, until: float,
-                      budget_chars: int = 60000) -> str:
+                      budget_chars: int = 60000,
+                      in_main: bool = False) -> str:
     """拼这次的任务书（会话的 user 消息）。
 
     2026-11-24 改：不再贴「我们之间」—— 那一节在 system prompt 的人格段里
     逐字都有。改成给这段时间的 L3 事件。
 
     「最近关系」仍然不给：它是输出不是输入，给了它就变成校对增量。
+
+    2026-12-01：`in_main=True` 时这段发给主聊天会话，那窗口里本来就有原话，
+    不能再说「用 read_window 读原话」（她会照着重读几万字）。
     """
     import time as _time
 
@@ -205,14 +209,25 @@ def build_task_prompt(events: str, since: float, until: float,
     hours = max(1, int((until - since) / 3600))
     parts = []
     if events.strip():
-        parts.append("【这段时间发生的事 —— 挑和关系有关的去查原话】\n" + events)
-    parts.append(
-        "【本次窗口】\n"
-        f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
-        "要看某件事当时怎么说的，用 read_window 读原话（一次读不完就分几次，"
-        f"总共别超过 {budget_chars} 字），或者拿上面事件里的 id 用 read_event。\n"
-        "也可以用 search_quotes / search_segments。"
-    )
+        head = ("【这段时间发生的事】" if in_main
+                else "【这段时间发生的事 —— 挑和关系有关的去查原话】")
+        parts.append(head + "\n" + events)
+    if in_main:
+        parts.append(
+            "【本次窗口】\n"
+            f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
+            "这段时间的对话原话就在上面 —— 直接看，不用再读一遍。\n"
+            "只有落在上面这段对话之前的旧事，才用 search_events / read_event、"
+            "或 search_quotes / search_segments 去翻。"
+        )
+    else:
+        parts.append(
+            "【本次窗口】\n"
+            f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
+            "要看某件事当时怎么说的，用 read_window 读原话（一次读不完就分几次，"
+            f"总共别超过 {budget_chars} 字），或者拿上面事件里的 id 用 read_event。\n"
+            "也可以用 search_quotes / search_segments。"
+        )
     parts.append(
         "【输出】\n"
         "只输出一个 JSON，不要解释、不要代码块：\n"

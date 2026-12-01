@@ -175,17 +175,8 @@ def _add_proposals(target: str, ops: list[dict], items: list[dict],
 
 def _interval_days() -> float:
     """schedule.persona_review.days，默认 5 天。"""
-    path = os.environ.get("CMEM_MAIN_CONFIG") or ""
-    if path:
-        try:
-            with open(path, encoding="utf-8") as handle:
-                node = ((json.load(handle) or {}).get("schedule") or {}).get(
-                    "persona_review") or {}
-            if isinstance(node, dict) and node.get("days"):
-                return max(0.0, float(node["days"]))
-        except Exception:  # noqa: BLE001
-            pass
-    return 5.0
+    import task_config
+    return task_config.interval_hours("review") / 24.0
 
 
 def _seed_last_run(store) -> float:
@@ -205,36 +196,49 @@ def _seed_last_run(store) -> float:
 # 一次完整的复盘
 # ---------------------------------------------------------------------------
 
-def run(store, llm, embedder, body: dict) -> dict:
-    import inputs
+def _window(store, body: dict) -> dict:
+    """算窗口 + 节流。prepare 和 run 共用。"""
     now = time.time()
     last_run = store.meta_get_float(META_LAST_RUN, 0.0)
     if not last_run:
         last_run = _seed_last_run(store)
-
     days = _interval_days()
     bypass = bool(body.get("force") or body.get("dry_run"))
     if not bypass and days > 0 and last_run and now - last_run < days * 86400:
-        return {"ok": True, "task": "review", "skipped": "too-soon",
+        return {"due": False,
                 "next_in_min": int((days * 86400 - (now - last_run)) / 60)}
-
-    # 窗口：上次跑到现在；第一次跑退 7 天。
     since = float(body.get("since") or 0) or last_run or (now - 7 * 86400)
     until = float(body.get("until") or 0) or now
+    return {"due": True, "now": now, "since": since, "until": until}
 
+
+def prepare(store, llm, embedder, body: dict) -> dict:
+    """只拼任务书，不跑模型、不写候选。"""
+    import inputs
+
+    win = _window(store, body)
+    if not win["due"]:
+        return {"ok": True, "task": "review", "skipped": "too-soon",
+                "next_in_min": win["next_in_min"]}
+
+    since, until = win["since"], win["until"]
     # 任务书只带「没被采纳的候选」和 L3 事件 ——
     # 核心设定/画像/关系两节都逐字在 system prompt 里，不再抄第二遍
     events = inputs.events_in_window(store, since, until)
-    prompt = (REVIEW_SYSTEM + "\n\n"
-              + build_task_prompt(_history(), events, since, until))
-    result = run_session("review", prompt, timeout=900, expect="refs")
-    if not result.get("ok"):
-        return {"ok": False, "task": "review",
-                "error": result.get("error"),
-                "seconds": round(float(result.get("seconds") or 0), 1),
-                "raw_tail": result.get("raw_tail")}
+    # 「（内部整理」开头 → 记忆插件整轮不进 L0（任务书跑在主会话里）
+    prompt = ("（内部整理，不回复用户）\n\n"
+              + REVIEW_SYSTEM + "\n\n"
+              + build_task_prompt(_history(), events, since, until,
+                                  in_main=bool(body.get("in_main"))))
+    return {"ok": True, "task": "review", "prompt": prompt, "expect": "refs",
+            "since": since, "until": until, "now": win["now"],
+            "prompt_chars": len(prompt), "events_chars": len(events)}
 
-    payload = result.get("data")
+
+def apply(store, llm, embedder, body: dict) -> dict:
+    """把跑回来的候选落盘（仍然等面板点应用，不直接改人格）。"""
+    now = float(body.get("now") or 0) or time.time()
+    payload = body.get("data")
     if not isinstance(payload, dict):
         return {"ok": False, "task": "review", "error": "bad-shape"}
 
@@ -253,15 +257,15 @@ def run(store, llm, embedder, body: dict) -> dict:
         cleaned[target] = ops
 
     total = sum(len(v) for v in cleaned.values())
+    seconds = round(float(body.get("seconds") or 0), 1)
     if body.get("dry_run"):
         return {"ok": True, "task": "review", "dry_run": True,
                 "proposals": cleaned, "ignored_ops": junk,
-                "seconds": round(float(result.get("seconds") or 0), 1)}
+                "seconds": seconds}
 
     if not total:
         return {"ok": True, "task": "review", "changed": False,
-                "reason": "nothing-to-change", "seconds": round(float(result.get("seconds") or 0), 1),
-}
+                "reason": "nothing-to-change", "seconds": seconds}
 
     items = _load_items()
     before = len(items)
@@ -278,4 +282,23 @@ def run(store, llm, embedder, body: dict) -> dict:
     return {"ok": True, "task": "review", "changed": added > 0,
             "added": added, "by_target": counts, "ignored_ops": junk,
             "duplicates": total - added,
-            "seconds": round(float(result.get("seconds") or 0), 1)}
+            "seconds": seconds}
+
+
+def run(store, llm, embedder, body: dict) -> dict:
+    """老路：拼提示 → 起子进程 → 落候选。现在只是 prepare + 子进程 + apply。"""
+    prep = prepare(store, llm, embedder, body)
+    if not prep.get("ok") or not prep.get("prompt"):
+        return prep
+
+    result = run_session("review", prep["prompt"], timeout=900, expect="refs")
+    if not result.get("ok"):
+        return {"ok": False, "task": "review",
+                "error": result.get("error"),
+                "seconds": round(float(result.get("seconds") or 0), 1),
+                "raw_tail": result.get("raw_tail")}
+
+    return apply(store, llm, embedder,
+                 {**body, "data": result.get("data"),
+                  "now": prep.get("now"),
+                  "seconds": result.get("seconds")})

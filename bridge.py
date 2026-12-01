@@ -2133,6 +2133,13 @@ def handoff_threshold() -> int:
 REVIEW_POLL_SECONDS = 600          # 多久问一次「到期没」
 REVIEW_FORCE_RATIO = 0.80          # 窗口占到这么多就提前复盘
 
+# 跑的顺序。人格复盘（review）排最后：它跑完要换会话，换完那一份 system prompt
+# 里应该已经带着刚更新过的画像和关系两节 —— 所以那三个先跑。
+REVIEW_ORDER = ("profile", "relationship", "style", "review")
+
+# 只有它跑完才换会话。四个都到期时，一晚上只换这一次。
+ROTATE_AFTER = "review"
+
 
 def _svc_post(path: str, body: dict, timeout: float = 120.0) -> dict:
     """给记忆服务发一个 JSON POST，同步返回解析后的 JSON。
@@ -2196,8 +2203,14 @@ async def rotate_after_review(dsh: Dsh, chat_key: str) -> str:
     return sid
 
 
-async def review_once(dsh: Dsh, chat_key: str, task: str = "profile") -> dict:
-    """跑一轮复盘：取题 → 主会话跑 → 落库 → 换会话。"""
+async def review_once(dsh: Dsh, chat_key: str, task: str = "profile", *,
+                      force: bool = False, since: float | None = None,
+                      dry_run: bool = False) -> dict:
+    """跑一轮复盘：取题 → 主会话跑 → 落库 →（人格复盘跑完）换会话。
+
+    `force` / `since` / `dry_run` 只给手工验用（`scripts/try_review_in_main.py`）：
+    平时由 service 自己的节流决定跑不跑，跑多大窗口。
+    """
     entry = state_entry(chat_key)
     sid = str(entry.get("sid") or "")
     if not sid:
@@ -2205,12 +2218,14 @@ async def review_once(dsh: Dsh, chat_key: str, task: str = "profile") -> dict:
 
     # 窗口快到顶就别等那个三天了 —— 先复盘再换会话，比让 DSH 自己压缩好。
     used, win = await _pressure_info(dsh, sid)
-    force = bool(win) and used >= win * REVIEW_FORCE_RATIO
-    if force:
+    if bool(win) and used >= win * REVIEW_FORCE_RATIO:
+        force = True
         log.info("上下文 %s/%s（%.0f%%），提前复盘", used, win, used / win * 100)
 
-    prep = await asyncio.to_thread(_svc_post, "/task/next",
-                                   {"name": task, "force": force})
+    body = {"name": task, "force": force}
+    if since:
+        body["since"] = float(since)
+    prep = await asyncio.to_thread(_svc_post, "/task/next", body)
     if not prep.get("ok"):
         return {"ok": False, "error": prep.get("error") or "prepare-failed"}
     if prep.get("skipped"):
@@ -2220,8 +2235,7 @@ async def review_once(dsh: Dsh, chat_key: str, task: str = "profile") -> dict:
     prompt = str(prep.get("prompt") or "")
     if not prompt:
         return {"ok": False, "error": "empty-prompt"}
-    log.info("开始 %s 复盘：题目 %s 字（%s tok）",
-             task, len(prompt), used)
+    log.info("开始 %s 复盘：题目 %s 字（会话 %s tok）", task, len(prompt), used)
 
     started = time.time()
     # 复盘要一口气写完几十条 ops（还常常先想一想），150 秒不够。
@@ -2233,35 +2247,49 @@ async def review_once(dsh: Dsh, chat_key: str, task: str = "profile") -> dict:
     out = await asyncio.to_thread(
         _svc_post, "/task/apply",
         {"name": task, "raw": reply, "now": prep.get("now"),
-         "seconds": seconds})
+         "seconds": seconds, "dry_run": bool(dry_run)})
     log.info("%s 复盘跑完 %.0fs：ok=%s changed=%s err=%s",
              task, seconds, out.get("ok"), out.get("changed"), out.get("error"))
-    if not out.get("ok"):
+    if not out.get("ok") or dry_run:
         return out
 
-    # 复盘的结果她本来就知道（是她自己刚改的），所以这里不做任何交接说明 ——
+    # 只有人格复盘（三天一次那个"大"的）跑完才换会话。
+    #
+    # 另外三个（画像/关系/风格）是同一批到期的，挨个跑完再换一次就够 ——
+    # 每个都换的话，一个晚上连换四次，交接便条写四遍。
+    # 顺序上 review 排在最后（见 REVIEW_ORDER），所以它换完，
+    # 新会话的 system prompt 里已经带着刚改过的画像和关系两节。
+    #
+    # 复盘的结果她本来就知道（是她自己刚改的），这里不做任何交接说明 ——
     # 换会话时那份便条（HANDOFF_PROMPT）是另一件事，那条路已经在了。
-    await rotate_after_review(dsh, chat_key)
+    if task == ROTATE_AFTER:
+        await rotate_after_review(dsh, chat_key)
     return out
 
 
 async def review_loop(dsh: Dsh, chat_key: str) -> None:
     """定时问 service「该复盘了吗」，该跑就在主会话里跑。
 
-    周期判断（3 天 / 窗口 80% 取先到）都在 service 和 review_once 里，
-    这里只负责按时问一句。
+    一轮只跑一件（跑成就收工），四个都到期也不会连着堵十几分钟：
+    出题/节流都在 service 那边判，这边只管挑一个跑。
     """
     await asyncio.sleep(180)      # 刚起来别跟启动抢 DSH
     while True:
         try:
-            lock = chat_lock(chat_key)
-            if lock.locked():
-                # 正在聊天，等下一轮 —— 复盘要占着会话好几分钟，
-                # 插在两人对话中间会让她把正在说的话当成素材。
-                pass
-            else:
+            for task in REVIEW_ORDER:
+                lock = chat_lock(chat_key)
+                if lock.locked():
+                    # 正在聊天，等下一轮 —— 复盘要占着会话好几分钟，
+                    # 插在两人对话中间会让她把正在说的话当成素材。
+                    log.info("review：会话正忙，这一轮先不跑")
+                    break
                 async with lock:
-                    await review_once(dsh, chat_key)
+                    out = await review_once(dsh, chat_key, task)
+                if out.get("skipped"):
+                    continue
+                if out.get("ok"):
+                    break          # 一个跑成，剩下的下一轮再说
+                log.warning("review %s 没跑成：%s", task, out.get("error"))
         except Exception as exc:  # noqa: BLE001
             log.warning("review_loop err: %s", exc)
         await asyncio.sleep(REVIEW_POLL_SECONDS)

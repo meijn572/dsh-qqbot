@@ -107,13 +107,17 @@ reason 一句话说清依据，别把内容复述一遍
 
 def build_task_prompt(history: str, events: str,
                       since: float, until: float,
-                      budget_chars: int = 60000) -> str:
+                      budget_chars: int = 60000,
+                      in_main: bool = False) -> str:
     """拼这次的任务书（会话的 user 消息）。
 
     2026-11-24 改：不再贴核心设定 / 画像 / 关系两节 —— 都逐字在 system prompt
     里。以前这里贴了 3,857 字，等于把人格抄第二遍。
 
     只留两样：上一次没被采纳的候选（system 里没有），和这段时间的 L3 事件。
+
+    2026-12-01：`in_main=True` 时这段发给主聊天会话，那窗口里本来就有原话，
+    不能再说「用 read_window 读原话」—— 她会照着重读几万字。
     """
     import time as _time
 
@@ -124,13 +128,23 @@ def build_task_prompt(history: str, events: str,
     if history.strip():
         parts.append("【上一次你提过、还没被采纳的候选 —— 别重复提】\n" + history)
     if events.strip():
-        parts.append("【这几天发生的事 —— 挑可疑的那几件去查原话】\n" + events)
+        head = ("【这几天发生的事】" if in_main
+                else "【这几天发生的事 —— 挑可疑的那几件去查原话】")
+        parts.append(head + "\n" + events)
 
     hours = max(1, int((until - since) / 3600))
-    parts.append(
-        "【本次窗口】\n"
-        f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
-        "要看某件事当时怎么说的，用 read_window 读原话（一次读不完就分几次，"
-        f"总共别超过 {budget_chars} 字），或者拿上面事件里的 id 用 read_event。"
-    )
+    if in_main:
+        parts.append(
+            "【本次窗口】\n"
+            f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
+            "这段时间的对话原话就在上面 —— 直接看，不用再读一遍。\n"
+            "只有落在上面这段对话之前的旧事，才用 search_events / read_event 去翻。"
+        )
+    else:
+        parts.append(
+            "【本次窗口】\n"
+            f"截止到 {stamp(until)}，往回约 {hours} 小时（{stamp(since)} 起）。\n"
+            "要看某件事当时怎么说的，用 read_window 读原话（一次读不完就分几次，"
+            f"总共别超过 {budget_chars} 字），或者拿上面事件里的 id 用 read_event。"
+        )
     return "\n\n".join(parts)
