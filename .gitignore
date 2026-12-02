@@ -75,3 +75,7 @@ config.json
 # 备份文件不进仓库
 *.bak-*
 
+
+# Python cache
+__pycache__/
+*.pyc
