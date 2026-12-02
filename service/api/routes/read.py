@@ -190,24 +190,39 @@ def simple_get(path: str, query: dict, store):
     if path == "/window":
         # 按时间范围读原话和便签。给「影子归并」那个一次性 dsh 会话用：
         # 它自己决定读哪段，而不是等我们把材料塞进提示词。
+        #
+        # 2026-12-02：带上情绪/身体三列。L3 的提示词明确要求写
+        # 「情绪怎么走：开头什么调子，最重的是哪一句，收在什么状态」，
+        # 而这三列以前不返回 —— 它只能从散文里猜情绪，而库里躺着
+        # 她自己当时用 [[mood:…]] 写的原话（实测 2,348 条 L0 有 808 条带）。
+        # 这是「提示词要一个源数据里没有的维度」，补齐就完了，和搬不搬无关。
         as_of = float((query.get("as_of") or ["0"])[0] or 0)
         since = float((query.get("since") or ["0"])[0] or 0)
         until = float((query.get("until") or [str(time.time())])[0] or time.time())
         tiers = [t.strip().upper() for t in
                  str((query.get("tiers") or ["L0,L1"])[0]).split(",") if t.strip()]
         limit = int((query.get("limit") or ["400"])[0])
+        cols = ("id, tier, ts, text, mood_actual, mood_shown, "
+                "body_text, body_delta")
         rows = []
         for tier in tiers:
             if tier not in ("L0", "L1", "L3"):
                 continue
-            sql = ("SELECT id, tier, ts, text FROM memory WHERE tier=? AND ts>=? AND ts<? "
+            sql = (f"SELECT {cols} FROM memory WHERE tier=? AND ts>=? AND ts<? "
                    + ("AND created_at <= ? AND updated_at <= ? " if as_of else "")
                    + "ORDER BY ts ASC LIMIT ?")
             args = ((tier, since, until, as_of, as_of, limit) if as_of
                     else (tier, since, until, limit))
             for r in store.conn.execute(sql, args):
-                rows.append({"id": int(r["id"]), "tier": str(r["tier"]),
-                             "ts": float(r["ts"]), "text": str(r["text"] or "")})
+                row = {"id": int(r["id"]), "tier": str(r["tier"]),
+                       "ts": float(r["ts"]), "text": str(r["text"] or "")}
+                # 空的不带上 —— 大部分 L0 没有身体记录，一串空字段纯噪音
+                for key in ("mood_actual", "mood_shown",
+                            "body_text", "body_delta"):
+                    value = str(r[key] or "").strip()
+                    if value:
+                        row[key] = value
+                rows.append(row)
         rows.sort(key=lambda x: x["ts"])
         return {"ok": True, "since": since, "until": until,
                 "count": len(rows), "rows": rows}
