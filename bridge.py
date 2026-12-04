@@ -2064,28 +2064,50 @@ async def build_handoff(dsh: Dsh, sid: str, chat_key: str) -> str:
     2026-11-26 加了诊断：以前失败只写「交接内容太短，跳过：''」，
     看不出为什么空。实际原因是她拿 write_note 把小本子写了、正文回 SKIP ——
     日志里一个字都没体现，查了很久。
+
+    2026-12-04 修：这一轮也进了 SUPPRESS。
+
+    交接是「她跟以后的自己说的话」，不是发给主人的。但它走的是普通
+    `dsh.prompt` —— session_watch 每 8 秒扫一次会话，看见新的
+    assistant/message 就当「她自己冒出来的话」转发到 QQ。
+    于是整份交接被切成 11 个气泡发出去（12-04 19:21 那次，
+    她自己也看见了：「怪不得我那句自己又冒出一遍」）。
+
+    internal_turn 一直是抑制的，只有这条路径漏了 —— 因为它没走 internal_turn。
     """
+    SUPPRESS[chat_key] = SUPPRESS.get(chat_key, 0) + 1
     try:
-        proj = await dsh.projections(sid)
-        baseline = int(proj.get("asOfSeq") or 0)
-        await dsh.prompt(sid, HANDOFF_PROMPT)
-        text = await dsh.wait_reply(sid, baseline)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("写交接失败：%s", exc)
-        return ""
-    raw = str(text or "")
-    body = strip_self_report(raw).strip()
-    body = strip_skip_lines(body)
-    if len(body) < 10:
-        # 把「为什么空」写清楚：原始回复、工具名、字数。
-        # 她要是不按提示写在正文里（比如去调 write_note），一眼能看出来。
-        tools = getattr(dsh, "last_tools", None)
-        log.warning(
-            "交接没写成：正文只有 %s 字（原始回复 %s 字）原文=%r 工具=%r",
-            len(body), len(raw), body[:60] or raw[:60], tools)
-        return ""
-    log.info("交接已生成：%s 字", len(body))
-    return body
+        try:
+            proj = await dsh.projections(sid)
+            baseline = int(proj.get("asOfSeq") or 0)
+            await dsh.prompt(sid, HANDOFF_PROMPT)
+            text = await dsh.wait_reply(sid, baseline)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("写交接失败：%s", exc)
+            return ""
+        raw = str(text or "")
+        body = strip_self_report(raw).strip()
+        body = strip_skip_lines(body)
+        if len(body) < 10:
+            # 把「为什么空」写清楚：原始回复、工具名、字数。
+            # 她要是不按提示写在正文里（比如去调 write_note），一眼能看出来。
+            tools = getattr(dsh, "last_tools", None)
+            log.warning(
+                "交接没写成：正文只有 %s 字（原始回复 %s 字）原文=%r 工具=%r",
+                len(body), len(raw), body[:60] or raw[:60], tools)
+            return ""
+        log.info("交接已生成：%s 字", len(body))
+        return body
+    finally:
+        # 基线推到她写完那一刻，否则那几条 assistant/message 会在
+        # 抑制解除后被当作「还没转发过的」再发一遍。
+        try:
+            if state_entry(chat_key).get("sid") == sid:
+                proj_after = await dsh.projections(sid)
+                set_state(chat_key, sid, int(proj_after.get("asOfSeq") or 0))
+        except Exception:  # noqa: BLE001
+            pass
+        SUPPRESS[chat_key] = max(0, SUPPRESS.get(chat_key, 0) - 1)
 
 
 def handoff_threshold(win: int = 0) -> int:
@@ -3476,7 +3498,10 @@ async def _handle_wake_event(dsh: Dsh, onebot: OneBot, event: dict) -> None:
     # 但静默事件不该在 QQ 里冒出来：靠提示词里的「不要回消息」约束，
     # 加上下面的 silent 标记让发送那一步跳过。
     log.info("主动唤醒：%s，走正常对话流程", "静默" if silent else "可发言")
-    await _wake_turn(dsh, onebot, chat_key, uid, text, silent=silent)
+    # 必须占锁：唤醒轮会换会话、注入交接、让她开口，中间有十几秒。
+    # 不占锁的话，正好来一条消息就会插进去，两边同时改同一个会话。
+    async with chat_lock(chat_key):
+        await _wake_turn(dsh, onebot, chat_key, uid, text, silent=silent)
 
 
 # 唤醒时附在她那句话后面的出口。用 bridge-note 包住：模型看得到，
