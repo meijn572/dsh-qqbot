@@ -1,23 +1,26 @@
-> 版本：2026-11-25
-> 对应代码：service/server.py, service/scheduler.py, bridge.py @ 9ad16e9
+> 版本：2026-12-06
+> 对应代码：service/server.py, service/scheduler.py, service/task_config.py,
+> bridge.py @ 25af154
 > 状态：当前有效
 
 # 现在的流程总览
 
-2026-11-23
-
-## 〇、调度器只有一个
+## 〇、调度器现在有两个（2026-12-01 起）
 
 **服务（service/scheduler.py）**：独立线程，10 个 tick。
-
-记忆管线、人格复盘、备份、唤醒全在这里。
+记忆管线、L4 核心复盘、备份、唤醒在这里。
 
 **桥接（bridge.py）**：`asyncio.create_task` 起的循环，偏聊天和采集 ——
-轮询唤醒文件、转发 DSH 冒出来的话、心跳、表情、归档。
+轮询唤醒文件、转发 DSH 冒出来的话、心跳、表情、归档，
+**加上四个复盘的真正执行（`review_loop`）**。
 
 **分工：** 纯计时器在后端 scheduler；依赖桥接自己东西的（OneBot 连接、
-DSH 会话、文件监听）留在桥接。2026-11-23 把最后两个纯闹钟
-（`memory_batch_loop` / `core_review_loop`）挪进了后端。
+DSH 会话、文件监听）留在桥接。
+
+**2026-12-01 的例外：** 四个复盘的**闹钟**还在 scheduler，
+但**执行**搬到了桥接的人 `review_loop` —— 因为它要在主聊天会话里跑，
+只有桥接拿得到那个会话。scheduler 那四个 tick 现在靠
+`_moved_in_main()` 自己短路（config 里 `schedule.<node>.in_main = true`）。
 
 ## 一、记忆管线
 
@@ -40,7 +43,9 @@ DSH 会话、文件监听）留在桥接。2026-11-23 把最后两个纯闹钟
       只剩 L0→L1。
 
 每天 06:00（scheduler._tick_l3_digest → POST /l3/digest）
-  mode = shadow：读 05:40 计划任务生成的 JSON，找不到就退 legacy
+  mode = shadow：读 05:40 计划任务生成的 JSON
+  **没有 legacy 可退了** —— 那个分支 2026-11-23 删掉，
+  现在找不到新鲜 JSON 就跳过这一天
   L3 归并：把一天的便签/原话归成事件
   resolve_segments：算这条事件覆盖哪几批，写 segment_ids
   _lifecycle_review：模型判断 open/closed/dormant
@@ -124,15 +129,19 @@ activity = '跟着他一起睡过去，尾巴搭在边上'   但身体 = 精神�
 tick                  闹钟频率        实际周期
 _tick_batch           5 分钟          5 分钟      ← 真周期
 _tick_core_review     1 小时          3 天        L4 核心
-_tick_profile         1 小时          72 小时     画像
-_tick_relationship    2 小时          72 小时     关系两节
-_tick_style           6 小时          3 天        风格
-_tick_review          6 小时          5 天        人格复盘
+_tick_profile         1 小时          72 小时     画像      ← 已短路
+_tick_relationship    2 小时          72 小时     关系两节   ← 已短路
+_tick_style           6 小时          3 天        风格      ← 已短路
+_tick_review          6 小时          3 天        人格复盘   ← 已短路
 _tick_l3_digest       每天 06:00 后   每天一次    L3 归并
 _tick_l3_review       1 天            7 天        生命周期复查
 _tick_backup          每天 03:00      每天一次    备份
 _tick_wake            随机间隔        按配置      唤醒
 ```
+
+**标「已短路」的四个现在什么都不做。** 它们先读 config 的
+`schedule.<node>.in_main`，是 true 就直接 return —— 执行交给桥接的
+`review_loop`（见 2.2）。留着 tick 是为了「哪天想退回去，翻一个开关就行」。
 
 **两列不是一回事。** 闹钟只负责叫醒，跑不跑由端点自己读 `meta` 判断。
 
@@ -155,6 +164,34 @@ _tick_wake            随机间隔        按配置      唤醒
 L3 归并          11-23 17:22     4.3 小时    24 小时
 L4 核心复盘       11-21 17:22     2.2 天      3 天
 ```
+
+**上面这张表是 11-23 的快照，周期已经变了。** 现在四个复盘都是 3 天左右
+（`profile_refresh` 72h / `relationship` 72h / `style_review` 3d /
+`persona_review` 3d），而且它们的执行者已经不是 scheduler 了。
+
+### 2.2 四个复盘怎么跑（2026-12-01 起）
+
+```text
+bridge.review_loop（每 10 分钟一轮）
+  ├─ 按 REVIEW_ORDER 逐个试：(profile, relationship, style, review)
+  ├─ 一轮只跑一件，跑成 break —— 四个都到期也不会连着堵十几分钟
+  ├─ 面板/窗口都不挡；窗口压力到 80% 时 force 提前跑
+  └─ 跑成后：只有 review（人格复盘）换会话，其余三个不换
+
+单跑一个任务（review_once）：
+  POST /task/next  → service 拼好题目（不跑不写）
+  internal_turn    → 主聊天会话跑一轮，timeout 600s
+                     · 题目以「（内部整理」开头，插件整轮跳过、不进 L0
+                     · SUPPRESS 期间 session_watch 不转发
+  POST /task/apply → 她的原话整段送回去，service 挖 JSON 并落库
+```
+
+**为什么只有 review 换会话：** 四个都换 = 一晚上连换四次、交接写四遍。
+review 排在最后，它换完那一份 system prompt 里已经带着刚更新的画像和关系两节。
+
+**为什么跑在主会话里：** 那三天的原话本来就在上下文里，不用
+`read_window` 再读一遍（一次 2~5 万字、24 次工具调用）。
+子进程那条路留着当回退：`tasks/<name>.py` 的 `run()` = `prepare` + 子进程 + `apply`。
 
 ### 四个任务模块
 
@@ -194,18 +231,20 @@ TASKS = {
 
 ```
 记忆服务进程（server.py）
-  ├─ 端点层：/task/*、/batch/run、/l3/digest、/l3/review、/core/review
+  ├─ 端点层：/task/*、/task/next、/task/apply、/batch/run、/l3/digest、
+  │          /l3/review、/core/review
   └─ 调度层：scheduler.py（同进程的子线程）
        所有 tick 都走 HTTP 调自己的端点
 
 桥接进程（bridge.py）
-  └─ 不调任何记忆维护端点 —— 最后两个闹钟 2026-11-23 挪进后端了
+  ├─ 调记忆维护端点：只有 review_loop → /task/next、/task/apply
+  └─ 其余循环依赖它自己的 OneBot 连接 / DSH 会话 / 文件监听
 
 Windows 计划任务
   └─ QQBot_L3Shadow（05:40，独立的一次性会话）
 ```
 
-**调度和端点没有交叉：**
+**调度和端点没有交叉（2026-12-01 之后 /task/* 的调用方变了）：**
 
 ```
 端点                谁在定时叫
@@ -213,14 +252,12 @@ Windows 计划任务
 /core/review        scheduler（_tick_core_review，1 小时闹钟 / 3 天执行）
 /l3/digest          scheduler（_tick_l3_digest，每天 6 点后）
 /l3/review          scheduler（_tick_l3_review，1 天闹钟 / 7 天执行）
-/task/profile       scheduler（_tick_profile，1 小时闹钟 / 72 小时执行）
-/task/style         scheduler（_tick_style，6 小时闹钟 / 3 天执行）
-/task/relationship  scheduler（_tick_relationship，2 小时闹钟 / 72 小时执行）
-/task/review        scheduler（_tick_review，6 小时闹钟 / 5 天执行）
 /backup             scheduler（_tick_backup，每天 3 点）
+/task/*             桥接 review_loop（每 10 分钟一轮）  ← 原来在 scheduler
 ```
 
-**全部在 scheduler，每个端点只有一个定时调用方。**
+**那四个 scheduler tick 现在还在，但会自己短路**（`_moved_in_main`），
+所以同一个任务不会被两边同时叫。
 
 ## 三、聊天相关的循环（bridge）
 
@@ -228,9 +265,20 @@ Windows 计划任务
 inject_watch          轮询主动唤醒文件 → 当一条消息喂进对话流程
                       10 分钟节流（LAST_WAKE_TS）
 session_watch         8 秒轮询。DSH 自己冒出来的话（主动开口）转发到 QQ
+                      SUPPRESS > 0 时只推进基线，不转发
+review_loop           10 分钟一轮，四个复盘（见 2.2）
 heartbeat             写 health.json 给面板判断桥是否活着
 schedule_flush        延迟消息合并发送
 ```
+
+**`session_watch` 有两个已知的口子，都修了（2026-12-04）：**
+
+```text
+build_handoff 不在 SUPPRESS 里 → 整份交接被切成 11 个气泡发到 QQ
+_handle_wake_event 不占 chat_lock → 唤醒轮换会话时可能插进一条消息
+```
+
+细节见 `handoff-leak-to-qq.md`。
 
 ## 四、采集和维护类循环（bridge）
 
@@ -256,17 +304,25 @@ PROACTIVE_LOOP_ENABLED          = False    私聊主动循环
 
 ## 六、工具（她可主动调用）
 
+**插件一共注册 20 个**（`plugins/dsh-remembers/tools/`）：
+
 ```
 search_events     按意思搜 L3，只返回 id/标题/正文，不带原话
 read_event        按标题或 id 取一条事件的完整正文 + 全部原话
-search_segments   按话题搜一段过去的对话（归并流程在用）
-read_window       按时间窗口取便签 + 原话（归并流程在用）
+search_segments   按话题搜一段过去的对话
+search_quotes     只搜原话（他和她说过的那句）
+read_window       按时间窗口取便签 + 原话（2026-12-01 起带 mood）
+get_open_thread / list_open_threads   还开着的事
+write_note / remember_agreement / set_my_activity / read_diary / read_activities
+表情包：find_meme / learn_meme / mark_meme_used / sticker_meta / sticker_lookup
+词库：learn_word / lexicon_lookup / lexicon_search
 ```
 
 **给运维看的：**
 
 ```
-POST /l3/status   上次 L3 归并什么时候成功的、有没有连败、最近跳过哪些天
+POST /l3/status     上次 L3 归并什么时候成功的、有没有连败、最近跳过哪些天
+POST /l3/digest     手动补跑一次（body 可带 force）
 ```
 
 ## 七、异常怎么被发现
@@ -326,12 +382,12 @@ ask_him   你有问题想问        → 挤掉「分享 / 闲聊 / 关心」
 
 **影响**：核心设定里的那几条底线，以后不会自动变多。
 
-### 9.2 bridge 里两个死函数
+### 9.2 bridge 里一个死函数
 
 ```
-review_cfg()         bridge.py:1880   零调用
+review_cfg()         bridge.py:1883   零调用
                      它读 schedule.persona_review，但真正在用这条配置的是
-                     service/tasks/review.py:168，不是这个函数
+                     service/task_config.py，不是这个函数
 ```
 
 ### 9.3 一次失败的老错误

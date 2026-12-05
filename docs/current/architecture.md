@@ -1,5 +1,6 @@
-> 版本：2026-11-23
-> 对应代码：service/server.py, service/scheduler.py, bridge.py, panel_readers.py @ c2496eb
+> 版本：2026-12-06
+> 对应代码：service/server.py, service/scheduler.py, service/task_config.py,
+> bridge.py, panel_readers.py @ 25af154
 > 状态：当前有效
 
 # 架构
@@ -13,7 +14,7 @@
 ## 一、四个进程
 
 ```text
-:3000   OneBot (snowluma)        QQ 协议端，收发消息
+:3000   OneBot (snowluma)        QQ 协议端（HTTP）；WS 在 :3001
 :60773  DSH (qqbot2 profile)     跑模型的那一侧，一次会话一个 agent
 :8081   记忆服务                  用 Python 手写，SQLite 存全部记忆
 :6080   面板                      只看不改的 Web 界面
@@ -27,6 +28,10 @@ Windows 计划任务 QQBot_L3Shadow
   读昨天的对话 → 归并成事件 → 写 JSON 到 ~/.dsh-qqbot/runtime/l3-shadow/
   不写库。06:00 生产归并读它，校验后落库。
 ```
+
+**注意它是单点：** 失败了这一天就不归并（跳过而非兜底）。
+没有自动重试，靠面板异常栏发现。2026-12-02 就因为 DeepSeek 余额不足
+连挂两天，是手工补的（见 `l3-digest-quota-fail.md`）。
 
 ### 为什么是这四个
 
@@ -48,11 +53,14 @@ Windows 计划任务 QQBot_L3Shadow
 ### 记忆的四层
 
 ```text
-L0   原话        1615 条   她和他实际说出口的每一句
-L1   索引         587 条   一段连续对话的便签（几十字）
-L3   事件         198 条   值得记久的事，带叙事的完整记录（200 字级）
-L4   核心          10 条   构成性的记忆，几乎不衰减
+L0   原话      2545 条   她和他实际说出口的每一句
+L1   索引       775 条   一段连续对话的便签（几十字）
+L3   事件       225 条   值得记久的事，带叙事的完整记录（200 字级）
+L4   核心        18 条   构成性的记忆，几乎不衰减
+L2   （停产）    286 条   最后一条 11-16，只留存量
 ```
+
+（2026-12-06 实测。L2 是停产不是清零，见下面那句。）
 
 **L2 已经退役。** 那一层是「模型对一段的猜测/判断」，实测没有额外价值，
 反而多一次模型调用。代码里 `l2_expire()` 还在，只做状态流转，不再生成。
@@ -81,12 +89,12 @@ L4   每 3 天跑一次 /core/review
 ### 人格和其他表
 
 ```text
-persona          1 行     核心设定（她是 谁）+ 用户画像（他是谁）+ 关系两节
-relationship     2 行     最近关系 / 我们之间
+persona          1 行     核心设定（她是谁，1169 字）+ 用户画像（他是谁，2543 字）
+relationship     2 行     最近关系（206 字）/ 我们之间（1421 字）
 profiles         4 行     群友
 diary           13 行     日记（功能已关）
 meme             5 行     表情包索引
-activity_log  2379 行     她做过什么
+activity_log  3466 行     她做过什么
 ```
 
 ---
@@ -121,14 +129,20 @@ activity_log  2379 行     她做过什么
 
 ### 上下文什么时候换
 
-三种情况都会换，**换之前都先写交接**：
+**四种情况会换，换之前都先写交接**（会话坏掉那条写不成是例外）：
 
 ```text
 一、上下文涨到窗口的 85%（1M 窗口约 891k；以前固定 150000）
+    配在 config 的 chat_handoff_ratio，跟着窗口走，不用手算
 二、人格指纹变了（改了提示词 / 插件代码 / 画像 / 关系 / profile 开关）
 三、会话投影连续读不出（会话坏了）
 四、复盘循环：窗口到 80% 先跑复盘，复完换新会话（2026-12-01 起）
 ```
+
+**会话换得比想象中勤。** 2026-12-04 实测一天换两次：
+20:07 复盘后换一次、20:26 人格变了又换一次。
+所以「三天一次的 L3 归并」和「会话边界」不是同一个窗口 ——
+换会话那一晚，日界窗口会跨两个会话（见 `l3-in-main-effect.md`）。
 
 ```text
 正常换（一、二）
@@ -158,12 +172,13 @@ activity_log  2379 行     她做过什么
 
 ---
 
-## 四、六个职责边界
+## 四、四个职责边界
 
-### 桥接（bridge.py，123KB）
+### 桥接（bridge.py，3751 行 / 152KB）
 
 ```text
 做      QQ 收发、消息合并、气泡拆分、标记剥离、会话管理、唤醒
+        四个复盘的**触发**（review_loop，2026-12-01 起）
 不做    记忆的判断（哪些该记、怎么记）
 不做    人格的渲染（插件和记忆服务负责）
 ```
@@ -188,13 +203,18 @@ activity_log  2379 行     她做过什么
 **内部再分：**
 
 ```text
-server.py (150KB)       HTTP 端点 + 业务逻辑（该拆还没拆）
-memory_core.py (137KB)  存储层，SQLite 读写
-extractor.py (55KB)     模型调用（蒸馏、复盘、标注）
-inputs.py (39KB)        素材配方（取数 + 渲染，不调模型）
-scheduler.py (24KB)    定时线程，10 个 tick
-tasks/                  四个任务：画像 / 风格 / 关系 / 人格
+server.py (3479 行 / 151KB)   HTTP 端点 + 剩下没拆的业务逻辑
+memory_core.py (3288 行)      存储层，SQLite 读写
+extractor.py (1316 行)        模型调用（蒸馏、复盘、标注）
+inputs.py (928 行)            素材配方（取数 + 渲染，不调模型）
+scheduler.py (644 行)         定时线程，10 个 tick
+task_config.py (新)           schedule.* 只读一处：in_main / interval_hours
+api/routes/ (1128 行)         已拆出的路由：get / hooks / memory / read / table / persona
+tasks/                        四个任务：画像 / 风格 / 关系 / 人格
 ```
+
+**拆分进度：** `api/routes/` 已经拆出 1,128 行（读写原语、钩子、部分 GET），
+但 server.py 本体还有 3,479 行 —— B 站、QQ、L3 归并调度都还在里面。
 
 ### 面板（6080）
 
@@ -220,10 +240,12 @@ L3 归并     几天没成功 / 是否正在连败 / 最近哪天跳过了
 
 ---
 
-## 五、调度全在后端
+## 五、调度分在两边（2026-12-01 起）
 
 **注意：闹钟频率 ≠ 实际执行周期。** 每个 tick 只是「到点叫一声」，
 跑不跑由端点自己读 `meta` 决定。
+
+### 5.1 服务端 scheduler（10 个 tick）
 
 ```text
 tick                  闹钟频率        实际执行周期
@@ -232,12 +254,41 @@ _tick_core_review     1 小时          3 天        L4 核心
 _tick_profile         1 小时          72 小时     画像
 _tick_relationship    2 小时          72 小时     关系两节
 _tick_style           6 小时          3 天        风格
-_tick_review          6 小时          5 天        人格复盘
+_tick_review          6 小时          3 天        人格复盘
 _tick_l3_digest       每天 06:00 后   每天一次    L3 归并
 _tick_l3_review       1 天            7 天        生命周期复查
 _tick_backup          每天 03:00      每天一次    备份
 _tick_wake            随机间隔        按配置      唤醒
 ```
+
+**但四个复盘的那四个 tick 现在会自己短路。** `config.json` 里
+`schedule.<node>.in_main = true` 的话，`_moved_in_main()` 直接返回 True，
+tick 什么都不做 —— 因为「跑」已经交给桥接了。所以上表那四行现在
+**只有闹钟，没有实际执行**，跑不跑由 5.2 决定。
+
+### 5.2 桥接 review_loop（四个复盘的真正执行者）
+
+```text
+review_loop   每 10 分钟问一次 /task/next
+  按 REVIEW_ORDER = (profile, relationship, style, review) 逐个试
+  一轮只跑一件，跑成就收工
+  window 到 80% 时 force 提前跑
+  review 跑完才换会话（ROTATE_AFTER），其余三个不换
+```
+
+分工是反的：bridge 主动来取，不是 service 推。因为 service 没有 push 通道，
+bridge 也没有 HTTP 服务端。
+
+```text
+POST /task/next   → service 拼好题目（只管出题，不跑不写）
+internal_turn     → 在主聊天会话里跑一轮（不发 QQ、不进 L0）
+POST /task/apply  → 她原话整段送回去，由 service 挖 JSON 并落库
+```
+
+**出题和落库都在 service**，bridge 只负责中间那一下 —— 所以子进程和主会话
+两条路的业务逻辑还是只有一份（`tasks/<name>.py` 的 `prepare` / `apply` / `run`）。
+
+细节见 `review-move-plan.md`。
 
 **为什么闹钟比周期密：**
 
@@ -261,11 +312,13 @@ _tick_wake            随机间隔        按配置      唤醒
 
 **桥接里剩下的循环都各有职责**：`inject_watch` 轮询唤醒文件、
 `session_watch` 转发 DSH 冒出来的话、`heartbeat` 写存活时间、
-`sticker_*` 处理表情、`observation_archive` 归档可观察数据。
+`sticker_*` 处理表情、`observation_archive` 归档可观察数据，
+加上 2026-12-01 起的 `review_loop`（四个复盘）。
 它们都依赖桥接自己的东西（OneBot 连接、DSH 会话、文件监听），
 不是纯计时器，所以留在那边。
 
-**每个端点只有一个定时调用方，没有交叉。**
+**每个端点只有一个定时调用方，没有交叉。**（`/task/*` 的调用方
+2026-12-01 从 scheduler 换成了桥接的 `review_loop`，但仍然是唯一一个。）
 
 **scheduler 的闹钟频率比实际周期密**（比如画像 72 小时一跑，
 但闹钟每 2 小时叫一次）——这样失败能早重试，成功则由任务自己读
@@ -276,15 +329,25 @@ _tick_wake            随机间隔        按配置      唤醒
 ## 六、人格怎么进上下文
 
 ```text
-system prompt 的三段（实测 7293 字）：
+system prompt 的三段（2026-12-06 实测口径）：
 
   ① preset 前缀        28 字     「你在和人聊天」
-  ② QQ 接口约定      1642 字     怎么发消息、三种标记、示例
-  ③ persona          5623 字     画像 + 设定 + 关系两节
+  ② QQ 接口约定      2287 字     怎么发消息、四种标记、什么时候可以不回
+  ③ persona          5339 字     画像 2543 + 核心设定 1169 + 关系两节 1627
 ```
+
+（② 以前记的是 1,642 字。12-01 把 `SILENT_REPLY_RULE` 整段挪进协议
+「什么时候可以不回」那一节，涨到 2,287 字 —— 换来的是每轮少注入约 200 字。
+③ 的构成也变了：核心设定从 3,000+ 缩到 1,169（五节），画像涨到 2,543
+（`personaMaxChars` 设成 8000 之后不再被截）。）
 
 **system prompt 在会话创建时冻结。** 改提示词不会自动生效 ——
 得换会话。所以有个 `prompt_version`，改了它就会触发换会话。
+
+**指纹还有另一条路：`prompt_code_sig()`。** 它看插件三个文件
+（`app.mjs` / `hooks/persona.mjs` / `hooks/state.mjs`）**加上
+`cordis.patch.yml`** 的大小+mtime —— 最后那份是 2026-12-01 补的，
+因为改工具开关不会自动换会话，旧会话会一直跑旧的一套工具表。
 
 **第四段「对话预检流程」2026-11-23 关掉了。** 那是个独立插件
 （`dsh-conversation`），要求她每轮正式回答前先调一次 `preflight_state`，
@@ -324,15 +387,25 @@ system prompt 的三段（实测 7293 字）：
 
 ## 七、她能用什么工具
 
+**记忆读工具（`plugins/dsh-remembers/tools/`，共 20 个）：**
+
 ```text
 search_events     按意思搜事件（L3），只返回 id / 标题 / 正文
 read_event        按标题或 id 取一条事件的完整正文 + 全部原话
-search_segments   按话题搜一段过去的对话（归并流程在用）
-read_window       按时间窗口取便签 + 原话（归并流程在用）
+search_segments   按话题搜一段过去的对话
+search_quotes     只搜原话（他和她说过的那句）
+read_window       按时间窗口取便签 + 原话
+get_open_thread / list_open_threads   还开着的事
 ```
 
-**前两个是给她自己用的**（不确定记没记过 → 搜；知道是哪件 → 精确取）。
-**后两个是归并流程用的**，她平时不该调。
+**其余的是写/周边**：`write_note` / `remember_agreement` / `set_my_activity` /
+`read_diary` / `read_activities` / 表情包（`find_meme` `learn_meme`
+`mark_meme_used` `sticker_meta` `sticker_lookup`）/ 词库
+（`learn_word` `lexicon_lookup` `lexicon_search`）。
+
+**2026-12-01 起 `/window` 会带 `mood_actual` / `mood_shown`。**
+不加这一列的话，L3 那句「情绪怎么走」只能从散文里猜 ——
+而库里躺着 2,348 条 L0 中 808 条她自己写的 `[[mood:…]]`。
 
 ---
 
@@ -341,9 +414,8 @@ read_window       按时间窗口取便签 + 原话（归并流程在用）
 **记录在这里，不是待办清单，是「知道但还没动」：**
 
 ```text
-一、server.py 3482 行，103 个方法塞在一个 Handler 类里
-    其中的 B 站（585 行）、QQ（745 行）、L3 归并调度（约 300 行）
-    应该拆出去，占了 59%
+一、server.py 3479 行、102 个方法塞在一个 Handler 类里
+    api/routes/ 已拆出 1128 行，但 B 站、QQ、L3 归并调度还在本体里
 
 二、L4 的「约定 / 底线」没有自动来源
     extract_rules 删了（零调用），现在 plan_core 只挑核心事件，不抽规则
@@ -352,10 +424,18 @@ read_window       按时间窗口取便签 + 原话（归并流程在用）
     BM25 命中就放行，不看融合分（有意设计，避免漏掉旧事）
 
 四、L3 有 15 条完全没有来源链接（早期数据，永久无法补）
+    只有 14 条 L3 有出边，其余全靠 derived_from 的入边 —— 查的时候别只看 parent
 
-五、L3 归并现在是单点：05:40 的计划任务失败了，这一天就不归并
+五、L3 归并是单点：05:40 的计划任务失败了，这一天就不归并
     （跳过而非兜底，因为两套写法混着写会让库里的文风掺起来）
     加了可见性：POST /l3/status 和面板异常栏，但没有自动重试
+    2026-12-02 就因为余额不足连挂两天，手工补的
+
+六、_l3_digest 里 mode 只判了 shadow
+    默认值是 "legacy"，但那个分支 2026-11-23 删掉了。
+    如果哪天 config 里的 mode 被改错，这个方法会走完 if 直接落到函数末尾
+    —— 不写库、也不 _json()，HTTP 连接就那么挂着直到超时。
+    现在 config 是 mode=shadow，所以没被触发，但这是个地雷
 ```
 
 **2026-11-23 修掉的：**
@@ -367,6 +447,16 @@ read_window       按时间窗口取便签 + 原话（归并流程在用）
   —— 它们早就没在跑，异常栏一直报假警报
 · 面板 .badge 从上线起就没有配色（CSS 里只有一行 margin）
   —— 补了 ok/bad/warn 三套
+```
+
+**2026-12-01 ~ 12-04 修掉的：**
+
+```text
+· 注入瘦身三项：SILENT_REPLY_RULE 挪进协议、time-context 关掉、recall 不再附原话
+· L3 标题重写（218 条，中位 7 字 → 17 字），提示词同步改
+· 四个复盘搬进主对话（in_main），换会话上限 150K → 窗口 85%
+· 她自己的时间那一轮不再记成「我：」，改「（没发给他）」
+· 交接被当成「她自己冒出来的话」发到 QQ —— build_handoff 补进 SUPPRESS
 ```
 
 ---

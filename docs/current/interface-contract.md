@@ -1,10 +1,10 @@
-> 版本：2026-11-23
-> 对应代码：service/server.py @ 4822268
-> 状态：部分过时（接口分类要更新：/task/* 已是前缀路由）
+> 版本：2026-12-06
+> 对应代码：service/server.py, service/tasks/, service/api/routes/, bridge.py @ 25af154
+> 状态：当前有效
 
 # 接口契约
 
-写于 2026-11-15。阶段一的产出。
+写于 2026-11-15。阶段一的产出，2026-12-06 按「复盘搬进主对话」重写过一次。
 
 这份文档定义**谁调谁、传什么、返回什么**。
 看完应该能判断某段代码该放哪，不需要再问。
@@ -76,7 +76,7 @@ POST /input/<recipe>
 | --- | --- | --- |
 | `evidence` | L1/L3 + 原话 | 通用 |
 | `diary` | 人格 + 昨天便签 + 相关旧事 + 前几天日记 | 写日记 |
-| `review` | 人格(展开来源) + 5 天窗口 + 关系两节 + 最近候选 | 人格复盘 |
+| `review` | 人格(展开来源) + 3 天窗口 + 关系两节 + 最近候选 | 人格复盘 |
 | `style` | 人格 + 最近 + 证据(带原话) | 风格复盘 |
 | `profile` | 人格 + 最近 + 证据 | 画像刷新 |
 | `relationship` | 人格 + 证据 + 最近原话（原 `important`） | 关系复盘 |
@@ -111,25 +111,54 @@ POST /input/review
 
 默认值在 `config.json` 的 `budget` 段，`limits` 只覆盖这次调用。
 
-### 3.3 任务执行（阶段二新增）
+### 3.3 任务执行（2026-12-01 起拆成三步）
 
 ```text
-POST /task/<name>
+POST /task/<name>        run     拼题 + 起子进程 + 落库（老路，留着回退）
+POST /task/next          prepare 只拼题，返回 prompt，不跑不写
+POST /task/apply         apply   收外面跑回来的 JSON，落库
 ```
 
-| name | 做什么 | 写哪 |
-| --- | --- | --- |
-| `profile` | 画像刷新 | `persona.user_profile` |
-| `style` | 风格复盘 | 人格「表现」节（先写提议，人确认） |
-| `relationship` | 关系复盘 | `relationship` 表（recent 重写 / bond 追加） |
-| `review` | 人格复盘 | 产出提案，等人确认 |
-| `diary` | 写昨天的日记 | `diary` 表 |
+**为什么拆：** 四个复盘搬进主聊天会话之后，「跑」那一步由桥接做，
+service 够不着。所以把「出题」和「落库」拆出来各占一个端点，
+中间的模型调用交给 bridge 的 `review_loop`（见 `review-move-plan.md`）。
+
+`/task/<name>` 现在是 `prepare + 子进程 + apply` 的组合，逻辑只有一份。
+
+| name | 做什么 | 写哪 | in_main |
+| --- | --- | --- | --- |
+| `profile` | 画像刷新 | `persona.user_profile` | ✓ |
+| `style` | 风格复盘 | 人格「表现」节（先写提议，人确认） | ✓ |
+| `relationship` | 关系复盘 | `relationship` 表（recent 重写 / bond 追加） | ✓ |
+| `review` | 人格复盘 | 产出提案，等人确认 | ✓ |
+
+**`diary` 不在这个表里。** 它只有素材配方（`/input/diary`）和
+写库端点（`POST /diary`，走 `table.py` 的 `_write_diary`），
+没有 `/task/diary` 这个任务模块 —— `TASKS` 字典里只有上面四个。
+而且 `schedule.diary.enabled = false`，整条链路现在不跑。
+
+**哪个任务搬到主对话里，看 `config.json`：**
+
+```json
+"schedule": {
+  "profile_refresh": {"hours": 72, "in_main": true},
+  "relationship":    {"hours": 72, "in_main": true},
+  "style_review":    {"days": 3,   "in_main": true},
+  "persona_review":  {"days": 3,   "in_main": true}
+}
+```
+
+`in_main: false` 的任务，`/task/next` 直接回 `{"skipped": "not-in-main"}`，
+scheduler 照旧叫它的子进程。
 
 **请求**：
 
 ```json
 { "dry_run": false, "limits": {...} }
 ```
+
+`/task/next` 另外收 `force` / `since`（手工补跑用）；
+`/task/apply` 收 `raw`（她整段原话）或 `data`（已解析的 JSON）。
 
 **返回**：
 
@@ -348,31 +377,27 @@ extractor.write_diary  调模型（带历史会话）
 diary_add  落库
 ```
 
-### 一次人格复盘（5 天）
+**这条链现在不跑：** `schedule.diary.enabled = false`，`TASKS` 里也没有
+`diary` 这个模块。上面是它还在跑时的样子，留着查旧数据用。
 
-阶段三之前：
-
-```text
-桥接 persona_review_loop
-  ↓
-maintenance_turn（DSH 会话，缓存命中 90%）
-  ↓
-产出提案 → 面板确认
-```
-
-阶段三之后：
+### 一次人格复盘（3 天，2026-12-01 起在主对话里跑）
 
 ```text
-服务端 scheduler 触发
+bridge.review_loop（每 10 分钟问一次）
   ↓
-后端 /task/review
-  ↓
-inputs.run("review") → extractor 调模型（task_session，缓存命中）
+POST /task/next {"name": "review"}          ← service 只拼题，不跑不写
+  ↓  返回 prompt（以「（内部整理」开头 → 插件整轮不进 L0）
+internal_turn（主聊天会话，timeout 600s）
+  ↓  她接着 session 里已有的原话判断，不再 read_window
+POST /task/apply {"raw": 她的原话}          ← service 挖 JSON、落库
   ↓
 产出提案 → 面板确认
+  ↓
+rotate_after_review：交接 → 换新会话（只有 review 这么做）
 ```
 
-**两边行为一样，区别只是谁维护会话。**
+**和 11-23 那份的区别：** 那时是「scheduler 触发 → 后端起子进程」，
+一次 24 次工具调用、2~5 万字。现在原话本来在上下文里，零工具调用。
 
 ---
 
