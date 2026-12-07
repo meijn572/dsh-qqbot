@@ -1,37 +1,41 @@
 # RESULT
 
-Task ID: REFACTOR-003  
+Task ID: REFACTOR-004  
 Status: COMPLETED  
-Type: 最小骨架设计、实现与闭环验证
+Type: 骨架针对性修正与官方桌面集成验证
 
-## 交付
+## 交付与基线
 
-- 开发分支 `companion-skeleton`，远程提交 `a57bcceadc30610fb019779714f611bb825757b8`，代码在 `companion/`。基线为 `main` 提交 `5c03739776a9452540a8c60876b880abfd0cb6db`。开发提交新增 `companion/` 下的源码、测试和说明，另给根 Git 忽略规则增加该目录。 [开发分支](https://github.com/meijn572/dsh-qqbot/tree/companion-skeleton/companion) · [提交](https://github.com/meijn572/dsh-qqbot/commit/a57bcceadc30610fb019779714f611bb825757b8) · [启动与契约](https://github.com/meijn572/dsh-qqbot/blob/a57bcceadc30610fb019779714f611bb825757b8/companion/README.md)
-- 本地隔离目录为本次 Codex 工作区下的 `refactor-003/`，本地分支同名，本地提交 `446ef42f54f5b70f6675bbb706f653221a3d772c`。GitHub 生成的远程提交和本地提交均使用 Git tree `92fe50ea63063df2f606ec44cf7667a062e643b9`。开发目录工作树干净，临时测试 profile、数据和受管进程已清理。
+开发分支 **`companion-control-desktop`**，提交 `a48c595c8d9eaba99c01aec799b0c736103f6f5c`。远程直接以任务给定的 `a57bcceadc30610fb019779714f611bb825757b8` 为父提交。17 个变更文件都在 `companion/`。本机在已有隔离目录 `refactor-003/` 的同名派生分支提交 `d4b879dc4f00bc320c441c950845d82a7dd4d2ab`。本机前一轮提交与给定远程基线的 Git tree 相同，本轮远程与本机代码树也逐字节相同，tree 为 `2e1a6859514dc837e712f0c8f40078d87afa2592`。本地工作树干净。 [开发提交](https://github.com/meijn572/dsh-qqbot/commit/a48c595c8d9eaba99c01aec799b0c736103f6f5c) · [目录与说明](https://github.com/meijn572/dsh-qqbot/tree/companion-control-desktop/companion)
 
-## 实际架构
+## Core 对业务执行的控制权
 
-- **Python Core** 使用标准库，以 UTF-8 JSON-lines 暴露领域操作，可以独立运行。Personality 保存主体正文和 revision。Memory 保存原始文本、所附文件/图片的引用与派生 recall note。原文按主体和稳定事件键幂等写入，同一键对应不同数据时拒绝覆盖。检索在有限的近期数据内按词重叠排序，原文写入路径没有惊讶度、重要性或模型门控。派生笔记单独存储。
-- **TypeScript Adapter** 由原生 DSH profile 加载，用 Cordis 生命周期托管 Core 子进程。人格进入原生 system section，记忆查询挂在 pre-step 与原生 runtime context 上。认证 Web 用户消息在 inbox 接收时保存，键为 Session ID 加原生 rpcId。助手正文在合格回合完成且 DSH 确认 Session flush 后保存，键为 Session ID 加事件 seq。Adapter 以原生角色、来源、claim 归属和结算状态过滤，正文无 SKIP 等协议。
-- **原生运行** 使用 DSH 自己的 Session、工具、排队、完成和取消。可选活动模块由 Core 发放一次机会，用 Cordis 的生命周期计时器和 DSH `followup`。内部笔记任务由 Core 形成并校验快照，Adapter 用独立 DSH Session 执行，结果直接交回 Core。该类 Session 的工具 guard 适用于创建和恢复，父会话只收到前台工具的保存状态。独立 Session 可在 DSH 列表发现。
-- **SQLite 依据**是旧核心服务将 `memories.db` 设置为主库，并通过 Python `sqlite3.connect` 打开。本骨架采用同一存储技术，使用自己的三张表、应用 ID 和 schema 版本。启动器要求空目录或由它创建的数据目录，Core 另行识别并拒绝陌生数据库。 [旧服务主库](https://github.com/meijn572/dsh-qqbot/blob/5c03739776a9452540a8c60876b880abfd0cb6db/service/server.py#L62) · [旧 SQLite 连接](https://github.com/meijn572/dsh-qqbot/blob/5c03739776a9452540a8c60876b880abfd0cb6db/service/memory_core.py#L457-L467)
+1. Adapter 在合格的用户对话成功结束后发送通用 `host.dialogue_completed`。Core 静态组合业务模块，模块决定启动条件、提示词、快照与回写。在本轮策略里，Core 每次启动可在第一个完成的普通回合自动请求一次 recall note；可选活动模块另外决定是否发出一次延时邀请。普通回合触发点不带业务名。 [Core 入口](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/core/main.py#L42) · [笔记模块](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/core/review.py#L19) · [活动模块](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/core/activity.py#L12)
+2. Core 在响应中发 `runs`，每项通过 `id` 成对。Adapter 复用 Cordis 计时器、DSH 原生 `followup` 与受全工具 guard 约束的独立 Session，随后回传 `host.execution_finished`。内部任务回传结算和正文，前台 `followup` 回执明确只表示入队，完成助手正文仍由原生事件路径采集。内存中的运行 ID 仅服务于本次调用和生命周期。 [Adapter 能力映射](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/adapter/index.mts#L86) · [执行契约](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/core/execution.py)
+3. 模型工具保留。Adapter 通过 `host.describe` 获取工具描述，以 `host.tool_invoked` 分派，不再点名活动、人格更新或笔记工具。通用注册只支持目前用到的无参和必填字符串。人格、记忆的 DSH 上下文挂接和原生作用域仍由 Adapter 拥有。测试在真实 Desktop Host 中仅换用 Core 的测试组合入口，新增模块无需前台工具调用，得到 `status=completed` 和 `TEST_MODULE_RECEIPT`，原话表没有内部结果。 [测试组合入口](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/tests/extra_core.py) · [Desktop Host 断言](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/tests/verify-native.mjs#L221)
 
-## 验收与证据
+## 原始时间与派生证据
 
-| 项目 | 实际结果 | 验证层级 |
-| --- | --- | --- |
-| 1. 普通对话与 Core 工具 | 原生 `session/prompt` 提交后，实际可观察的模型请求收到人格。以同一请求身份重提，原话仍只有一条。SQLite 保存用户消息与正常回复。人格工具把 revision 改为 2。取消轮的用户输入被保存，原生 history 中有带中断标记的残片，但 SQLite 原话没有该残片、推理和工具日志。 | 真实 DSH Web 宿主 + 确定性 LLM mock |
-| 2. 主体连续性 | 新 Session 的模型请求取得版本 2 的人格和前一 Session 的“amber kites”记忆，当前输入自身从召回中排除。正常关闭宿主和 Core 后用同一隔离目录重启，版本 2、记忆和唯一派生笔记仍在，新一轮可继续写入。 | 独立 Core 重启测试 + 真实宿主／Core 重启 |
-| 3. 可选自主活动 | 第一次启用时，原生追加回合给出 `ACTIVITY_EXPRESSION`，Core 保存一次助手正文并排除活动输入。另一套临时数据中，原生回合成功完成且没有正文，原话表仅有之前的一对正常消息。原数据库重启时关闭模块，普通对话继续正常，观测窗口内没有活动回合。 | 真实 DSH 宿主 + 确定性 LLM mock |
-| 4. 内部任务 | Core 由真实原话生成任务输入。独立 Session 的工具调用尝试被 guard 拒绝，仍产出一个事实笔记，Core 只写入派生表。前台没有多出来的回合，内部提示、结果和工具尝试均未写入对话表。 | 真实 DSH 宿主 + 确定性 LLM mock |
-| 5. 架构与独立运行 | `python -B tests/core_test.py -v` **3 项通过**，覆盖原文不变、去重、陌生库拒绝、附件引用、人格与派生记忆重启、活动开关。宿主测试还验证同一隔离目录的第二实例被锁拦下。生产 Adapter 和 Core 没有导入测试夹具。 | 独立 Python 进程 + SQLite，另有真实宿主锁测试 |
+- DSH 0.2.1-rc.3 的安装包 `dsh-session/lib/index.js:1517–1531` 在追加原生事件时给出递增 `seq` 和 `time: Date.now()`。用户记录取 `agent/inbox/spliced` 的实际受理时刻及其中的位置。助手取 `assistant/message` 的原始事件时刻，回合成功、DSH 确认 flush 后才写 Core。字段为 `occurred_at_ms`（UTC Unix epoch 整数毫秒）、`source_seq`、`source_index`。同一会话以 seq/index 区分来源次序；跨会话按时间看近期记录仅用于检索，同毫秒排序不代表实际全局顺序。 [Adapter 原生事件转换](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/adapter/dialogue.mts#L77)
+- 重试沿用已有事件键。相同载荷的重复写入保留第一次的原生时间和位置；相同 ID 的文本冲突仍拒绝覆盖。Python 测试用倒序写入、同一原生批次的两条输入及重提验证时间、排序和去重。原生宿主测试把两条实际 DSH 事件的时间和序号逐项与 SQLite 对照。 
+- 笔记存准备时的有序原话 ID 列表 `evidence_ids`，通过 `memory.note_evidence` 能从同主体的原话表恢复完整记录。输入模型的是这些记录的限长摘录。测试在准备后插入新原话，验证它不进入已准备的证据，重启后依然能按原始 ID 取回准确文本。`generated_at_ms` 表示 Core 接收并写入笔记的时间。 [记忆的证据实现](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/core/domains.py#L173)
+- SQLite 骨架库原位升级到 v2。旧原话和笔记完整保留；旧事件发生时间和来源位置、旧笔记的证据和保存时间保持 `NULL`。测试使用 v1 夹具验证升级。老生产库没有参与。 [迁移](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/core/store.py#L21) · [乱序和升级测试](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/tests/core_test.py#L87)
 
-宿主验收用本机 DSH **0.2.1-rc.3**、Node **22.14.0**、Python **3.14.5**。测试通过原生 Web 认证和 Session RPC 提交合成输入，确定性 provider 观察 DSH 实际组装的模型请求。三个宿主场景分别得到 **10 条原话、1 条派生笔记**，重启并关闭活动后 **12 条原话、revision 2**，静默活动后 **2 条原话、0 条活动正文**。本轮真实模型调用为零。浏览器输入框与渲染没有实点，本机上一轮的渲染阻塞仍是这一验证项的边界。 [上一轮结果](https://github.com/meijn572/dsh-qqbot/blob/f65e65112fbc273968940eaedc01c58b37153033/agent-handoff/RESULT.md)
+## 官方桌面集成
 
-## 复现与限制
+DSH Desktop **0.2.1-rc.3**（安装包构建 `be72761ee1a6736ebcdf4f3739363b083ae53c98`）保留 `$DSH_HOME/profiles/desktop`。官方 Electron 壳启动 Node-mode Desktop Host，后者使用该 profile 运行 Web composition。官方随包 CLI 的 `dsh.cmd plugin --profile desktop` 用于 Desktop 已初始化且完全退出时的插件管理。源码插件通过隔离 profile 的 `cordis.patch.yml` 绝对路径插入。产品接入说明使用官方 exe，直接访问 ASAR 内部路径只用于测试宿主。 [官方 Desktop 文档](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.1-rc.3/apps/desktop/README.md) · [官方 Profile/Cordis 文档](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.1-rc.3/packages/boot/app-boot/README.md) · [准备脚本](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/scripts/prepare-desktop.mjs)
 
-在开发分支进入 `companion/`，执行 `python -B tests/core_test.py -v` 和 `node tests/verify-native.mjs`。后者使用当前机器默认的 DSH/Python 安装路径，支持 `COMPANION_TEST_DSH`、`COMPANION_TEST_PYTHON` 覆盖，需要本机回环连接。实际使用可运行 `node scripts/host.mjs --install 'D:/ds_harness' --python 'D:/python/python.exe' --data-dir .state`，由 DSH 打开隔离 Web profile。活动开关及独立 Core 启动方式见说明。 [运行说明](https://github.com/meijn572/dsh-qqbot/blob/a57bcceadc30610fb019779714f611bb825757b8/companion/README.md)
+**宿主协议实测。** 部署相同 Adapter 到临时 `profiles/desktop`，启动安装包内 Electron 壳实际调用的 Desktop Host，收到原生 IPC `ready`，经其认证 Web Session RPC 验证输入、含人格和记忆的请求、跨会话状态、写入、取消和额外模块。关闭时发送 Desktop IPC `shutdown`，收到 `shutdown-complete`，测试记录的模拟夹具组合所用 Core PID 已退出。桌面准备 CLI 也实测可生成配置并拒绝覆盖已有 profile。
 
-- **附件**完成了独立 Core 引用保存测试。原生图片上传被当前环境拦在 DSH 附件持久化，宿主返回 `ATTACHMENT_WRITE_FAILED`，同一试验目录中的标准 hard-link 检查也返回 `EPERM`。测试在保留宿主限制的情况下记录该阻塞，文本闭环正常完成。Core 仅持久化已被 DSH 接收的引用和名称。
-- **保真边界**以持久原生历史与符合规则的完成正文为证据。用户已读、取消残片的实际渲染与真实模型的自然静默仍需单独验证。首版对话采集是实时链路，宿主断电造成的缺口、历史回放回补和自动恢复属于后续工作。
-- **实现取舍**是绑定一个 profile 的配置主体，活动机会按宿主启动一次而不是持久提醒，Core 进程异常后通过宿主重启恢复连接。内部任务先采用独立 Session，避免把任务提示写入主会话。职责边界按任务执行，原生 DSH 为唯一交互入口。可从当前开发分支直接做独立验收。
+**桌面窗口未实测。** 本机测试结束后仍有一条现存 DeepSeek Harness 进程。当前安装包的 Electron 壳先申请单实例锁（`lib/main.js:7658–7664,13184`），读取独立于 DSH Home 的 Electron `userData`（`12043`），包装版在本机注册 `dsh:` 协议（`13055`）。仅隔离 DSH Home 无法证明启动第二个图形壳会与现有实例、桌面设置和协议注册隔离。本轮保留宿主限制；请在隔离 Windows 用户或虚拟机中按 README 准备临时 profile，再用官方窗口核对输入框、回复呈现和中断文本。 [Electron 用户数据和单实例文档](https://www.electronjs.org/docs/latest/api/app) · [隔离桌面复现步骤](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/README.md#在隔离环境打开官方桌面客户端)
+
+## 回归和复现
+
+| 闭环 | 结果 |
+| --- | --- |
+| 普通对话 | 原生协议提交、实际请求保有人格和记忆、文本与成功助手表达入库；取消保留用户原话，原生历史中的中断残片不进入 Core。 |
+| 主体连续性 | 人格工具更新到 revision 2，新 Session 和正常重启后继续读取并写入。 |
+| 自主活动 | 原生 `followup` 的有正文与无正文均完成；配置关闭活动后，普通对话与自动笔记仍完成。 |
+| 内部任务 | 首轮在前台还没有工具调用时自动保存笔记，之后模型工具也能请求另一笔。独立 Session 的实际工具尝试被 guard 拒绝，内部数据和结果不漏入原话。 |
+
+在 `companion/` 中执行 `python -B tests/core_test.py -v`（**5 项通过**）和 `node tests/verify-native.mjs`（**4 个宿主场景通过**）。本机为 Node 22.14.0、Python 3.14.5。场景证据为：普通 Web 测试 **10 条原话、2 条笔记、2 个原生时间和序号匹配**；关闭活动后的重启 **13 条原话、revision 2，原生图片入站通过**；静默活动 **2 条普通原话、活动正文 0**；Desktop Host **7 条原话、额外模块收执、Core 已退出**。均为合成数据，真实模型调用为零。未验证桌面渲染、真实模型表现和异常重启后的历史补录。 [验证脚本](https://github.com/meijn572/dsh-qqbot/blob/a48c595c8d9eaba99c01aec799b0c736103f6f5c/companion/tests/verify-native.mjs)
