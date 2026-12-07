@@ -12,17 +12,27 @@ export interface CoreConfig {
   database: string;
   subject: string;
   initialPersona: string;
-  activityEnabled: boolean;
-  activityDelaySeconds: number;
+  coreArgs: string[];
+}
+
+export interface RunRequest {
+  id: string;
+  kind: "followup" | "internal";
+  prompt: string;
+  delaySeconds: number;
+}
+
+interface CoreReply<Result> {
+  result: Result;
+  runs: RunRequest[];
 }
 
 export async function startCore(ctx: Context, config: CoreConfig) {
   const executable = await ctx.subprocess.resolveExecutable(config.python, process.env);
   const args = [
     "-B", "-u", config.corePath, "--database=" + config.database,
-    "--subject=" + config.subject, "--initial-persona=" + config.initialPersona,
+    "--subject=" + config.subject, "--initial-persona=" + config.initialPersona, ...config.coreArgs,
   ];
-  if (config.activityEnabled) args.push("--activity-delay=" + config.activityDelaySeconds);
   const child = ctx.subprocess.spawn({
     argv: [executable, ...args],
     cwd: dirname(config.corePath),
@@ -53,7 +63,7 @@ export async function startCore(ctx: Context, config: CoreConfig) {
   lines.on("line", (line) => {
     try {
       const reply = JSON.parse(line);
-      if (reply.ready === true && reply.version === 1) {
+      if (reply.ready === true && reply.version === 2) {
         ready.resolve();
         return;
       }
@@ -62,7 +72,7 @@ export async function startCore(ctx: Context, config: CoreConfig) {
       pending.delete(reply.id);
       clearTimeout(request.timeout);
       if (typeof reply.error === "string") request.reject(new Error(reply.error));
-      else request.resolve(reply.result);
+      else request.resolve({ result: reply.result, runs: reply.runs ?? [] });
     } catch {
       fail(new Error("Core emitted invalid protocol data"));
       child.terminate();
@@ -96,16 +106,16 @@ export async function startCore(ctx: Context, config: CoreConfig) {
 
   return {
     close,
-    request<Result>(method: string, params: object = {}): Promise<Result> {
+    request<Result>(method: string, params: object = {}): Promise<CoreReply<Result>> {
       if (failure) return Promise.reject(failure);
       const id = ++count;
       const line = JSON.stringify({ id, method, params }) + "\n";
-      return new Promise<Result>((resolve, reject) => {
+      return new Promise<CoreReply<Result>>((resolve, reject) => {
         const timeout = setTimeout(() => {
           pending.delete(id);
           reject(new Error("Core request timed out: " + method));
         }, 8000).unref();
-        pending.set(id, { timeout, resolve: (value) => resolve(value as Result), reject });
+        pending.set(id, { timeout, resolve: (value) => resolve(value as CoreReply<Result>), reject });
         input.write(line);
       });
     },

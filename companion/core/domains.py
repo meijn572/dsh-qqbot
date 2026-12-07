@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import time
 from sqlite3 import Connection
 
 
@@ -52,9 +53,11 @@ class Memory:
     def __init__(self, database: Connection, subject: str):
         self.database = database
         self.subject = subject
-        self.pending: set[str] = set()
+        self.pending: dict[str, list[str]] = {}
 
-    def record(self, event_id: str, conversation: str, role: str, text: str, attachments: list | None = None) -> dict:
+    def record(self, event_id: str, conversation: str, role: str, text: str,
+               attachments: list | None = None, occurred_at_ms: int | None = None,
+               source_seq: int | None = None, source_index: int | None = None) -> dict:
         required_text(event_id, "event identity", 400)
         required_text(conversation, "conversation identity", 200)
         if role not in ("user", "assistant"):
@@ -72,12 +75,18 @@ class Memory:
                 required_text(reference["name"], "attachment name", 400)
         if not isinstance(text, str) or (not text.strip() and not references):
             raise ValueError("dialogue requires original text or an attachment")
+        for position in (occurred_at_ms, source_seq, source_index):
+            if position is not None and (type(position) is not int or position < 0):
+                raise ValueError("invalid dialogue provenance")
+        if (source_seq is None) != (source_index is None):
+            raise ValueError("source seq and index must be set together")
         encoded = json.dumps(references, ensure_ascii=False, sort_keys=True)
         with self.database:
             result = self.database.execute(
-                """INSERT INTO dialogue (subject, event_id, conversation, role, text, attachments)
-                   VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (subject, event_id) DO NOTHING""",
-                (self.subject, event_id, conversation, role, text, encoded),
+                """INSERT INTO dialogue
+                   (subject, event_id, conversation, role, text, attachments, occurred_at_ms, source_seq, source_index)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (subject, event_id) DO NOTHING""",
+                (self.subject, event_id, conversation, role, text, encoded, occurred_at_ms, source_seq, source_index),
             )
             if result.rowcount == 0:
                 existing = self.database.execute(
@@ -92,11 +101,18 @@ class Memory:
         if type(limit) is not int or not 1 <= limit <= 128:
             raise ValueError("limit must be between 1 and 128")
         rows = self.database.execute(
-            """SELECT event_id, conversation, role, text, attachments FROM dialogue
-               WHERE subject = ? ORDER BY row_id DESC LIMIT ?""",
+            """SELECT event_id, conversation, role, text, attachments, occurred_at_ms, source_seq, source_index
+               FROM dialogue WHERE subject = ?
+               ORDER BY occurred_at_ms DESC,
+                        CASE WHEN occurred_at_ms IS NULL THEN row_id END DESC,
+                        conversation, source_seq DESC, source_index DESC, row_id DESC LIMIT ?""",
             (self.subject, limit),
         )
-        return [{**dict(row), "attachments": json.loads(row["attachments"])} for row in rows]
+        return [self.decode_entry(row) for row in rows]
+
+    @staticmethod
+    def decode_entry(row) -> dict:
+        return {**dict(row), "attachments": json.loads(row["attachments"])}
 
     def recall(self, query: str = "", exclude: list[str] | None = None) -> list[dict]:
         if not isinstance(query, str) or (exclude is not None and not isinstance(exclude, list)):
@@ -121,15 +137,14 @@ class Memory:
         records = list(reversed(self.recent()))
         if not records:
             return None
-        task_id = hashlib.sha256(
-            json.dumps([row["event_id"] for row in records], ensure_ascii=False).encode(),
-        ).hexdigest()
+        evidence = [row["event_id"] for row in records]
+        task_id = hashlib.sha256(json.dumps(evidence, ensure_ascii=False).encode()).hexdigest()
         stored = self.database.execute(
             "SELECT 1 FROM recall_note WHERE subject = ? AND task_id = ?", (self.subject, task_id),
         ).fetchone()
         if stored or task_id in self.pending:
             return None
-        self.pending.add(task_id)
+        self.pending[task_id] = evidence
         transcript = [{
             "speaker": row["role"], "text": row["text"][:1000], "attachments": row["attachments"],
         } for row in records]
@@ -142,13 +157,36 @@ class Memory:
         return {"taskId": task_id, "prompt": prompt}
 
     def finish_note(self, task_id: str, text: str | None) -> dict:
-        if task_id not in self.pending:
+        evidence = self.pending.pop(task_id, None)
+        if evidence is None:
             raise ValueError("unknown pending recall note")
         if text is not None:
             with self.database:
                 self.database.execute(
-                    "INSERT INTO recall_note (subject, task_id, text) VALUES (?, ?, ?)",
-                    (self.subject, task_id, required_text(text, "recall note", 2000)),
+                    """INSERT INTO recall_note (subject, task_id, text, evidence_ids, generated_at_ms)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (self.subject, task_id, required_text(text, "recall note", 2000),
+                     json.dumps(evidence, ensure_ascii=False), time.time_ns() // 1_000_000),
                 )
-        self.pending.remove(task_id)
         return {"saved": text is not None}
+
+    def note_evidence(self, task_id: str) -> dict | None:
+        note = self.database.execute(
+            "SELECT text, evidence_ids, generated_at_ms FROM recall_note WHERE subject = ? AND task_id = ?",
+            (self.subject, task_id),
+        ).fetchone()
+        if note is None:
+            return None
+        evidence = None
+        if note["evidence_ids"] is not None:
+            ids = json.loads(note["evidence_ids"])
+            evidence = []
+            for event_id in ids:
+                row = self.database.execute(
+                    """SELECT event_id, conversation, role, text, attachments, occurred_at_ms, source_seq, source_index
+                       FROM dialogue WHERE subject = ? AND event_id = ?""", (self.subject, event_id),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("recall note references a missing dialogue event")
+                evidence.append(self.decode_entry(row))
+        return {"text": note["text"], "generated_at_ms": note["generated_at_ms"], "evidence": evidence}

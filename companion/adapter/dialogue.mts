@@ -21,7 +21,7 @@ export function userIdentity(session: Session, message: UserMessage): string | u
 
 interface Turn {
   hasUser: boolean;
-  replies: { seq: number; text: string }[];
+  replies: Entry[];
 }
 
 export interface Entry {
@@ -30,6 +30,24 @@ export interface Entry {
   role: "user" | "assistant";
   text: string;
   attachments?: { kind: "image" | "file"; id: string; name?: string }[];
+  occurred_at_ms: number;
+  source_seq: number;
+  source_index: number;
+}
+
+function admission(session: Session, message: UserMessage, event: { time: number; seq: number }, index: number): Entry | undefined {
+  const event_id = userIdentity(session, message);
+  if (!event_id) return;
+  const text = plainText(message);
+  const attachments = message.content.flatMap((part) => {
+    if (part.type !== "file" && part.type !== "image") return [];
+    const { attachmentId, name } = part.attachment;
+    return [{ kind: part.type, id: attachmentId, ...(name ? { name } : {}) }];
+  });
+  if (text.trim() || attachments.length) return {
+    event_id, conversation: session.id, role: "user", text, attachments,
+    occurred_at_ms: event.time, source_seq: event.seq, source_index: index,
+  };
 }
 
 export function observeDialogue(
@@ -38,30 +56,15 @@ export function observeDialogue(
   afterUserTurn: (session: Session) => Promise<void>,
   track: (operation: Promise<void>) => void,
 ) {
-  const activity = new WeakMap<Session, Set<string>>();
+  const followups = new WeakMap<Session, Set<string>>();
   const turns = new WeakMap<Session, Map<number, Turn>>();
-
-  ctx.on("agent/inbox/inserted", ({ agent, message }) => {
-    const session = agent.session;
-    if (session.id.startsWith(internalPrefix)) return;
-    const event_id = userIdentity(session, message);
-    const text = plainText(message);
-    const attachments = message.content.flatMap((part) => {
-      if (part.type !== "file" && part.type !== "image") return [];
-      const { attachmentId, name } = part.attachment;
-      return [{ kind: part.type, id: attachmentId, ...(name ? { name } : {}) }];
-    });
-    if (event_id && (text.trim() || attachments.length)) {
-      track(write([{ event_id, conversation: session.id, role: "user", text, attachments }]));
-    }
-  }, { global: true });
 
   ctx.on("agent/inbox/claimed", ({ agent, turn, message }) => {
     const session = agent.session;
     if (session.id.startsWith(internalPrefix)) return;
     const hasUser = userIdentity(session, message) !== undefined;
-    const hasActivity = activity.get(session)?.delete(message.id) ?? false;
-    if (!hasUser && !hasActivity) return;
+    const isFollowup = followups.get(session)?.delete(message.id) ?? false;
+    if (!hasUser && !isFollowup) return;
     const live = turns.get(session) ?? new Map<number, Turn>();
     const state = live.get(turn) ?? { hasUser: false, replies: [] };
     state.hasUser ||= hasUser;
@@ -70,13 +73,22 @@ export function observeDialogue(
   }, { global: true });
 
   ctx.on("session/event", (session, event) => {
+    if (session.id.startsWith(internalPrefix)) return;
+    if (event.type === "agent/inbox/spliced") {
+      const entries = event.data.inserted.flatMap((message, index) => admission(session, message, event, index) ?? []);
+      if (entries.length) track(write(entries));
+      return;
+    }
     const live = turns.get(session);
     if (!live) return;
     if (event.type === "assistant/message") {
       const state = live.get(event.data.turn);
       const text = plainText(event.data.message);
       if (state && !event.data.interrupted && event.surfaceOp === "append" && text.trim()) {
-        state.replies.push({ seq: event.seq, text });
+        state.replies.push({
+          conversation: session.id, event_id: session.id + ":assistant:" + event.seq, role: "assistant", text,
+          occurred_at_ms: event.time, source_seq: event.seq, source_index: 0,
+        });
       }
     }
     if (event.type === "turn/end") {
@@ -86,9 +98,7 @@ export function observeDialogue(
       track((async () => {
         if (state.replies.length > 0) {
           if (!await ctx.sessions.flush(session)) throw new Error("DSH did not confirm Session persistence");
-          await write(state.replies.map(({ seq, text }) => ({
-            conversation: session.id, event_id: session.id + ":assistant:" + seq, role: "assistant", text,
-          })));
+          await write(state.replies);
         }
         if (state.hasUser) await afterUserTurn(session);
       })());
@@ -96,11 +106,11 @@ export function observeDialogue(
   }, { global: true });
 
   return {
-    offer(agent: Agent, prompt: string) {
+    submitFollowup(agent: Agent, prompt: string) {
       const message = createUserMessage({ content: [{ type: "text", text: prompt }], source: { kind: "user" } });
-      const ids = activity.get(agent.session) ?? new Set<string>();
+      const ids = followups.get(agent.session) ?? new Set<string>();
       ids.add(message.id);
-      activity.set(agent.session, ids);
+      followups.set(agent.session, ids);
       try {
         agent.followup(message);
       } catch (error) {

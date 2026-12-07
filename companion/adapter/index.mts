@@ -7,8 +7,8 @@ import type {} from "@deepseek-ai/dsh-system-prompt";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import z from "@deepseek-ai/schemastery";
-import { startCore, type CoreConfig } from "./core-process.mts";
-import { observeDialogue, internalPrefix, plainText, userIdentity, type Session } from "./dialogue.mts";
+import { startCore, type CoreConfig, type RunRequest } from "./core-process.mts";
+import { observeDialogue, internalPrefix, plainText, userIdentity, type Agent, type Session } from "./dialogue.mts";
 
 export const name = "companion";
 export const inject = ["agents", "systemPrompt", "tools", "subprocess", "sessions", "agentDefaultModel", "timer"];
@@ -18,14 +18,12 @@ export const Config = z.object({
   database: z.string().required(),
   subject: z.string().default("companion"),
   initialPersona: z.string().default("You are a friendly, attentive companion."),
-  activityEnabled: z.boolean().default(false),
-  activityDelaySeconds: z.number().min(0.01).max(3600).default(60),
+  coreArgs: z.array(z.string()).default([]),
 });
 
 type Persona = { text: string; revision: number };
-type Offer = { delaySeconds: number; prompt: string };
-type NoteTask = { taskId: string; prompt: string };
 type Recall = { kind: string; text: string };
+type ToolSpec = { name: string; description: string; parameters: Record<string, string> };
 const output = {
   schema: { type: "string" as const },
   render: (_args: unknown, value: string) => [{ type: "text" as const, text: value }],
@@ -37,19 +35,19 @@ export async function apply(ctx: Context, config: CoreConfig) {
   }
   const core = await startCore(ctx, config);
   const pending = new Set<Promise<void>>();
+  const active = new AbortController();
   let stopping = false;
   ctx.effect(() => async () => {
     stopping = true;
+    active.abort();
     await Promise.allSettled([...pending]);
     await core.close();
   });
-  let persona = await core.request<Persona>("personality.get");
+  let persona = (await core.request<Persona>("personality.get")).result;
   const recall = new WeakMap<Session, Recall[]>();
-  const active = new AbortController();
-  ctx.effect(() => () => active.abort());
   ctx.on("agent/created", ({ agent }) => {
     if (agent.id.startsWith(internalPrefix)) {
-      agent.ctx.tools.guard(() => "Companion internal note tasks cannot use tools.");
+      agent.ctx.tools.guard(() => "Companion internal execution cannot use tools.");
     }
   }, { global: true });
 
@@ -80,57 +78,74 @@ export async function apply(ctx: Context, config: CoreConfig) {
         return identity ? [identity] : [];
       });
       const found = await core.request<Recall[]>("memory.recall", { query, exclude });
-      if (!signal.aborted) recall.set(agent.session, found);
+      if (!signal.aborted) recall.set(agent.session, found.result);
     }
     return next();
   }, { global: true });
 
   const dialogue = observeDialogue(ctx, async (entries) => {
-    for (const entry of entries) await core.request("memory.record", entry);
+    await Promise.all(entries.map((entry) => core.request("memory.record", entry)));
   }, async (session) => {
-    if (!config.activityEnabled || stopping) return;
-    const offer = await core.request<Offer | null>("activity.offer");
-    if (!offer || stopping) return;
-    ctx.timeout(() => {
-      if (stopping) return;
-      const agent = ctx.agents.get(session.id);
-      if (agent?.session === session) {
-        try { dialogue.offer(agent, offer.prompt); }
-        catch (error) { ctx.logger.warn("Companion activity could not be queued: " + String(error)); }
-      }
-    }, offer.delaySeconds * 1000);
+    if (stopping) return;
+    const reply = await core.request("host.dialogue_completed");
+    await Promise.all(reply.runs.map((run) => execute(run, session, active.signal)));
   }, track);
 
-  ctx.tools.register(defineTool({
-    name: "companion_update_personality",
-    description: "Update the durable companion persona when the user asks for a personality change.",
-    parameters: { text: { type: "string", required: true, description: "Complete new companion persona." } },
-    output,
-    async execute({ text }) {
-      const updated = await core.request<Persona>("personality.update", { text });
-      if (updated.revision >= persona.revision) persona = updated;
-      return "Saved personality revision " + updated.revision;
-    },
-  }));
-  ctx.tools.register(defineTool({
-    name: "companion_make_recall_note",
-    description: "Ask Companion Core to form a short recall note from recent recorded dialogue.",
-    parameters: {},
-    output,
-    async execute(_args, execution) {
-      const task = await core.request<NoteTask | null>("memory.prepare_note");
-      if (!task) return "No new dialogue snapshot needs a recall note.";
-      try {
-        const signal = AbortSignal.any([execution.signal, active.signal, AbortSignal.timeout(45_000)]);
-        const text = await runInternal(ctx, task.prompt, dirname(config.database), signal);
-        await core.request("memory.finish_note", { task_id: task.taskId, text });
-        return "Saved a recall note.";
-      } catch (error) {
-        await core.request("memory.finish_note", { task_id: task.taskId, text: null }).catch(() => {});
-        throw error;
+  async function execute(run: RunRequest, session: Session | undefined, parentSignal: AbortSignal) {
+    let status: "failed" | "completed" | "submitted" | "cancelled" = "failed";
+    let text: string | undefined;
+    try {
+      parentSignal.throwIfAborted();
+      if (run.delaySeconds) await waitForHostTimer(ctx, run.delaySeconds * 1000, parentSignal);
+      if (run.kind === "internal") {
+        const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(45_000)]);
+        text = await runInternal(ctx, run.prompt, dirname(config.database), signal);
+        status = "completed";
+      } else if (run.kind === "followup") {
+        const agent: Agent | undefined = session && ctx.agents.get(session.id);
+        if (!agent || agent.session !== session) throw new Error("Native Session is unavailable for follow-up");
+        dialogue.submitFollowup(agent, run.prompt);
+        status = "submitted";
       }
-    },
-  }));
+    } catch (error) {
+      status = parentSignal.aborted ? "cancelled" : "failed";
+      if (status === "failed") ctx.logger.warn("Companion host execution: " + String(error));
+    }
+    const reply = await core.request<string | null>("host.execution_finished", { id: run.id, status, text });
+    return reply.result;
+  }
+
+  const { result: tools } = await core.request<ToolSpec[]>("host.describe");
+  for (const spec of tools) {
+    const parameters = Object.fromEntries(Object.entries(spec.parameters).map(([name, description]) =>
+      [name, { type: "string" as const, required: true, description }]));
+    ctx.tools.register(defineTool({
+      name: spec.name, description: spec.description, parameters, output,
+      async execute(args, execution) {
+        const reply = await core.request<string>("host.tool_invoked", { name: spec.name, arguments: args });
+        const signal = AbortSignal.any([execution.signal, active.signal]);
+        const results = await Promise.all(reply.runs.map((run) => execute(run, execution.agent?.session, signal)));
+        const updated = (await core.request<Persona>("personality.get")).result;
+        if (updated.revision >= persona.revision) persona = updated;
+        return results.filter((value) => value !== null).join("\n") || reply.result;
+      },
+    }));
+  }
+}
+
+function waitForHostTimer(ctx: Context, milliseconds: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted();
+    const cancel = () => {
+      dispose();
+      reject(signal.reason);
+    };
+    const dispose = ctx.timeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, milliseconds);
+    signal.addEventListener("abort", cancel, { once: true });
+  });
 }
 
 async function runInternal(ctx: Context, prompt: string, cwd: string, signal: AbortSignal) {
@@ -154,11 +169,10 @@ async function runInternal(ctx: Context, prompt: string, cwd: string, signal: Ab
       const events = agent.session.snapshotEvents();
       const completion = events.findLast((event) => event.type === "turn/end");
       if (!completion || completion.type !== "turn/end" || completion.data.reason.kind !== "completed") {
-        throw new Error("Internal recall note did not complete");
+        throw new Error("Internal DSH turn did not complete");
       }
       const text = events.flatMap((event) => event.type === "assistant/message" && !event.data.interrupted
         ? [plainText(event.data.message)] : []).join("\n").trim();
-      if (!text || text.length > 2000) throw new Error("Internal recall note output was empty or too long");
       return text;
     } finally {
       signal.removeEventListener("abort", cancel);

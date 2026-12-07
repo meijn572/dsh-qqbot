@@ -7,31 +7,77 @@ from pathlib import Path
 
 from activity import Activity
 from domains import Memory, Personality, required_text
+from execution import Module, Reply, Run, Tool
+from review import RecallReview
 from store import open_store
 
 
 class Core:
-    def __init__(self, database, subject: str, persona: str, activity_delay: float | None):
+    def __init__(self, database, subject: str, persona: str, activity_delay: float | None,
+                 extra_modules: tuple[Module, ...] = ()):
         required_text(subject, "subject", 128)
         self.personality = Personality(database, subject, persona)
         self.memory = Memory(database, subject)
-        self.activity = None if activity_delay is None else Activity(activity_delay)
+        self.modules = [RecallReview(self.memory), *extra_modules]
+        if activity_delay is not None:
+            self.modules.append(Activity(activity_delay))
+        tools = [Tool(
+            "companion_update_personality",
+            "Update the durable companion persona when the user asks for a personality change.",
+            {"text": "Complete new companion persona."}, self.update_personality,
+        )]
+        tools.extend(tool for module in self.modules for tool in module.tools())
+        self.tools = {tool.name: tool for tool in tools}
+        if len(self.tools) != len(tools):
+            raise ValueError("duplicate Companion tool name")
+        self.pending: dict[str, Run] = {}
 
-    def dispatch(self, method: str, params: dict):
-        if method == "activity.offer":
-            return self.activity.offer() if self.activity else None
+    def update_personality(self, text: str) -> Reply:
+        revision = self.personality.update(text)["revision"]
+        return Reply(f"Saved personality revision {revision}")
+
+    def describe(self) -> list[dict]:
+        return [tool.wire() for tool in self.tools.values()]
+
+    def dialogue_completed(self) -> Reply:
+        return Reply(runs=tuple(run for module in self.modules if (run := module.on_dialogue_completed()) is not None))
+
+    def tool_invoked(self, name: str, arguments: dict) -> Reply:
+        if not isinstance(arguments, dict) or name not in self.tools:
+            raise ValueError("unknown tool or invalid arguments")
+        tool = self.tools[name]
+        if set(arguments) != set(tool.parameters):
+            raise ValueError("wrong tool arguments")
+        return tool.invoke(**arguments)
+
+    def execution_finished(self, id: str, status: str, text: str | None = None) -> str | None:
+        if status not in {"completed", "failed", "submitted", "cancelled"}:
+            raise ValueError("unknown execution status")
+        run = self.pending.pop(id, None)
+        if run is None:
+            raise ValueError("unknown execution id")
+        return run.complete(status, text) if run.complete else None
+
+    def dispatch(self, method: str, params: dict) -> Reply:
         handlers = {
+            "host.describe": self.describe,
+            "host.dialogue_completed": self.dialogue_completed,
+            "host.tool_invoked": self.tool_invoked,
+            "host.execution_finished": self.execution_finished,
             "personality.get": self.personality.get,
             "personality.update": self.personality.update,
             "memory.record": self.memory.record,
             "memory.recent": self.memory.recent,
             "memory.recall": self.memory.recall,
-            "memory.prepare_note": self.memory.prepare_note,
-            "memory.finish_note": self.memory.finish_note,
+            "memory.note_evidence": self.memory.note_evidence,
         }
         if method not in handlers:
             raise ValueError("unknown Core method")
-        return handlers[method](**params)
+        result = handlers[method](**params)
+        reply = result if isinstance(result, Reply) else Reply(result)
+        for run in reply.runs:
+            self.pending[run.id] = run
+        return reply
 
 
 def send(value: dict):
@@ -39,7 +85,7 @@ def send(value: dict):
 
 
 def serve(core: Core):
-    send({"ready": True, "version": 1})
+    send({"ready": True, "version": 2})
     for line in sys.stdin:
         request_id = None
         try:
@@ -47,13 +93,13 @@ def serve(core: Core):
             request_id = request["id"]
             if type(request_id) is not int or not isinstance(request["params"], dict):
                 raise ValueError("invalid request envelope")
-            result = core.dispatch(request["method"], request["params"])
-            send({"id": request_id, "result": result})
+            reply = core.dispatch(request["method"], request["params"])
+            send({"id": request_id, "result": reply.value, "runs": [run.wire() for run in reply.runs]})
         except (KeyError, TypeError, ValueError) as error:
             send({"id": request_id, "error": str(error)})
 
 
-def main():
+def main(extra_modules: tuple[Module, ...] = ()):
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
@@ -66,7 +112,7 @@ def main():
         parser.error("activity delay must be 0.01 to 3600 seconds")
     database = open_store(args.database)
     try:
-        serve(Core(database, args.subject, args.initial_persona, args.activity_delay))
+        serve(Core(database, args.subject, args.initial_persona, args.activity_delay, extra_modules))
     finally:
         database.close()
 

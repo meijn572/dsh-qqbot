@@ -40,21 +40,23 @@ async function acquireDataDirectory(options) {
 async function prepare(options, data) {
   const home = join(data, "dsh");
   const agents = join(data, "agents");
-  const profile = join(home, "profiles", "web");
+  const profile = join(home, "profiles", options.desktop ? "desktop" : "web");
   const workspace = join(data, "workspace");
   const database = join(data, "companion.sqlite3");
   await Promise.all([profile, agents, workspace].map((dir) => mkdir(dir, { recursive: true })));
+  if (options.desktop && (await readdir(profile)).length) {
+    throw new Error("Use a new Desktop profile directory. Existing Desktop profiles are left intact.");
+  }
   const adapter = join(profile, "companion-adapter");
   await cp(join(root, "adapter"), adapter, { recursive: true });
-  const patch = join(data, "companion.patch.json");
+  const patch = options.desktop ? join(profile, "cordis.patch.yml") : join(data, "companion.patch.json");
   const config = {
     python: options.python,
-    corePath: join(root, "core", "main.py"),
+    corePath: options.coreEntry ?? join(root, "core", "main.py"),
     database,
     subject: options.subject,
     initialPersona: options.initialPersona,
-    activityEnabled: options.activity,
-    activityDelaySeconds: options.activityDelay,
+    coreArgs: options.activity ? ["--activity-delay=" + options.activityDelay] : [],
   };
   const entries = [{ id: "companion", name: join(adapter, "index.mts").replaceAll("\\", "/"), config }];
   const patches = [{ insert: entries }];
@@ -69,8 +71,24 @@ async function prepare(options, data) {
       { id: "tool-web", disabled: true },
     );
   }
-  await writeFile(patch, JSON.stringify(patches, null, 2));
-  return { home, agents, workspace, patch, database };
+  if (options.desktop) {
+    const manifest = {
+      name: "dsh-profile-desktop", private: true, type: "module",
+      dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
+    };
+    await writeFile(join(profile, "package.json"), JSON.stringify(manifest, null, 2), { flag: "wx" });
+  }
+  await writeFile(patch, JSON.stringify(patches, null, 2), { flag: options.desktop ? "wx" : "w" });
+  return { home, agents, profile, workspace, patch, database };
+}
+
+export async function prepareDesktop(options) {
+  const { data, release } = await acquireDataDirectory(options);
+  try {
+    return await prepare({ ...options, desktop: true }, data);
+  } finally {
+    await release();
+  }
 }
 
 export async function startHost(options) {
@@ -86,16 +104,28 @@ export async function startHost(options) {
 
 function launch(options, paths, release) {
   const install = resolve(options.install);
-  const cli = join(install, "resources", "app.asar", "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js");
+  const support = join(install, "resources", "runtime");
+  const runtime = join(install, "resources", "app.asar", "dsh");
+  const entry = join(runtime, "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib");
   const environment = options.fixture
     ? Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|APPDATA|LOCALAPPDATA|USERPROFILE|SYSTEMDRIVE|PROGRAMDATA)$/i.test(key)))
     : { ...process.env };
-  const args = ["--expose-internals", cli, "--profile", "web", "--patch", paths.patch];
-  if (options.fixture) args.push("--no-open");
-  args.push("--host", "127.0.0.1", "--port", "0");
+  let args;
+  if (options.desktop) {
+    // Test the same child and IPC used by the official Electron shell.
+    const primary = join(support, "primary-runtime");
+    args = [
+      "--expose-internals", join(entry, "index.js"), runtime, paths.profile, primary,
+      join(primary, "dependencies", "pnpm", "bin", "pnpm.mjs"), join(support, "bin"),
+    ];
+  } else {
+    args = ["--expose-internals", join(entry, "cli.js"), "--profile", "web", "--patch", paths.patch];
+    if (options.fixture) args.push("--no-open");
+    args.push("--host", "127.0.0.1", "--port", "0");
+  }
   const processHandle = spawn(join(install, "DeepSeek Harness.exe"), args, {
-    cwd: paths.workspace,
+    cwd: options.desktop ? paths.profile : paths.workspace,
     env: {
       ...environment,
       DSH_HOME: paths.home,
@@ -104,7 +134,7 @@ function launch(options, paths, release) {
       ELECTRON_RUN_AS_NODE: "1",
       ...(options.fixture ? { COMPANION_FIXTURE_ACTIVITY: options.mockActivity } : {}),
     },
-    stdio: options.fixture ? ["pipe", "pipe", "pipe"] : "inherit",
+    stdio: options.desktop ? ["pipe", "pipe", "pipe", "ipc"] : options.fixture ? ["pipe", "pipe", "pipe"] : "inherit",
     windowsHide: true,
   });
   const finished = new Promise((resolve, reject) => {

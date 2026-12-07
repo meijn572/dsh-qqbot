@@ -1,24 +1,25 @@
 # Companion 骨架
 
-DSH 原生 Web 界面负责交互和运行。TS 插件托管独立的 Python Companion Core，Core 负责主体人格、原始对话和派生记忆。配套验证用 DSH Desktop **0.2.1-rc.3**、Node 22 和 Python 3.14。Python Core 使用标准库。
+以 DSH 官方桌面客户端为交互入口。TypeScript 插件托管可独立运行的 Python Core。Core 的人格、记忆和可选业务拥有各自的策略与数据，Adapter 把宿主能力映射到 DSH。验证版本为 DSH Desktop **0.2.1-rc.3**、Node 22 和 Python 3.14。Python Core 使用标准库和 SQLite。
 
-## 在 Windows 运行
+## 在隔离环境打开官方桌面客户端
 
-从 `companion/` 目录在 PowerShell 运行。将安装和 Python 路径换成你自己的，`--data-dir` 选择一个空目录或以前由本启动器初始化的目录。
+在临时 Windows 用户或虚拟机中使用已安装的官方客户端。从 `companion/` 进入 PowerShell，准备一个新目录。已存在的 Desktop profile 会被拒绝。
 
 ```powershell
-node scripts/host.mjs --install 'D:/ds_harness' --python 'D:/python/python.exe' --data-dir .state
+node scripts/prepare-desktop.mjs --data-dir .state --python 'D:/python/python.exe' --fixture
+$env:DSH_HOME = (Resolve-Path '.state/dsh').Path
+$env:DSH_AGENTS_HOME = (Resolve-Path '.state/agents').Path
+& 'D:/ds_harness/DeepSeek Harness.exe'
 ```
 
-启动器用 DSH 正常的浏览器认证打开本机 Web 界面。这个 profile 使用新的 DSH 配置，你可以在里面选择模型。首次打开要使用真实模型时，按 DSH 自己的设置流程配置。使用下方验证命令可在完全合成的模型和数据上运行。
+- `--fixture` 启用本地确定性模型。输入 `TEST_FIRST I collect amber kites.` 观察回复。可再输入 `TEST_PERSONA Update persona.`、`TEST_NOTE Form a note.`，新建 Session 后输入 `TEST_NEXT amber kites`。输入 `TEST_CANCEL` 后用界面停止按钮核对中断呈现。退出 Desktop 后可用下方的 SQLite 检查脚本验收。测试环境遇到账号或更新要求时，保留隔离环境并记录该环节。
+- 数据目录供一个测试实例使用。重启时在相同隔离环境中保留两个 DSH 环境变量，再打开官方客户端。启动器在该目录下生成 `dsh/profiles/desktop/package.json` 和 `cordis.patch.yml`，插件以 profile 内的绝对路径挂入 Cordis。
+- 对非夹具试用，准备新目录时省略 `--fixture`，用 DSH 的正常模型配置流程。可用 `--activity-delay 60` 启用可选活动，默认关闭。
 
-- 用普通消息和伴侣对话，同一数据目录下的新 Session 会读取同一个主体。
-- 要更新人格，可以在对话中明确要求使用 `companion_update_personality` 保存完整的新设定。重启时保留现有 revision，初始人格只用于首次创建主体。可用 `--persona` 指定初始值。
-- 可以请模型调用 `companion_make_recall_note`。Core 从近期原话准备任务，独立 Agent 生成摘要，Core 将结果保存为派生记忆。
-- 唤醒模块默认关闭。启动时加 `--activity-delay 60` 可启用。宿主观察到本次启动后首个完成的用户轮之后，给对应 Session 安排一次活动机会。Agent 可以结束而没有正文。省略该参数即可停用。
-- 在启动终端按 Ctrl+C 停止。使用同一个 `--data-dir` 再启动时，宿主历史和 Companion 数据都会保留。每个数据目录只允许一个启动器实例。异常退出留下锁文件时，先确认对应宿主与 Core 均已退出，再删除该目录下的 `.companion-host.lock`。
+官方 Desktop 预留 `$DSH_HOME/profiles/desktop`。它通过私有 Node-mode Desktop Host 运行 Web composition，再把原生界面呈现到 Electron 窗口。安装包随附的 `dsh.cmd plugin --profile desktop` 可以在官方客户端退出后管理已初始化的 Desktop profile。启动产品入口用官方可执行文件。Electron 的用户数据和单实例锁独立于 DSH Home，Windows 包装版还会注册 `dsh:` 协议，因此使用临时 Windows 用户或虚拟机隔离桌面壳。 [官方版本说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.1-rc.3/apps/desktop/README.md) · [官方 Cordis profile 说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.1-rc.3/packages/boot/app-boot/README.md)
 
-## 验证
+## 本地验证
 
 ```powershell
 python -B tests/core_test.py -v
@@ -27,18 +28,20 @@ $env:COMPANION_TEST_PYTHON = 'D:/python/python.exe'
 node tests/verify-native.mjs
 ```
 
-独立 Python 测试覆盖人格和原话持久化、原文保真与重复事件、派生记忆、唤醒开关以及拒绝陌生数据库。宿主测试新建临时 profile，经原生 Web Session RPC 提交合成请求，使用确定性 LLM 插件观察实际模型请求和原生事件，最后查询新建 SQLite 数据库。测试需要本机回环连接。它覆盖普通对话、两个 Session、人格工具、主从进程重启、两种唤醒结算、取消、内部任务结果及禁止工具。浏览器绘制和真实模型表达质量需要另行验证。
+原生验证使用隔离的 Web 宿主和官方安装包内的 Desktop Host，后者通过桌面壳同款 IPC 启停。所有请求和模型输出都来自夹具，需要本机回环连接。脚本覆盖普通对话、新 Session 和重启、人格工具、两种活动、取消、业务自动发起与工具发起的内部任务，以及额外测试模块收回结果。Desktop Host 验证不包含 Electron 窗口的输入和渲染。可用 `python -B tests/inspect_db.py .state/companion.sqlite3` 只读查看已停止的测试库。单独调试 Web 时可用 `scripts/host.mjs`，其运行目录会加单实例锁。
 
-## 边界与数据契约
+## 控制权和 IPC
 
-- **Personality** 管为每个主体保存的正文和 revision。DSH Adapter 把当前值作为 system prompt section 提供给模型。由人格工具更新后，后续模型步骤读取新 revision。
-- **Memory** 管有效对话及 recall note。原话按主体与稳定事件键保存原样。图片及文件记录所附的身份和名称，二进制原件由 DSH 管。检索从最近 128 条原话和 32 条 note 中选取四条，按关键词和中文二元词组重叠排序。模型只收到有限长度的文本摘录。note 是单独的派生数据，采集原话时没有重要性打分。
-- **DSH Adapter** 在原生 `agent/inbox/inserted` 观察带 Web RPC 身份的用户输入，用户键用 Session ID 和请求 ID。它在 `agent/inbox/claimed` 记下所属回合。完成的正常轮或被本插件登记的活动轮，其 append assistant 文本在 `sessions.flush` 成功后按 Session ID 和事件 seq 记录。合成提示、工具、推理、内部任务、取消残片由不同来源或结算规则排除。服务端可取的会话记录和界面实际呈现各有独立语义。
-- **活动**只有一个可选业务模块。Core 提供活动机会与延时。Adapter 使用 Cordis 生命周期计时器和 DSH 原生 `followup`，原生队列处理正在运行的回合。该一次性机会随宿主生命周期，不跨重启补跑。
-- **内部任务**由 Core 准备对话快照、核对任务身份并保存结果。Adapter 使用 DSH 独立 Session 运行，结果返回 Core，全工具 guard 生效。前台工具只回报保存状态。内部 Session 仍可出现在 DSH 原生列表。
+- Personality 与 Memory 是平级领域。Personality 保存文本和 revision。Memory 保存原话、附件引用和独立的派生笔记，基于有限的近期范围按词重叠给出文本摘录。
+- **Core** 静态组合业务模块。普通用户回合成功结束后，Adapter 报告一个通用事件 `host.dialogue_completed`。Core 在首次完成回合上自行准备一次近期原话笔记，可选模块另行决定是否发出延迟活动。没有前台工具调用也会触发内部笔记任务。之后仍可用 Core 描述的模型工具请求另一份笔记。两条路径都由 Core 选证据、准备 prompt 和处理结果。
+- **Adapter** 读取 `host.describe` 的工具描述，只支持本轮用到的必填字符串参数和无参工具。调用转成 `host.tool_invoked`。Core 的回复可带 `runs`，每项有 `id`、`kind`、`prompt`、`delaySeconds`。Adapter 把 `followup` 转为原生排队，把 `internal` 转为受 guard 约束的独立 Session。内部工具全部拒绝，结果直接交回 Core。内部 Session 可在原生列表发现。
+- `host.execution_finished` 按运行 ID 接受 `completed`、`failed`、`cancelled` 或 `submitted`。只有内部任务的 `completed` 带正文。follow-up 的 `submitted` 表示入原生 inbox，后续助手正文走对话观察链。延时使用 Cordis 生命周期计时器，重启后不补跑。配置可通过 Core 启动参数启停活动，Adapter 不需要业务名称或分支。
+- UTF-8 JSON-lines 走 stdin/stdout，启动帧为 `{"ready":true,"version":2}`。请求为 `{"id":1,"method":"personality.get","params":{}}`，响应为 `{"id":1,"result":...,"runs":[]}` 或 `{"id":1,"error":"..."}`。可独立运行 `python -B core/main.py --database <新路径> --subject companion`。
 
-Core 的 UTF-8 JSON-lines 传输使用 stdin/stdout。启动时发 `{"ready":true,"version":1}`，请求包为 `{"id":1,"method":"personality.get","params":{}}`，响应带同一 ID 和 `result` 或 `error`。操作范围限于人格读写、原话记录与检索、准备和完成 recall note，以及可选活动机会。Core 只理解主体、对话、事件键、角色和文本。可单独运行 `python -B core/main.py --database <新路径> --subject companion`。
+## 对话时间和证据
 
-SQLite 沿用旧核心服务使用的数据库技术。旧仓库 `service/server.py:62` 将 `memories.db` 设为主库，`service/memory_core.py:457–460` 直接以 `sqlite3.connect` 打开。新库由版本和应用 ID 标识，使用 `personality`、`dialogue`、`recall_note` 三表。陌生数据库会被拒绝。
+用户输入取自 DSH 的 `agent/inbox/spliced`，以实际获准进入 inbox 的时间为发生时间。助手取 `assistant/message` 写入原生事件的时间，成功结束且原生 Session flush 后才保存正文。两个时间都来自 DSH 的 `Date.now()`，即 UTC Unix epoch 毫秒。助手的确认和 Core 的入库延迟不会改写这个值。Core 保存中性的 `occurred_at_ms`、`source_seq` 和 `source_index`。同一会话按 seq 和事件内序号可精确比较来源次序；跨会话按时间查看近期记录只是检索排序。取消轮保留用户原文，合成输入、工具、推理、内部内容和中断正文按来源及结算规则过滤。媒体的二进制由 DSH 保有，Core 保存获准进入 inbox 的引用。
 
-首版依赖实时 DSH 事件，故障窗口内丢失的事件暂未回补。Core 掉线和请求错误会显示诊断，宿主重启可重新初始化连接。持久化原话、去重键与旧提炼逻辑分离；正式迁移、长期后台调度及 UI 呈现语义需要各自验收。
+派生笔记保存准备时的有序原话 ID 列表及 Core 生成保存时间。可通过 IPC `memory.note_evidence` 用 `task_id` 取回原始记录；模型提示用的是快照中每条的限长摘录。SQLite `user_version=2` 原位升级骨架 v1，旧发生时间、顺序和旧笔记证据保持 `NULL`，原文与原笔记保留。Core 拒绝陌生数据库。旧生产服务的主库也是 SQLite，参见 `service/server.py:62` 和 `service/memory_core.py:457–460`。
+
+首版依赖实时 DSH 事件。异常退出期间的历史补录和自动恢复留待后续；本轮的真实宿主验证使用假模型。

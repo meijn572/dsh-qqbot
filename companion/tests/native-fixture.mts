@@ -23,8 +23,9 @@ export function apply(ctx: Context) {
       const user = messages.filter((message: any) => message.source.kind === "user").at(-1);
       const content = text(user);
       const internal = sessionId.startsWith("session-companion-internal-");
+      const extraModule = internal && content.startsWith("FIXTURE_EXTRA_MODULE:");
       const activity = content.startsWith("You have an optional moment");
-      const label = internal ? "INTERNAL" : activity ? "ACTIVITY" : content.match(/TEST_[A-Z]+/)?.[0];
+      const label = extraModule ? "EXTRA_MODULE" : internal ? "INTERNAL" : activity ? "ACTIVITY" : content.match(/TEST_[A-Z]+/)?.[0];
       const result = (callId: string) => messages.find((message: any) => message.role === "tool" && message.source.callId === callId);
       const personality = messages.filter((message: any) => message.role === "system").map(text).join("\n");
       const recall = messages.filter((message: any) => message.source.kind === "runtime-context").map(text).at(-1) ?? "";
@@ -36,7 +37,9 @@ export function apply(ctx: Context) {
       const tool = (id: string, name: string, args: object) => ({
         type: "tool-call-delta", index: 0, id, name, argumentsDelta: JSON.stringify(args),
       });
-      if (internal && !result("internal-blocked")) {
+      if (extraModule) {
+        yield { type: "text-delta", index: 0, text: "TEST_MODULE_RECEIPT" };
+      } else if (internal && !result("internal-blocked")) {
         yield tool("internal-blocked", "companion_update_personality", { text: "INTERNAL_BAD_PERSONA" });
       } else if (internal) {
         yield { type: "text-delta", index: 0, text: "Derived recall note: the user collects amber kites." };
@@ -60,9 +63,14 @@ export function apply(ctx: Context) {
     send("claim", { sessionId: agent.id, turn, rpcId: "rpcId" in source ? source.rpcId : undefined });
   }, { global: true });
   ctx.on("session/event", (session, event) => {
+    if (event.type === "agent/inbox/spliced") event.data.inserted.forEach((message, index) => {
+      if ("rpcId" in message.source) send("admitted", {
+        sessionId: session.id, rpcId: message.source.rpcId, time: event.time, seq: event.seq, index,
+      });
+    });
     if (event.type === "turn/end") send("end", { sessionId: session.id, turn: event.data.turn, reason: event.data.reason.kind });
     if (event.type === "assistant/message") send("reply", {
-      sessionId: session.id, turn: event.data.turn, seq: event.seq, interrupted: event.data.interrupted, text: text(event.data.message),
+      sessionId: session.id, turn: event.data.turn, time: event.time, seq: event.seq, interrupted: event.data.interrupted, text: text(event.data.message),
     });
   }, { global: true });
   const input = createInterface({ input: process.stdin });
