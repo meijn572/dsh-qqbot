@@ -1,0 +1,5 @@
+__pycache__/
+.state/
+.verify-*/
+*.sqlite3
+*.sqlite3-*

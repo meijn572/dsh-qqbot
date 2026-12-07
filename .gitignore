@@ -40,6 +40,8 @@
 !service/**
 !plugins/
 !plugins/**
+!/companion/
+!/companion/**
 
 # 运行产物
 **/__pycache__/
