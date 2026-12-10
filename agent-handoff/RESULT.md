@@ -471,3 +471,37 @@ SQLite v6 在原库事务内添加游标、批次、精确成员、尝试、交�
 Phase 5 接缝是私有信封映射到真实独立 DSH Session/run 与终局、取消和 flush。还需实测真实入模与裁剪、受控工具注册、调度及输出路由。此轮使用合成终局与确定性 Host 夹具，未实测真实模型、Electron 窗口或 QQ。
 
 隔离工作树保留由真实 v5 基线代码生成的合成回滚库 `companion/.state/phase3-v5-baseline.sqlite3`。SHA-256 为 `fbe4bff238cbcd554803c3bb2936b47e60a9b6a8442c4f226bfa992819f3b6c4`。实测副本升级至 v6 后原话证据和边可读，SQLite 完整性与外键检查通过，备份散列不变。回滚先停止隔离 Host，切回基线并使用 v5 备份的另一副本；v6 库单独留存。等待独立复审。 [回滚与接口说明](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/README.md#L40)
+
+---
+
+## REFACTOR-008 · Phase 3 Patch 1 交付
+
+Task ID: REFACTOR-008 · Phase 3 Patch 1  
+Status: COMPLETED · AWAITING REVIEW
+
+### 实现与迁移
+
+从已审查的 `c592064b6c452ae1672b8d630c81b76537cd9cac` 在隔离工作树实施。交付分支为 `refactor-008-phase3`，提交为 `0fdcc29f69ce064bbccf8ec27ee4a70d6129dcc2`。变更涉及 `companion/core/{domains,review,store}.py`、`companion/tests/core_test.py` 和 `companion/README.md`。本机 Git 直连被重置，改用 GitHub 接口发布。本地提交 `784c5c43049c85d750acc2e068cbe3d7428b6e76` 与远程提交的文件树 `f3b7b61766ac93bf8294f85a63b2fa4049006039` 已逐文件校验一致。 [代码提交](https://github.com/meijn572/dsh-qqbot/commit/0fdcc29f69ce064bbccf8ec27ee4a70d6129dcc2)
+
+SQLite v7 在 `review_batch` 增加不可为空的整数 `snapshot_through`，数据库约束保证它不小于 `end_at`，触发器拒绝更改既有快照。新批次在准备成员的同一写事务内读取全局最大 `dialogue.row_id`。v6 升级时以迁移事务的最大摄取序号为已存在批次回填一次，代表迁移时的可见边界。旧批次创建时刻的快照无法追溯。其成员、cursor、attempt、交付、暂存与回执均随迁移保留。新库直接初始化为 v7，v3、v4、v5 可经已有顺序路径升级。 [存储与迁移](https://github.com/meijn572/dsh-qqbot/blob/0fdcc29f69ce064bbccf8ec27ee4a70d6129dcc2/companion/core/store.py#L144)
+
+### 读取与结算范围
+
+| 路径 | 行为 |
+| --- | --- |
+| `original_search` 与续页 | 可信尝试从批次读取同一快照并传给内部 Caller。初次查询与分页使用相同 fence。普通会话的新查询仍取当前摄取高水位。 |
+| `review.material` | 只返回快照范围内的原话。分片及完整交付沿用原协议。 |
+| `review.evidence_view` | 对两个端点及来源顺序中的整个区间应用快照。若有后来摄取、来源顺序介于端点间的消息，视图只含快照内成员。证据选择和最终应用均保持尝试身份与交付校验。普通会话或其他尝试的句柄无法复用。 |
+| `review.page` 与结算 | 按冻结成员分页和计算必需覆盖。准备前已存在、位于前缀之外的原话可扩读并引用，整理游标只推进到固定前缀末尾。 |
+| 前台 `original_read` | 继续读取当前已捕获的原话。整理尝试的工具入口只提供受快照约束的 `review.material` 和 `review.evidence_view`。 |
+
+失败重试继续使用同一批次的快照。之后捕获的内容按摄取序进入后续范围，较早的源时间也适用。测试核对了旧批次结算后，新批次的成员页列出这些迟到原话并可完整读取。 [读路径](https://github.com/meijn572/dsh-qqbot/blob/0fdcc29f69ce064bbccf8ec27ee4a70d6129dcc2/companion/core/review.py#L131) · [协议说明](https://github.com/meijn572/dsh-qqbot/blob/0fdcc29f69ce064bbccf8ec27ee4a70d6129dcc2/companion/README.md#L40)
+
+### 验收
+
+- `python -B companion/tests/core_test.py -v` 共 **28 项通过**。新增用例以 32 个冻结成员及快照内批次外原话验证首查、续页、材料、证据、失败再试和后续批次。逐项查询 SQLite 批次成员、交付、证据、attempt、回执和 cursor。另测 v6 已结算及待结算数据、回填约束与顺序迁移。 [批次回归](https://github.com/meijn572/dsh-qqbot/blob/0fdcc29f69ce064bbccf8ec27ee4a70d6129dcc2/companion/tests/core_test.py#L712) · [v6 迁移回归](https://github.com/meijn572/dsh-qqbot/blob/0fdcc29f69ce064bbccf8ec27ee4a70d6129dcc2/companion/tests/core_test.py#L1113)
+- 使用 Phase 3 基线程序实际生成 v6 隔离库，再用本补丁迁移。已完成回执可按原身份查询，已有 ready 尝试可继续结算，实际验证迁移前后两侧的材料边界及 SQLite 完整性、外键检查。
+- 设置 `COMPANION_TEST_DSH=D:/ds_harness` 和 `COMPANION_TEST_PYTHON=D:/python/python.exe`，运行 `node companion/tests/verify-native.mjs`，**6 个隔离场景通过**，含 Desktop Host IPC。
+- Python 对 Core 和测试源文件执行 `compile`。Node 执行 `node --experimental-strip-types --check companion/tests/native-fixture.mts` 与 `node --check companion/tests/verify-native.mjs`。`git diff --check` 和 `git diff --cached --check` 均通过，弃用 Session 历史 API `snapshotEvents|eventAt|ownEvents` 扫描零命中。环境为 Windows、Python 3.14.5、SQLite 3.50.4、Node 22.14.0 及 DSH Desktop 0.2.1-rc.3。
+
+快照与结算由隔离 Core 请求验证。Host 采用确定性夹具验证既有路径。真实 DSH 后台运行、模型入模、Electron 窗口及 QQ 未实测。等待独立复审。
