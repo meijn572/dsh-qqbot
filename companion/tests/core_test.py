@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -104,6 +105,21 @@ def disposition(pin, *destinations):
 
 
 def old_schema(conn, version):
+    conn.executescript("""
+        DROP TABLE review_operation;
+        DROP TABLE review_delivery;
+        DROP TABLE review_attempt;
+        DROP TABLE review_member;
+        DROP TABLE review_batch;
+        DROP TABLE review_cursor;
+        DROP TRIGGER dialogue_no_update;
+        DROP TRIGGER dialogue_no_delete;
+        DROP TRIGGER dialogue_no_replace;
+        DROP TRIGGER dialogue_append_order;
+    """)
+    if version == 5:
+        conn.execute("PRAGMA user_version=5")
+        return
     conn.executescript("""
         DROP TABLE graph_change;
         DROP TABLE pin_revision;
@@ -628,9 +644,425 @@ class TestCore(unittest.TestCase):
             self.assertEqual(core.tool("memory_read", node_id=a)["children"], [b])
             self.assertEqual(core.tool("memory_read", node_id=a)["evidence"], [["chat-1"]])
         with closing(sqlite3.connect(self.db)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertEqual(snapshot(conn), previous)
 
+
+
+class ReviewDriver:
+    """Receives exact private-channel payloads and supplies synthetic trusted terminal events."""
+
+    def __init__(self, core, batch, name):
+        self.core = core
+        started = core.call("review.start", owner=core.subject, batch_id=batch["batch_id"],
+                            session_id="isolated-" + name, run_id="run-" + name)
+        self.context = started["context"]
+        self.graph_revision = started["graph_revision"]
+
+    def send(self, method, **params):
+        return self.core.call(f"review.{method}", context=self.context, **params)
+
+    def receive(self, event_id):
+        fragments, offset = [], 0
+        while offset is not None:
+            delivery = self.send("material", event_id=event_id, offset=offset)
+            payload = delivery["payload"]
+            chunk = json.loads(payload)
+            self.send("acknowledge", delivery_id=delivery["delivery_id"],
+                      sha256=sha256(payload.encode("utf-8")).hexdigest())
+            fragments.append(chunk["fragment"])
+            offset = chunk["next_offset"]
+        return json.loads("".join(fragments))
+
+    def stage(self, call_id, name, **arguments):
+        return self.send("tool", name=name, arguments=arguments, call_id=call_id)
+
+    def succeeded(self, terminal_id="success"):
+        return self.send("finish", terminal_id=terminal_id, outcome="succeeded")
+
+    def versions(self, *nodes):
+        return dict(expected_graph_revision=self.graph_revision,
+                    expected_nodes=[dict(node_id=node, revision=revision) for node, revision in nodes])
+
+
+class TestReview(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.db = Path(temp.name) / "review.sqlite3"
+
+    def candidate(self, core):
+        return core.call("review.candidate", owner=core.subject)
+
+    def prepare(self, core, **params):
+        return core.call("review.prepare", owner=core.subject, **params)
+
+    def read_db(self, sql, *args):
+        with closing(sqlite3.connect(self.db)) as db:
+            return db.execute(sql, args).fetchall()
+
+    def test_fixed_ingest_prefix_and_late_capture(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            core.open("other")
+            self.assertEqual(self.candidate(core)["state"], "empty")
+            self.assertIsNone(self.prepare(core))
+            first = entry(1, "Original first", time=200)
+            second = entry(2, "Other session", conversation="other", time=100, role="assistant")
+            late = entry(3, "Late original", time=10)
+            core.capture([first], 4)
+            core.capture([second], 4, conversation="other")
+            self.assertEqual(self.candidate(core)["state"], "new_material")
+            batch = self.prepare(core, limit=2)
+            self.assertEqual(self.candidate(core)["state"], "prepared")
+            review = ReviewDriver(core, batch, "prefix")
+            self.assertEqual(self.candidate(core)["state"], "in_flight")
+            core.capture([first, late], 6)
+            self.assertEqual(self.prepare(core, limit=1), batch)
+            page = review.send("page", limit=1)
+            self.assertEqual(page["kind"], "preview")
+            following = review.send("page", offset=page["next_offset"], limit=1)
+            self.assertEqual(following["members"][0]["event_id"], second["event_id"])
+            self.assertEqual(page["members"][0]["event_id"], first["event_id"])
+            self.assertIsNone(following["next_offset"])
+            core.tool("original_read", event_id=late["event_id"])
+            core.tool("memory_create", text="Immediate")
+            self.assertEqual(self.candidate(core)["cursor"], 0)
+            review.receive(first["event_id"])
+            review.receive(second["event_id"])
+            review.send("confirm", expected_operations=0)
+            self.assertEqual(self.candidate(core)["cursor"], 0)
+            finished = review.succeeded()
+            self.assertEqual(finished["receipt"]["operations"], [])
+            self.assertEqual(finished["receipt"]["end_at"], batch["end_at"])
+            self.assertEqual(self.read_db("SELECT through_row FROM review_cursor"), [(batch["end_at"],)])
+            later = self.prepare(core)
+            later_review = ReviewDriver(core, later, "late")
+            self.assertEqual(later["start_after"], batch["end_at"])
+            self.assertEqual(later_review.send("page")["members"][0]["event_id"], late["event_id"])
+            self.assertEqual(self.read_db("SELECT event_id FROM dialogue ORDER BY row_id"),
+                             [(event["event_id"],) for event in (first, second, late)])
+            self.assertEqual(self.read_db("SELECT through_seq FROM capture_checkpoint WHERE conversation='chat'"), [(6,)])
+
+    def test_delivery_gap_preview_truncation_and_history_are_distinct(self):
+        long = "原文🙂" * 7000
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            sample = entry(1, long, attachments=[dict(kind="file", id="synthetic", name="材料")])
+            history = entry(2, "Outside the fixed prefix", time=0)
+            core.capture([sample, history], 3)
+            batch = self.prepare(core, limit=1)
+            review = ReviewDriver(core, batch, "read")
+            self.assertTrue(review.send("page")["members"][0]["preview_truncated"])
+            self.assertEqual(review.receive(history["event_id"])["text"], history["text"])
+            delivery = review.send("material", event_id=sample["event_id"])
+            self.assertEqual(review.send("material", event_id=sample["event_id"]), delivery)
+            next_offset = json.loads(delivery["payload"])["next_offset"]
+            with self.assertRaisesRegex(ValueError, "previous material"):
+                review.send("material", event_id=sample["event_id"], offset=next_offset)
+            with self.assertRaisesRegex(ValueError, "proof mismatch"):
+                review.send("acknowledge", delivery_id=delivery["delivery_id"],
+                            sha256=sha256(delivery["payload"][:-1].encode("utf-8")).hexdigest())
+            with self.assertRaisesRegex(ValueError, "undelivered"):
+                review.send("confirm", expected_operations=0)
+            with self.assertRaisesRegex(ValueError, "completely acknowledged"):
+                review.send("evidence_view", first=sample["event_id"], last=sample["event_id"])
+            failed = review.succeeded()
+            self.assertEqual(failed["state"], "failed")
+            self.assertIsNone(failed["receipt"])
+            self.assertEqual(self.read_db("SELECT through_row FROM review_cursor"), [(0,)])
+            retry = ReviewDriver(core, self.prepare(core), "read-retry")
+            with self.assertRaisesRegex(ValueError, "proof mismatch"):
+                retry.send("acknowledge", delivery_id=delivery["delivery_id"],
+                           sha256=sha256(delivery["payload"].encode("utf-8")).hexdigest())
+            self.assertEqual(retry.receive(sample["event_id"]), {**sample, "row_id": 1})
+            self.assertEqual(self.read_db("SELECT count(*) FROM review_delivery WHERE attempt_id=? AND acknowledged=1",
+                                          retry.context["attempt_id"])[0][0], 3)
+            retry.send("confirm", expected_operations=0)
+            self.assertEqual(retry.succeeded()["state"], "completed")
+
+
+    def test_ordered_staging_evidence_and_durable_receipt(self):
+        with CoreProcess(self.db) as host, CoreProcess(self.db) as front:
+            host.ready()
+            front.ready()
+            front.open()
+            original, = new_nodes(front, "Old note")
+            first = entry(1, "Different observation")
+            last = entry(3, "Second source position")
+            front.capture([first, last], 4)
+            review = ReviewDriver(host, self.prepare(host), "mixed")
+            for event in (first, last):
+                review.receive(event["event_id"])
+            view = review.send("evidence_view", first=first["event_id"], last=last["event_id"])
+            proof = [dict(view=view["view"], first=first["event_id"], last=last["event_id"])]
+            created = review.stage("1", "memory_create", text="Specific memory", evidence=proof)
+            draft = created["reserved_node_id"]
+            self.assertEqual(created, review.stage("1", "memory_create", text="Specific memory", evidence=proof))
+            with self.assertRaisesRegex(ValueError, "replay conflict"):
+                review.stage("1", "memory_create", text="Replacement")
+            with self.assertRaisesRegex(ValueError, "missing node or destination"):
+                review.send("tool", name="memory_read", arguments={"node_id": draft})
+            review.stage("2", "memory_revise", node_id=original, base_revision=1, text="Revised note", evidence=proof)
+            review.stage("3", "role_revise", role="profile", base_revision=1, text="New profile", reason="New material",
+                         evidence=proof, related=[dict(node_id=draft, revision=1)])
+            review.stage("4", "memory_link", parent=original, child=draft, **review.versions((original, 2), (draft, 1)))
+            review.stage("5", "pin_set", node_id=draft, scope="global", active=True, **review.versions((draft, 1)))
+            front.capture([entry(2, "Gap delivered late")], 4)
+            with self.assertRaisesRegex(ValueError, "missing node or destination"):
+                front.tool("memory_read", node_id=draft)
+            self.assertEqual(front.tool("memory_read", node_id=original)["head_revision"], 1)
+            self.assertEqual(front.tool("role_read", role="profile")["revision"], 1)
+            self.assertEqual(self.read_db("SELECT * FROM edge"), [])
+            self.assertEqual(self.read_db("SELECT * FROM pin_binding"), [])
+            review.send("confirm", expected_operations=5)
+            with self.assertRaisesRegex(ValueError, "already confirmed"):
+                review.stage("6", "memory_create", text="Too late")
+            args = dict(context=review.context, terminal_id="committed", outcome="succeeded")
+            self.assertEqual(self.read_db("SELECT state,receipt FROM review_attempt"), [("ready", None)])
+            self.assertEqual(self.candidate(host)["cursor"], 0)
+        with CoreProcess(self.db) as restarted:
+            restarted.ready()
+            # The final response can be lost after commit; query storage on the next connection.
+            restarted.request("review.finish", **args)
+        with CoreProcess(self.db) as restarted:
+            restarted.ready()
+            finished = restarted.call("review.status", context=args["context"])
+            self.assertEqual(finished["state"], "completed")
+            self.assertEqual(restarted.call("review.finish", **args), finished)
+            with self.assertRaisesRegex(ValueError, "terminal replay conflict"):
+                restarted.call("review.finish", **{**args, "outcome": "failed"})
+            self.assertEqual(restarted.call("review.cancel", context=args["context"], terminal_id="late-cancel"), finished)
+            receipt = finished["receipt"]
+            self.assertEqual(receipt["status"], "committed")
+            self.assertEqual(restarted.tool("memory_read", node_id=draft)["evidence"],
+                             [[first["event_id"], last["event_id"]]])
+            self.assertEqual(restarted.tool("memory_read", node_id=original)["children"], [draft])
+            self.assertEqual(restarted.tool("role_read", role="profile")["text"], "New profile")
+            self.assertEqual(self.read_db("SELECT count(*) FROM node WHERE id=?", draft), [(1,)])
+            self.assertEqual(self.read_db("SELECT node_id,scope,active FROM pin_binding"), [(draft, "global", 1)])
+            self.assertEqual(self.read_db("SELECT through_row FROM review_cursor"), [(receipt["end_at"],)])
+            self.assertEqual(self.read_db("SELECT count(*) FROM review_attempt WHERE receipt IS NOT NULL"), [(1,)])
+            self.assertEqual(self.read_db("SELECT count(*) FROM dialogue"), [(3,)])
+
+    def test_storage_rollback_after_writes_and_version_rejections(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            a, b = new_nodes(core, "Parent", "Child")
+            link(core, a, b)
+            pin = bind(core, a)
+            core.capture([entry(1, "Material")], 2)
+            batch = self.prepare(core)
+            tables = ("node", "revision", "edge", "pin_binding", "pin_revision", "graph_change", "graph_state",
+                      "evidence", "node_replacement", "review_cursor", "review_batch")
+            before = {table: self.read_db(f"SELECT * FROM {table} ORDER BY rowid") for table in tables}
+            for error, args in (
+                ("cycle", dict(name="memory_reconnect", remove=[], add=[edge(b, a)],
+                               **versions(core, a, b))),
+                ("binding stale", dict(name="pin_set", node_id=a, scope="global", active=False,
+                                       binding_id=pin["id"], expected_version=2, **versions(core, a))),
+                ("node revision stale", dict(name="memory_link", parent=a, child=b,
+                                             expected_graph_revision=versions(core, a)["expected_graph_revision"],
+                                             expected_nodes=[dict(node_id=a, revision=2), dict(node_id=b, revision=1)])),
+                ("protected role", dict(name="memory_soft_delete", node_id=core.tool("role_read", role="profile")["node_id"],
+                                        reason="Bad target", expected_pins=[], binding_moves=[],
+                                        **versions(core, core.tool("role_read", role="profile")["node_id"]))),
+            ):
+                with self.subTest(error=error):
+                    review = ReviewDriver(core, batch, "rollback-" + error)
+                    review.receive("chat-1")
+                    result = review.stage("create", "memory_create", text="Will be rolled back")
+                    review.stage("pin", "pin_set", node_id=b, scope="contextual", active=True, **review.versions((b, 1)))
+                    review.stage("bad", **args)
+                    review.send("confirm", expected_operations=3)
+                    failed = review.succeeded()
+                    self.assertEqual(failed["state"], "failed")
+                    self.assertIn(error, failed["failure"])
+                    self.assertIsNone(failed["receipt"])
+                    self.assertEqual(failed, review.succeeded())
+                    after = {table: self.read_db(f"SELECT * FROM {table} ORDER BY rowid") for table in tables}
+                    self.assertEqual(after, before)
+                    self.assertEqual(self.read_db("SELECT count(*) FROM review_operation"), [(0,)])
+                    self.assertEqual(self.read_db("SELECT count(*) FROM node WHERE id=?", result["reserved_node_id"]), [(0,)])
+
+
+    def test_cancel_failure_timeout_and_recovery_keep_the_same_batch(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            core.capture([entry(1, "First"), entry(2, "Second")], 3)
+            batch = self.prepare(core)
+            for outcome in ("failed", "cancelled", "deferred", "timed_out"):
+                with self.subTest(outcome=outcome):
+                    attempt = ReviewDriver(core, batch, outcome)
+                    attempt.receive("chat-1")
+                    created = attempt.stage("draft", "memory_create", text="Abandoned material")
+                    result = (attempt.send("cancel", terminal_id="terminal") if outcome == "cancelled"
+                              else attempt.send("finish", terminal_id="terminal", outcome=outcome))
+                    self.assertEqual(result["state"], outcome)
+                    self.assertIsNone(result["receipt"])
+                    self.assertEqual(self.candidate(core)["state"], "retry")
+                    self.assertEqual(self.prepare(core), batch)
+                    with self.assertRaisesRegex(ValueError, "terminal replay conflict"):
+                        attempt.succeeded()
+                    with self.assertRaisesRegex(ValueError, "missing node or destination"):
+                        core.tool("memory_read", node_id=created["reserved_node_id"])
+            orphan = ReviewDriver(core, batch, "crash")
+            orphan.receive("chat-1")
+            orphan.stage("draft", "memory_create", text="Also abandoned")
+            context = orphan.context
+        with CoreProcess(self.db) as core:
+            core.ready()
+            self.assertEqual(self.candidate(core)["state"], "in_flight")
+            self.assertEqual(core.call("review.status", context=context)["state"], "active")
+            core.call("review.finish", context=context, terminal_id="startup-recovery", outcome="abandoned")
+            retry = ReviewDriver(core, self.prepare(core), "after-restart")
+            with self.assertRaisesRegex(ValueError, "undelivered"):
+                retry.send("confirm", expected_operations=0)
+            retry.receive("chat-1")
+            retry.receive("chat-2")
+            retry.send("confirm", expected_operations=0)
+            self.assertEqual(retry.succeeded()["state"], "completed")
+            self.assertEqual(self.read_db("SELECT count(*) FROM review_operation"), [(0,)])
+            self.assertEqual(self.read_db("SELECT state FROM review_attempt ORDER BY rowid"),
+                             [(state,) for state in ("failed", "cancelled", "deferred", "timed_out", "abandoned", "completed")])
+
+    def test_two_connections_preparation_attempt_and_terminal_races(self):
+        with CoreProcess(self.db) as a, CoreProcess(self.db) as b, ThreadPoolExecutor() as pool:
+            a.ready()
+            b.ready()
+            a.open()
+            a.capture([entry(1, "One"), entry(2, "Two")], 3)
+            one, two = pool.map(self.prepare, [a, b])
+            self.assertEqual(one, two)
+            self.assertEqual(self.read_db("SELECT count(*) FROM review_batch"), [(1,)])
+            def compete(pair):
+                core, name = pair
+                try:
+                    return ReviewDriver(core, one, name)
+                except ValueError as error:
+                    return str(error)
+            entries = list(pool.map(compete, [(a, "race-a"), (b, "race-b")]))
+            match, = [item for item in entries if isinstance(item, ReviewDriver)]
+            self.assertTrue(any(isinstance(item, str) and "in-flight attempt" in item for item in entries))
+            match.receive("chat-1")
+            match.receive("chat-2")
+            match.send("confirm", expected_operations=0)
+            def terminal(core):
+                return core.call("review.finish", context=match.context, terminal_id="retry", outcome="succeeded")
+            x, y = pool.map(terminal, [a, b])
+            self.assertEqual(x, y)
+            self.assertEqual(x["state"], "completed")
+            self.assertEqual(self.read_db("SELECT count(*) FROM review_attempt WHERE state='completed'"), [(1,)])
+            self.assertEqual(self.read_db("SELECT through_row FROM review_cursor"), [(one["end_at"],)])
+
+    def test_foreground_graph_conflict_and_untrusted_identity(self):
+        with CoreProcess(self.db) as host, CoreProcess(self.db) as front:
+            host.ready()
+            front.ready()
+            front.open()
+            node, = new_nodes(front, "Old note")
+            front.capture([entry(1, "Material")], 2)
+            batch = self.prepare(host)
+            with self.assertRaisesRegex(ValueError, "separate trusted session"):
+                host.call("review.start", owner=host.subject, batch_id=batch["batch_id"], session_id="chat", run_id="r")
+            with self.assertRaisesRegex(ValueError, "owner access denied"):
+                host.call("review.prepare", owner="intruder")
+            review = ReviewDriver(host, batch, "conflict")
+            with self.assertRaisesRegex(ValueError, "cannot open as a foreground"):
+                front.open(review.context["session_id"])
+            with self.assertRaisesRegex(ValueError, "unknown tool"):
+                front.tool("review.confirm", batch_id=batch["batch_id"])
+            with self.assertRaisesRegex(ValueError, "wrong tool arguments"):
+                front.tool("memory_create", text="Wrong context", attempt_id=review.context["attempt_id"])
+            with self.assertRaisesRegex(ValueError, "unknown trusted session"):
+                front.tool("memory_create", conversation=review.context["session_id"], text="Wrong channel")
+            self.assertFalse(any(tool["name"].startswith("review.") for tool in front.call("host.describe")["tools"]))
+            for field in ("owner", "session_id", "run_id", "batch_id", "attempt_id"):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "denied|identity mismatch"):
+                    host.call("review.status", context={**review.context, field: "spoof"})
+            with self.assertRaisesRegex(ValueError, "final host outcome"):
+                review.send("finish", terminal_id="queued", outcome="submitted")
+            self.assertEqual(self.read_db("SELECT state FROM review_attempt"), [("active",)])
+            review.receive("chat-1")
+            review.stage("change", "memory_revise", node_id=node, base_revision=1, text="Background change")
+            review.send("confirm", expected_operations=1)
+            front.tool("memory_revise", node_id=node, base_revision=1, text="Foreground wins")
+            failed = review.succeeded()
+            self.assertIn("graph revision conflict", failed["failure"])
+            self.assertIsNone(failed["receipt"])
+            self.assertEqual(front.tool("memory_read", node_id=node)["text"], "Foreground wins")
+            self.assertEqual(self.read_db("SELECT through_row FROM review_cursor"), [(0,)])
+
+
+    def test_v5_migration_preserves_tables_and_append_only_order(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            core.capture([entry(1, "Existing")], 2)
+            shown = core.tool("original_read", event_id="chat-1")
+            node = core.tool("memory_create", text="Indexed", evidence=[selection(shown)])["node_id"]
+            bind(core, node)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            old_schema(db, 5)
+            tables = [row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")]
+            before = {table: db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables}
+        with CoreProcess(self.db) as core:
+            core.ready()
+            self.assertEqual(self.candidate(core)["cursor"], 0)
+            with closing(sqlite3.connect(self.db)) as db, db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
+                self.assertEqual(before, {table: db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+                                          for table in tables})
+                for sql in ("UPDATE dialogue SET text='changed'", "DELETE FROM dialogue",
+                            "INSERT OR REPLACE INTO dialogue SELECT * FROM dialogue",
+                            "INSERT INTO dialogue SELECT -1,'new',conversation,role,text,attachments,0,3,0 FROM dialogue"):
+                    with self.subTest(sql=sql), self.assertRaises(sqlite3.IntegrityError):
+                        db.execute(sql)
+            core.capture([entry(1, "Existing"), entry(3, "New late original", time=0)], 4)
+            self.assertEqual(self.read_db("SELECT row_id,event_id FROM dialogue ORDER BY row_id"),
+                             [(1, "chat-1"), (2, "chat-3")])
+            self.assertEqual(self.read_db("PRAGMA integrity_check"), [("ok",)])
+            self.assertEqual(self.read_db("PRAGMA foreign_key_check"), [])
+
+    def test_complex_operations_use_the_same_transaction(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            a, b, c = new_nodes(core, "Target", "Source", "Leaf")
+            link(core, b, c)
+            pin = bind(core, b)
+            core.capture([entry(1, "Evidence")], 2)
+            review = ReviewDriver(core, self.prepare(core), "complex")
+            review.receive("chat-1")
+            view = review.send("evidence_view", first="chat-1", last="chat-1")
+            evidence = [dict(view=view["view"], first="chat-1", last="chat-1")]
+            review.stage("merge", "memory_merge", target=a, sources=[dict(node_id=b, revision=1)],
+                         text="Combined", reason="Combine", evidence=evidence, expected_pins=[pin_version(pin)],
+                         binding_moves=[disposition(pin, a)], **review.versions((a, 1), (b, 1), (c, 1)))
+            review.stage("reconnect", "memory_reconnect", remove=[edge(a, c)], add=[], **review.versions((a, 2), (c, 1)))
+            review.stage("split", "memory_split", source=a, keep_source=True, reason="Separate", routes=[],
+                         parts=[dict(key=name, text=name, evidence=evidence, related=[]) for name in ("part-a", "part-b")],
+                         hub_children=["part-a", "part-b"], expected_pins=[dict(binding_id=pin["id"], version=2)],
+                         binding_moves=[disposition(pin, "source")], **review.versions((a, 2)))
+            review.stage("delete", "memory_soft_delete", node_id=c, reason="Retire", expected_pins=[],
+                         binding_moves=[], **review.versions((c, 1)))
+            review.stage("role", "role_rollback", role="profile", base_revision=1, target_revision=1, reason="Restore")
+            review.send("confirm", expected_operations=5)
+            finished = review.succeeded()
+            self.assertEqual(finished["state"], "completed", finished["failure"])
+            operations = finished["receipt"]["operations"]
+            self.assertEqual([item["tool"] for item in operations],
+                             ["memory_merge", "memory_reconnect", "memory_split", "memory_soft_delete", "role_rollback"])
+            self.assertEqual(self.read_db("SELECT deleted FROM node WHERE id IN (?,?)", b, c), [(1,), (1,)])
+            parts = operations[2]["result"]["parts"]
+            self.assertCountEqual(self.read_db("SELECT child FROM edge WHERE parent=?", a),
+                                  [(value,) for value in parts.values()])
+            self.assertEqual(self.read_db("SELECT node_id FROM pin_binding WHERE id=?", pin["id"]), [(a,)])
+            self.assertEqual(self.read_db("SELECT event_id FROM evidence WHERE node_id=?", parts["part-a"]), [("chat-1",)])
 
 
 if __name__ == "__main__":

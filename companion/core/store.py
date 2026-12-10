@@ -1,10 +1,11 @@
 """Isolated Companion database and durable runtime projections."""
 
+from contextlib import contextmanager
 import sqlite3
 from pathlib import Path
 
 APPLICATION_ID = 0x434F4D50
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 SESSION_PROJECTIONS = """
@@ -65,6 +66,99 @@ GRAPH_MAINTENANCE = """
 """
 
 
+REVIEW_BATCHES = """
+    CREATE TABLE review_cursor (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        through_row INTEGER NOT NULL CHECK (through_row >= 0)
+    );
+    INSERT INTO review_cursor VALUES (1, 0);
+    CREATE TABLE review_batch (
+        id TEXT PRIMARY KEY,
+        start_after INTEGER NOT NULL,
+        end_at INTEGER NOT NULL CHECK (end_at > start_after),
+        completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1))
+    );
+    CREATE UNIQUE INDEX review_pending ON review_batch(completed) WHERE completed=0;
+    CREATE TABLE review_member (
+        batch_id TEXT NOT NULL REFERENCES review_batch,
+        position INTEGER NOT NULL,
+        row_id INTEGER NOT NULL UNIQUE REFERENCES dialogue,
+        PRIMARY KEY (batch_id, position)
+    );
+    CREATE TABLE review_attempt (
+        id TEXT PRIMARY KEY,
+        batch_id TEXT NOT NULL REFERENCES review_batch,
+        owner TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        run_id TEXT NOT NULL UNIQUE,
+        graph_revision INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK (state IN
+            ('active','ready','completed','failed','cancelled','deferred','timed_out','abandoned')),
+        terminal_key TEXT,
+        receipt TEXT,
+        failure TEXT
+    );
+    CREATE INDEX review_session ON review_attempt(session_id);
+    CREATE INDEX review_batch_attempts ON review_attempt(batch_id);
+    CREATE UNIQUE INDEX review_in_flight ON review_attempt(batch_id) WHERE state IN ('active','ready');
+    CREATE TABLE review_delivery (
+        id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL REFERENCES review_attempt,
+        row_id INTEGER NOT NULL REFERENCES dialogue,
+        offset INTEGER NOT NULL,
+        next_offset INTEGER NOT NULL,
+        complete INTEGER NOT NULL CHECK (complete IN (0,1)),
+        digest TEXT NOT NULL,
+        acknowledged INTEGER NOT NULL DEFAULT 0 CHECK (acknowledged IN (0,1)),
+        UNIQUE (attempt_id, row_id, offset)
+    );
+    CREATE INDEX review_coverage ON review_delivery(attempt_id, row_id) WHERE acknowledged=1 AND complete=1;
+    CREATE TABLE review_operation (
+        attempt_id TEXT NOT NULL REFERENCES review_attempt,
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        arguments TEXT NOT NULL,
+        reserved_node_id TEXT,
+        call_id TEXT NOT NULL,
+        request_digest TEXT NOT NULL,
+        PRIMARY KEY (attempt_id, position),
+        UNIQUE (attempt_id, call_id)
+    );
+"""
+
+
+def add_review_schema(conn):
+    apply_schema(conn, REVIEW_BATCHES)
+    for action in ("UPDATE", "DELETE"):
+        conn.execute(f"""CREATE TRIGGER dialogue_no_{action.lower()} BEFORE {action} ON dialogue
+            BEGIN SELECT RAISE(ABORT, 'dialogue is append-only'); END""")
+    conn.execute("""CREATE TRIGGER dialogue_no_replace BEFORE INSERT ON dialogue
+        WHEN EXISTS (SELECT 1 FROM dialogue WHERE row_id=NEW.row_id OR event_id=NEW.event_id OR
+            (conversation,source_seq,source_index)=(NEW.conversation,NEW.source_seq,NEW.source_index))
+        BEGIN SELECT RAISE(ABORT, 'dialogue identity is immutable'); END""")
+    conn.execute("""CREATE TRIGGER dialogue_append_order AFTER INSERT ON dialogue
+        WHEN NEW.row_id <= 0 OR NEW.row_id < (SELECT max(row_id) FROM dialogue)
+        BEGIN SELECT RAISE(ABORT, 'dialogue ingest order must advance'); END""")
+
+
+@contextmanager
+def write_transaction(conn):
+    """Own a write transaction or use a savepoint inside the caller's transaction."""
+    if not conn.in_transaction:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield
+        return
+    conn.execute("SAVEPOINT companion_write")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK TO companion_write")
+        raise
+    finally:
+        conn.execute("RELEASE companion_write")
+
+
 def apply_schema(conn, schema):
     for statement in schema.split(";"):
         if statement.strip():
@@ -96,6 +190,9 @@ def create_or_check(conn: sqlite3.Connection):
             version = 4
         if version == 4:
             apply_schema(conn, GRAPH_MAINTENANCE)
+            version = 5
+        if version == 5:
+            add_review_schema(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         elif version != SCHEMA_VERSION:
             raise ValueError(f"unsupported Companion schema version {version}; select a new database")
@@ -178,3 +275,4 @@ def create_or_check(conn: sqlite3.Connection):
         INSERT INTO graph_state VALUES (1, 0);
     """
     apply_schema(conn, schema + SESSION_PROJECTIONS + GRAPH_MAINTENANCE)
+    add_review_schema(conn)

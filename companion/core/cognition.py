@@ -5,6 +5,7 @@ import re
 from uuid import uuid4
 
 from domains import integer, required_text
+from store import write_transaction
 
 
 ROLES = ("personality", "profile")
@@ -31,8 +32,8 @@ class Cognition:
                     node = self._new(text, "Owner-provided initial state" if text else "Initial empty profile", [], [])
                     self.db.execute("INSERT INTO role_binding VALUES (?,?)", (purpose, node))
 
-    def _new(self, text, reason, groups, related):
-        node = uuid4().hex
+    def _new(self, text, reason, groups, related, *, node_id=None):
+        node = node_id or uuid4().hex
         self.db.execute("INSERT INTO node (id,head) VALUES (?,1)", (node,))
         self._write_revision(node, 1, None, text, reason, groups, related)
         return node
@@ -94,6 +95,8 @@ class Cognition:
             row = self.db.execute("SELECT * FROM session_snapshot WHERE conversation=?", (conversation,)).fetchone()
             if row:
                 return dict(row)
+            if self.db.execute("SELECT 1 FROM review_attempt WHERE session_id=?", (conversation,)).fetchone():
+                raise ValueError("review session cannot open as a foreground session")
             personality, profile = (self._role_node(role) for role in ROLES)
             state = (conversation, personality, self._head(personality), profile, self._head(profile))
             self.db.execute("INSERT INTO session_snapshot VALUES (?,?,?,?,?)", state)
@@ -120,10 +123,12 @@ class Cognition:
         return related
 
     def create(self, caller, text, evidence=None):
+        return self.create_with_id(caller, text, evidence)
+
+    def create_with_id(self, caller, text, evidence=None, *, node_id=None):
         groups = self.memory.select(caller, evidence) if evidence is not None else []
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            node = self._new(text_for_node(text), "Created by the agent", groups, [])
+        with write_transaction(self.db):
+            node = self._new(text_for_node(text), "Created by the agent", groups, [], node_id=node_id)
             self._touch()
         return self.read(node, 1)
 
@@ -139,16 +144,14 @@ class Cognition:
         return self.read(node, revision)
 
     def revise(self, caller, node_id, base_revision, text, evidence=None, reason="Updated by the agent"):
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with write_transaction(self.db):
             self._ordinary_head(node_id)
             groups = self._groups(node_id, base_revision) if evidence is None else self.memory.select(caller, evidence)
             return self._update(node_id, base_revision, text_for_node(text),
                                 required_text(reason, "reason", 1200), groups, [])
 
     def revise_role(self, caller, role, base_revision, text, reason, evidence=None, related=None):
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with write_transaction(self.db):
             node = self._role_node(role)
             groups = self.memory.select(caller, evidence) if evidence is not None else []
             return self._update(node, base_revision, text_for_node(text, allow_empty=role == "profile"),
@@ -156,8 +159,7 @@ class Cognition:
 
     def rollback_role(self, role, base_revision, target_revision, reason):
         integer(target_revision, "target_revision", 1)
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with write_transaction(self.db):
             node = self._role_node(role)
             target = self.read(node, target_revision)
             return self._update(

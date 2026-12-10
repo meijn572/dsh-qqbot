@@ -222,12 +222,17 @@ try {
   assert.ok(unindexed && lostReply);
   const rewind = ordinary[0][2];
   assert.ok(first.session_projection.find((row) => row.conversation === firstSession).next_seq - rewind > 64);
-  // The isolated Host log remains intact. Rewind far enough to exercise multiple recovery pages.
+  // Simulate a legacy fixture that missed capture while keeping the real Host log intact.
+  // Restore the append-only guard before reopening Core.
   execFileSync(python, ["-B", "-c", [
     "import sqlite3,sys",
     "db=sqlite3.connect(sys.argv[1])",
+    "db.execute('BEGIN IMMEDIATE')",
+    "guard=db.execute(\"SELECT sql FROM sqlite_schema WHERE name='dialogue_no_delete'\").fetchone()[0]",
+    "db.execute('DROP TRIGGER dialogue_no_delete')",
     "db.execute('DELETE FROM dialogue WHERE event_id=?', (sys.argv[2],))",
     "db.execute('DELETE FROM dialogue WHERE event_id=?', (sys.argv[3],))",
+    "db.execute(guard)",
     "db.execute('DELETE FROM capture_checkpoint WHERE conversation=?', (sys.argv[4],))",
     "db.execute('UPDATE session_projection SET next_seq=?, turn=NULL WHERE conversation=?', (sys.argv[5],sys.argv[4]))",
     "db.commit()",
@@ -295,7 +300,12 @@ try {
   assert.ok(desktop.dialogue.every((e) => !e.conversation.startsWith("session-companion-internal-")
     && !/MODULE_RECEIPT|ACTIVITY_EXPRESSION|optional moment/.test(e.text)));
   report.push({ case: "Desktop Host IPC: attachments, guarded internal receipt, synthetic followup excluded" });
-  console.log(JSON.stringify({ phase: 2, report }, null, 2));
+  for (const db of [first, restarted, untrusted, desktop]) {
+    assert.deepEqual(db.review_cursor, [{ singleton: 1, through_row: 0 }]);
+    assert.deepEqual(db.review_batch, []);
+    assert.deepEqual(db.review_attempt, []);
+  }
+  console.log(JSON.stringify({ phase: 3, report }, null, 2));
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 }

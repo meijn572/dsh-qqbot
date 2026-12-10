@@ -30,6 +30,13 @@ def integer(value, name, minimum=0, maximum=2**63 - 1):
 class Caller:
     conversation: str
     turn: int
+    review_attempt: str | None = None
+
+
+@dataclass(frozen=True)
+class FrozenEvidence:
+    caller: Caller
+    groups: list
 
 
 class Handles:
@@ -248,6 +255,10 @@ class Memory:
                 "later": newer[len(right)]["event_id"] if len(newer) > len(right) else None}
 
     def select(self, caller, segments):
+        if isinstance(segments, FrozenEvidence):
+            if caller != segments.caller or caller.review_attempt is None:
+                raise ValueError("frozen evidence is outside this review attempt")
+            return segments.groups
         if not isinstance(segments, list) or len(segments) > 16:
             raise ValueError("provide at most 16 evidence ranges")
         groups = []

@@ -11,6 +11,7 @@ from cognition import Cognition
 from domains import Caller, Memory, integer, required_text
 from execution import Module, Reply, Run, Tool
 from graph import Graph
+from review import Review
 from store import open_store
 
 
@@ -86,7 +87,10 @@ class Core:
         if activity_delay is not None:
             self.modules.append(Activity(activity_delay))
         self.pending: dict[str, Run] = {}
-        tools = self.memory_tools() + [tool for module in self.modules for tool in module.tools()]
+        memory_tools = self.memory_tools()
+        self.review = Review(database, self.subject, self.memory, self.cognition, self.graph,
+                             {tool.name: tool for tool in memory_tools}, self.validate_tool)
+        tools = memory_tools + [tool for module in self.modules for tool in module.tools()]
         self.tools = {tool.name: tool for tool in tools}
         if len(self.tools) != len(tools):
             raise ValueError("duplicate Companion tool name")
@@ -214,14 +218,19 @@ class Core:
         self.caller(owner, conversation, 0)
         return Reply(runs=tuple(run for module in self.modules if (run := module.on_dialogue_completed()) is not None))
 
-    def tool_invoked(self, name, arguments, context):
-        caller = self.caller(**context)
-        if not isinstance(arguments, dict) or not isinstance(name, str) or name not in self.tools:
+    @staticmethod
+    def validate_tool(name, arguments, tools):
+        if not isinstance(arguments, dict) or not isinstance(name, str) or name not in tools:
             raise ValueError("unknown tool or invalid arguments")
-        tool = self.tools[name]
+        tool = tools[name]
         required = {key for key, spec in tool.parameters.items() if isinstance(spec, str) or spec.get("required")}
         if not required <= arguments.keys() <= tool.parameters.keys():
             raise ValueError("wrong tool arguments")
+        return tool
+
+    def tool_invoked(self, name, arguments, context):
+        caller = self.caller(**context)
+        tool = self.validate_tool(name, arguments, self.tools)
         result = tool.invoke(caller, **arguments) if tool.contextual else tool.invoke(**arguments)
         return result if isinstance(result, Reply) else Reply(result)
 
@@ -256,6 +265,18 @@ class Core:
             "memory.project_capture": self.project_capture,
             "host.internal_receipt": self.internal_receipt,
             "memory.suggest": self.suggest,
+            "review.candidate": self.review.candidate,
+            "review.prepare": self.review.prepare,
+            "review.start": self.review.start,
+            "review.status": self.review.status,
+            "review.page": self.review.page,
+            "review.material": self.review.material,
+            "review.acknowledge": self.review.acknowledge,
+            "review.evidence_view": self.review.evidence_view,
+            "review.tool": self.review.tool,
+            "review.confirm": self.review.confirm,
+            "review.finish": self.review.finish,
+            "review.cancel": self.review.cancel,
         }
         if method not in handlers:
             raise ValueError("unknown Core method")

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from cognition import text_for_node
 from domains import Handles, PAGE_LIMIT, integer, required_text
+from store import write_transaction
 
 
 SCAN_BUDGET = 128
@@ -198,8 +199,7 @@ class Graph:
 
     @contextmanager
     def _transaction(self, expected_graph_revision, expected_nodes, expected_pins=None):
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with write_transaction(self.db):
             current = self.revision()
             if integer(expected_graph_revision, "expected graph revision") != current:
                 raise ValueError(f"graph changed; expected {expected_graph_revision}, current {current}")
