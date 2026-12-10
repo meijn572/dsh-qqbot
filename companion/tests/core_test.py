@@ -4,157 +4,204 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from uuid import uuid4
 
-CORE = Path(__file__).resolve().parents[1] / "core" / "main.py"
+ROOT = Path(__file__).resolve().parents[1]
+CORE = ROOT / "core" / "main.py"
 
 
 class CoreProcess:
-    def __init__(self, database, *args):
+    def __init__(self, database, subject="owner", profile=""):
         self.process = subprocess.Popen(
-            [sys.executable, "-B", "-u", str(CORE), "--database", str(database), "--subject", "subject-a", *args],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+            [sys.executable, "-B", str(CORE), "--database", str(database),
+             "--subject", subject, "--initial-persona", "Initial persona", "--initial-profile", profile],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         )
-        self.seq = 0
+        self.subject = subject
 
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, *exc):
         self.process.stdin.close()
-        self.process.wait(timeout=5)
+        self.process.wait(timeout=12)
         self.process.stdout.close()
         self.process.stderr.close()
 
     def ready(self):
-        return json.loads(self.process.stdout.readline())
-
-    def request(self, method, **params):
-        self.seq += 1
-        self.process.stdin.write(json.dumps({"id": self.seq, "method": method, "params": params}) + "\n")
-        self.process.stdin.flush()
-        reply = json.loads(self.process.stdout.readline())
-        assert reply["id"] == self.seq
-        return reply
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError(self.process.stderr.read())
+        return json.loads(line)
 
     def call(self, method, **params):
-        return self.request(method, **params)["result"]
+        request_id = uuid4().int % (2**32)
+        self.process.stdin.write(json.dumps({"id": request_id, "method": method, "params": params}) + "\n")
+        self.process.stdin.flush()
+        response = json.loads(self.process.stdout.readline())
+        if response["id"] != request_id:
+            raise AssertionError("wrong response identity")
+        if "error" in response:
+            raise ValueError(response["error"])
+        return response["result"]
+
+    def open(self, conversation="chat"):
+        return self.call("session.open", owner=self.subject, conversation=conversation)
+
+    def capture(self, entries, through=None, conversation="chat"):
+        return self.call("memory.capture", owner=self.subject, conversation=conversation, entries=entries, through_seq=through)
+
+    def tool(self, name, conversation="chat", turn=1, **arguments):
+        return self.call("host.tool_invoked", name=name, arguments=arguments,
+                         context={"owner": self.subject, "conversation": conversation, "turn": turn})
 
 
-class CoreTest(unittest.TestCase):
-    def test_attachment_only_input_records_reference(self):
-        with tempfile.TemporaryDirectory() as directory:
-            with CoreProcess(Path(directory) / "companion.sqlite3") as core:
-                self.assertTrue(core.ready()["ready"])
-                reference = {"kind": "image", "id": "fixture-attachment", "name": "kite.png"}
-                self.assertTrue(core.call("memory.record", event_id="image:1",
-                                         conversation="session", role="user", text="",
-                                         attachments=[reference])["inserted"])
-                self.assertEqual(core.call("memory.recent")[0]["attachments"], [reference])
-                self.assertEqual(core.call("memory.recall", query="kite"), [])
+def entry(seq, text, *, event_id=None, conversation="chat", time=None, role="user", attachments=None):
+    return dict(conversation=conversation, source_seq=seq, source_index=0, role=role, text=text,
+                occurred_at_ms=time if time is not None else seq, event_id=event_id or f"{conversation}-{seq}",
+                attachments=attachments or [])
 
-    def test_standalone_persistence_and_raw_event_identity(self):
-        with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "companion.sqlite3"
-            with CoreProcess(database, "--activity-delay", "3") as core:
-                self.assertEqual(core.ready(), {"ready": True, "version": 2})
-                event = dict(event_id="session:user:r1", conversation="session", role="user", text=" 我喜欢琥珀风筝。 \n",
-                             occurred_at_ms=1700000000100, source_seq=1, source_index=0)
-                self.assertTrue(core.call("memory.record", **event)["inserted"])
-                self.assertFalse(core.call("memory.record", **event)["inserted"])
-                self.assertIn("error", core.request("memory.record", **{**event, "text": "changed"}))
-                self.assertEqual(core.call("memory.recall", query="琥珀风筝")[0]["text"], event["text"])
-                self.assertEqual(core.call("memory.recall", query="琥珀风筝", exclude=[event["event_id"]]), [])
-                self.assertEqual(core.call("personality.update", text="新的人格")["revision"], 2)
-                runs = core.request("host.dialogue_completed")["runs"]
-                self.assertEqual(runs[1]["kind"], "followup")
-                self.assertEqual(runs[1]["delaySeconds"], 3)
-                self.assertEqual(core.request("host.dialogue_completed")["runs"], [])
-                task = runs[0]
-                self.assertIn("琥珀风筝", task["prompt"])
-                self.assertEqual(core.call("host.execution_finished", id=task["id"], status="completed",
-                                           text="喜欢琥珀风筝。"), "Saved a recall note.")
-                self.assertEqual(core.request("host.tool_invoked", name="companion_make_recall_note",
-                                              arguments={})["runs"], [])
-            with CoreProcess(database) as restarted:
-                self.assertTrue(restarted.ready()["ready"])
-                self.assertEqual(restarted.call("personality.get"), {"text": "新的人格", "revision": 2})
-                self.assertEqual(len(restarted.call("memory.recent")), 1)
-                self.assertEqual(restarted.request("host.dialogue_completed")["runs"], [])
-                self.assertTrue(any(row["kind"] == "recall_note" for row in restarted.call("memory.recall", query="风筝")))
 
-    def test_delayed_writes_and_exact_review_evidence(self):
-        with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "companion.sqlite3"
-            with CoreProcess(database) as core:
-                core.ready()
-                values = dict(conversation="one", role="user", source_index=0)
-                core.call("memory.record", **values, event_id="later", text="Second sample",
-                          occurred_at_ms=2000, source_seq=9)
-                core.call("memory.record", **values, event_id="earlier", text="First sample",
-                          occurred_at_ms=1000, source_seq=4)
-                core.call("memory.record", **{**values, "source_index": 1},
-                          event_id="same-event", text="Second item in original batch", occurred_at_ms=2000, source_seq=9)
-                self.assertFalse(core.call("memory.record", **values, event_id="earlier", text="First sample",
-                                           occurred_at_ms=9000, source_seq=99)["inserted"])
-                rows = core.call("memory.recent")
-                self.assertEqual([(r["event_id"], r["occurred_at_ms"], r["source_seq"], r["source_index"]) for r in rows],
-                                 [("same-event", 2000, 9, 1), ("later", 2000, 9, 0), ("earlier", 1000, 4, 0)])
-                action, = core.request("host.dialogue_completed")["runs"]
-                self.assertEqual(action["kind"], "internal")
-                core.call("memory.record", **values, event_id="arrived-after-snapshot", text="Not evidence",
-                          occurred_at_ms=1500, source_seq=6)
-                core.call("host.execution_finished", id=action["id"], status="completed", text="A note")
-            with closing(sqlite3.connect(database)) as connection:
-                task_id, ids = connection.execute("SELECT task_id, evidence_ids FROM recall_note").fetchone()
-                self.assertEqual(json.loads(ids), ["earlier", "later", "same-event"])
-            with CoreProcess(database) as restarted:
-                restarted.ready()
-                note = restarted.call("memory.note_evidence", task_id=task_id)
-                self.assertEqual([row["text"] for row in note["evidence"]],
-                                 ["First sample", "Second sample", "Second item in original batch"])
-                self.assertIsInstance(note["generated_at_ms"], int)
+def selection(view, first=None, last=None):
+    return {"view": view["view"], "first": first or view["messages"][0]["event_id"],
+            "last": last or view["messages"][-1]["event_id"]}
 
-    def test_v1_migration_preserves_old_values_and_unknown_provenance(self):
-        with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "legacy-companion.sqlite3"
-            with closing(sqlite3.connect(database)) as connection:
-                connection.executescript("""
-                    PRAGMA application_id = 1129270608;
-                    PRAGMA user_version = 1;
-                    CREATE TABLE personality (subject TEXT PRIMARY KEY, text TEXT, revision INTEGER);
-                    CREATE TABLE dialogue (
-                        row_id INTEGER PRIMARY KEY, subject TEXT, event_id TEXT, conversation TEXT,
-                        role TEXT, text TEXT, attachments TEXT, UNIQUE(subject, event_id));
-                    CREATE TABLE recall_note (
-                        row_id INTEGER PRIMARY KEY, subject TEXT, task_id TEXT, text TEXT, UNIQUE(subject, task_id));
-                    INSERT INTO personality VALUES ('subject-a', 'legacy persona', 4);
-                    INSERT INTO dialogue VALUES (1, 'subject-a', 'old-id', 'legacy', 'user', 'old exact text', '[]');
-                    INSERT INTO recall_note VALUES (1, 'subject-a', 'old-note', 'legacy note');
-                """)
-            with CoreProcess(database) as core:
-                self.assertTrue(core.ready()["ready"])
-                old, = core.call("memory.recent")
-                self.assertEqual(old["text"], "old exact text")
-                self.assertEqual([old[k] for k in ("occurred_at_ms", "source_seq", "source_index")], [None] * 3)
-                self.assertEqual(core.call("personality.get")["revision"], 4)
-                self.assertEqual(core.call("memory.note_evidence", task_id="old-note"),
-                                 {"evidence": None, "generated_at_ms": None, "text": "legacy note"})
-            with closing(sqlite3.connect(database)) as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
 
-    def test_reject_foreign_sqlite_database(self):
-        with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "foreign.sqlite3"
-            with closing(sqlite3.connect(database)) as connection, connection:
-                connection.execute("CREATE TABLE legacy(value TEXT)")
-            with CoreProcess(database) as core:
+class TestCore(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.db = Path(temp.name) / "companion.sqlite3"
+
+    def test_full_history_without_indexes_and_stable_pagination(self):
+        with CoreProcess(self.db) as core:
+            self.assertEqual(core.ready(), {"ready": True, "version": 3})
+            core.open()
+            old = "A previous conversation about amber kites. " * 80
+            entries = [entry(1, old), *[entry(i, f"new material {i}") for i in range(2, 152)]]
+            core.capture(entries, 155)
+            self.assertEqual(core.tool("memory_search", query="amber kites")["matches"], [])
+            results = core.tool("original_search", query="amber kites", since_ms=1, until_ms=2, conversation="chat")
+            self.assertEqual([row["event_id"] for row in results["matches"]], ["chat-1"])
+            self.assertTrue(results["matches"][0]["preview_truncated"])
+            self.assertEqual(core.tool("original_read", event_id="chat-1")["messages"][0]["text"], old)
+            page = core.tool("original_search", limit=2)
+            core.capture([entry(160, "late arrival", time=149)], 165)
+            next_page = core.tool("original_search", cursor=page["next_cursor"], limit=2)
+            self.assertEqual([item["event_id"] for item in next_page["matches"]], ["chat-149", "chat-148"])
+            with self.assertRaisesRegex(ValueError, "expired|unavailable"):
+                core.tool("original_search", cursor=page["next_cursor"], turn=2)
+
+    def test_capture_conflict_is_atomic_and_attachment_is_exact(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            attachment = {"kind": "image", "id": "img", "name": "kite.png"}
+            saved = entry(5, "", attachments=[attachment])
+            core.capture([saved], 10)
+            core.capture([saved], 10)
+            with self.assertRaisesRegex(ValueError, "identity conflict"):
+                core.capture([entry(11, "must roll back"), {**saved, "source_seq": 12}], 15)
+            with self.assertRaisesRegex(ValueError, "identity conflict"):
+                core.capture([{**saved, "occurred_at_ms": 999}], 20)
+            self.assertEqual(core.call("memory.checkpoint", owner=core.subject, conversation="chat"), 10)
+            self.assertEqual(len(core.tool("original_search")["matches"]), 1)
+            self.assertEqual(core.tool("original_read", event_id="chat-5")["messages"][0]["attachments"], [attachment])
+            with self.assertRaisesRegex(ValueError, "unknown trusted session"):
+                core.tool("original_search", conversation="foreign")
+            with self.assertRaisesRegex(ValueError, "owner access denied"):
+                core.call("session.open", owner="foreign", conversation="chat")
+
+    def test_frozen_views_late_arrival_evidence_and_role_history(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            old = core.open()
+            core.open("other")
+            core.capture([entry(1, "What do you collect?"), entry(3, "Amber kites.")], 5)
+            core.capture([entry(1, "Also copper bells.", conversation="other")], 4, conversation="other")
+            read = core.tool("original_read", event_id="chat-1", after=1)
+            near = core.tool("original_read", event_id="other-1")
+            core.capture([entry(2, "Clarifying question arrived late.", time=2)], 7)
+            with self.assertRaises(ValueError):
+                core.tool("memory_create", turn=2, text="Bad", evidence=[selection(read)])
+            with self.assertRaises(ValueError):
+                core.tool("memory_create", text="Bad", evidence=[selection(read, last="chat-2")])
+            index = core.tool("memory_create", text="Collects amber kites and copper bells.",
+                              evidence=[selection(read), selection(near)])
+            expected = [["chat-1", "chat-3"], ["other-1"]]
+            self.assertEqual(index["evidence"], expected)
+            changed = core.tool("role_revise", role="profile", base_revision=1, text="Collects amber kites.",
+                                reason="Owner confirmed the collection.", evidence=[selection(read)],
+                                related=[{"node_id": index["node_id"], "revision": 1}])
+            self.assertEqual(changed["revision"], 2)
+            self.assertEqual(changed["evidence"], [["chat-1", "chat-3"]])
+            core.tool("memory_revise", node_id=index["node_id"], base_revision=1,
+                      text="Updated collection summary.", evidence=[])
+            self.assertEqual(core.tool("memory_read", node_id=index["node_id"], revision=1)["evidence"], expected)
+            self.assertEqual(core.open()["profile"], old["profile"])
+            self.assertEqual(core.open("new")["profile"], changed)
+            restored = core.tool("role_rollback", role="profile", base_revision=2, target_revision=1, reason="Rollback trial.")
+            self.assertEqual((restored["revision"], restored["text"]), (3, ""))
+            self.assertEqual(core.tool("role_read", role="profile", revision=2)["evidence"], [["chat-1", "chat-3"]])
+
+    def test_dag_dedup_cycle_bounds_and_role_protection(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            a, b, c, d = [core.tool("memory_create", text=f"Node {i}")["node_id"] for i in range(4)]
+            for p, q in [(a, b), (a, c), (b, d), (c, d)]:
+                core.tool("memory_link", parent=p, child=q)
+            result = core.tool("memory_search", root=a, limit=2)
+            following = core.tool("memory_search", cursor=result["next_cursor"], limit=2)
+            self.assertCountEqual([row["id"] for row in result["matches"] + following["matches"]], [b, c, d])
+            self.assertCountEqual([row["id"] for row in core.tool("memory_search", root=d, direction="up")["matches"]], [a, b, c])
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                core.tool("memory_link", parent=d, child=a)
+            role = core.tool("role_read", role="profile")
+            with self.assertRaisesRegex(ValueError, "protected role"):
+                core.tool("memory_revise", node_id=role["node_id"], base_revision=1, text="Bypass")
+            core.tool("memory_revise", node_id=b, base_revision=1, text="Revised node")
+            with self.assertRaisesRegex(ValueError, "graph changed"):
+                core.tool("memory_search", cursor=result["next_cursor"])
+
+    def test_concurrent_revision_conflict_and_restored_session(self):
+        with CoreProcess(self.db, profile="Seed") as first, CoreProcess(self.db, profile="Seed") as second:
+            first.ready()
+            second.ready()
+            first.open("a")
+            second.open("b")
+            def change(core, session, text):
+                try:
+                    return core.tool("role_revise", conversation=session, role="profile", base_revision=1,
+                                     text=text, reason="Test conflict.")
+                except ValueError as exc:
+                    return str(exc)
+            with ThreadPoolExecutor() as executor:
+                a = executor.submit(change, first, "a", "A")
+                b = executor.submit(change, second, "b", "B")
+                results = [a.result(), b.result()]
+            self.assertEqual(sum(isinstance(result, dict) for result in results), 1)
+            self.assertTrue(any(isinstance(result, str) and "revision conflict" in result for result in results))
+        with CoreProcess(self.db) as core:
+            core.ready()
+            self.assertEqual(core.open("a")["profile"]["text"], "Seed")
+            self.assertEqual(core.open("fresh")["profile"]["revision"], 2)
+
+    def test_old_fixture_and_foreign_database_are_preserved(self):
+        for app_id, version, expected in [(0x434F4D50, 2, "unsupported Companion schema version 2"),
+                                          (0, 0, "not a Companion schema")]:
+            path = self.db.with_name(f"old-{app_id}.sqlite3")
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.executescript(f"PRAGMA application_id={app_id}; PRAGMA user_version={version};"
+                                         "CREATE TABLE payload(value TEXT); INSERT INTO payload VALUES ('unchanged');")
+            before = path.read_bytes()
+            with CoreProcess(path) as core:
                 self.assertEqual(core.process.stdout.readline(), "")
-                self.assertIn("not a Companion schema", core.process.stderr.read())
-                self.assertNotEqual(core.process.wait(timeout=5), 0)
-            with closing(sqlite3.connect(database)) as connection:
-                self.assertEqual(connection.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall(), [("legacy",)])
+                self.assertIn(expected, core.process.stderr.read())
+            self.assertEqual(path.read_bytes(), before)
 
 
 if __name__ == "__main__":

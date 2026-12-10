@@ -12,6 +12,8 @@ export interface CoreConfig {
   database: string;
   subject: string;
   initialPersona: string;
+  initialProfile: string;
+  trustedOwnerProfile: boolean;
   coreArgs: string[];
 }
 
@@ -31,7 +33,8 @@ export async function startCore(ctx: Context, config: CoreConfig) {
   const executable = await ctx.subprocess.resolveExecutable(config.python, process.env);
   const args = [
     "-B", "-u", config.corePath, "--database=" + config.database,
-    "--subject=" + config.subject, "--initial-persona=" + config.initialPersona, ...config.coreArgs,
+    "--subject=" + config.subject, "--initial-persona=" + config.initialPersona,
+    "--initial-profile=" + config.initialProfile, ...config.coreArgs,
   ];
   const child = ctx.subprocess.spawn({
     argv: [executable, ...args],
@@ -63,7 +66,7 @@ export async function startCore(ctx: Context, config: CoreConfig) {
   lines.on("line", (line) => {
     try {
       const reply = JSON.parse(line);
-      if (reply.ready === true && reply.version === 2) {
+      if (reply.ready === true && reply.version === 3) {
         ready.resolve();
         return;
       }

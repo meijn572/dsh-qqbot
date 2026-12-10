@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { link, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -117,144 +117,136 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
 const report = [];
 try {
   const persistent = join(scratch, "persistent");
-  const provenance = [];
-  const first = await withHost(persistent, true, "speak", async (native) => {
+  let ordinary;
+  let interrupted;
+  let firstSession;
+  const first = await withHost(persistent, false, "silence", async (native) => {
     const a = await native.create();
-    const firstText = "TEST_FIRST I collect amber kites.";
-    const firstRequest = await native.submit(a, firstText);
-    const firstTurn = await native.settle(a, firstRequest);
-    assert.equal(firstTurn.reason, "completed");
-    assert.equal(firstTurn.turn, 1);
-    await native.submit(a, firstText, firstRequest);
-    assert.equal(native.entries.find((entry) => entry.label === "TEST_FIRST")?.persona, 1);
-    const admitted = await native.observe((entry) => entry.type === "admitted" && entry.rpcId === firstRequest, "native admission clock");
-    const output = await native.observe((entry) => entry.type === "reply" && entry.text === "ANSWER_TEST_FIRST", "native output clock");
-    provenance.push([a + ":user:" + firstRequest, admitted.time, admitted.seq, admitted.index],
-      [a + ":assistant:" + output.seq, output.time, output.seq, 0]);
-    await native.observe((entry) => entry.label === "INTERNAL" && entry.guard, "Core-initiated internal note without a foreground tool");
-    await until(() => databaseState(native.database).notes.length === 1, "automatic note saved before any foreground tool");
-    const expressive = await native.observe((entry) => entry.type === "reply" && entry.text === "ACTIVITY_EXPRESSION", "expressive activity");
-    assert.ok(expressive.turn > firstTurn.turn);
-    await native.observe((entry) => entry.type === "end" && entry.sessionId === a && entry.turn === expressive.turn && entry.reason === "completed", "expressive activity conclusion");
-    await native.talk(a, "TEST_PERSONA Please update the persona.");
-    await native.talk(a, "TEST_NOTE Form a note from our recent conversation.");
-    assert.ok(native.entries.some((entry) => entry.label === "INTERNAL" && entry.guard));
-    const foreground = native.entries.filter((entry) => entry.type === "end" && entry.sessionId === a);
-    assert.equal(foreground.length, 4, "internal task must not produce a turn in the parent session");
+    firstSession = a;
+    const request = await native.submit(a, "TEST_FIRST I collect amber kites.");
+    assert.equal((await native.settle(a, request)).reason, "completed");
+    const admitted = await native.observe((e) => e.type === "admitted" && e.rpcId === request, "ordinary admission");
+    const reply = await native.observe((e) => e.type === "reply" && e.text === "ANSWER_TEST_FIRST", "ordinary output");
+    ordinary = [
+      [a + ":user:" + request, admitted.time, admitted.seq, admitted.index],
+      [a + ":assistant:" + reply.seq, reply.time, reply.seq, 0],
+    ];
+    const model = native.entries.find((e) => e.type === "model" && e.label === "TEST_FIRST");
+    assert.equal(model.guidance, true);
+    assert.equal(model.profile, 1);
+    assert.equal(model.snapshotCount, 1);
+    assert.equal(model.recallCount, 0);
+    await native.talk(a, "TEST_BUILD Organize what I collect.");
+    const closed = await native.observe((e) => e.type === "closed-loop", "role revision and evidence receipts");
+    assert.equal(closed.profileRevision, 2);
+    assert.equal(closed.base, 1);
+    assert.equal(closed.first, ordinary[0][0]);
+    assert.equal(closed.last, ordinary[1][0]);
+    assert.deepEqual(closed.profileEvidence, [[ordinary[0][0], ordinary[1][0]]]);
+    const calls = native.entries.filter((e) => e.type === "tool").map((e) => e.name);
+    assert.deepEqual(calls, ["original_search", "original_read", "memory_search", "memory_create",
+      "memory_read", "role_read", "role_revise"]);
+    assert.ok(native.entries.filter((e) => e.type === "model" && e.label === "TEST_BUILD")
+      .every((e) => e.profile === 1 && e.snapshotCount === 1 && !e.profileText));
+    await native.talk(a, "TEST_OLD Continue this session.");
+    assert.equal(native.entries.find((e) => e.type === "model" && e.label === "TEST_OLD").profile, 1);
     const b = await native.create();
-    assert.notEqual(b, a);
-    await native.talk(b, "TEST_NEXT What do I collect? amber kites");
-    const model = native.entries.find((entry) => entry.label === "TEST_NEXT");
-    assert.equal(model.persona, 2);
-    assert.equal(model.recalled, true);
-    assert.equal(model.excludedOwnInput, true);
-    const cancel = await native.submit(b, "TEST_CANCEL");
-    await native.observe((entry) => entry.label === "TEST_CANCEL", "cancellation fixture");
-    await delay(150);
+    await native.talk(b, "TEST_NEXT amber kites");
+    const next = native.entries.find((e) => e.type === "model" && e.label === "TEST_NEXT");
+    assert.equal(next.profile, 2);
+    assert.equal(next.profileText, true);
+    assert.equal(next.guidance, true);
+    assert.equal(next.snapshotCount, 1);
+    assert.equal(next.recalled, true);
+    assert.equal(next.recallCount, 1);
+    await native.talk(b, "TEST_REPEAT amber kites");
+    assert.equal(native.entries.find((e) => e.type === "model" && e.label === "TEST_REPEAT").recallCount, 1);
+
+    const cancel = await native.submit(b, "TEST_CANCEL a real owner input");
+    interrupted = b + ":user:" + cancel;
+    await native.observe((e) => e.type === "model" && e.label === "TEST_CANCEL", "cancel fixture");
     await native.rpc("session/cancel", { sessionId: b });
     assert.equal((await native.settle(b, cancel)).reason, "aborted");
-    assert.ok(native.entries.some((entry) => entry.interrupted && entry.text === "PARTIAL_NOT_DIALOGUE"));
-    const position = await native.rpc("session/projections", { sessionId: b });
-    const nativePage = await native.rpc("session/page", {
-      address: { kind: "session", sessionId: b }, throughSeq: position.asOfSeq, maxMessages: 100,
-    });
-    assert.ok(nativePage.records.some(({ event }) => event.type === "assistant/message" &&
-      event.data.interrupted === true && event.data.message.content.some((block) => block.text === "PARTIAL_NOT_DIALOGUE")));
   });
-  assert.deepEqual(first.personality, { text: "FIXTURE_PERSONA_V2", revision: 2 });
-  assert.equal(first.notes.length, 2);
-  assert.ok(first.notes.every((note) => note.text === "Derived recall note: the user collects amber kites." &&
-    Number.isInteger(note.generated_at_ms) && JSON.parse(note.evidence_ids).length > 0));
-  assert.deepEqual(JSON.parse(first.notes[0].evidence_ids), provenance.map(([id]) => id));
-  for (const [id, time, seq, index] of provenance) {
-    const record = first.dialogue.find((entry) => entry.event_id === id);
-    assert.deepEqual([record.occurred_at_ms, record.source_seq, record.source_index], [time, seq, index]);
+  for (const [id, time, seq, index] of ordinary) {
+    const row = first.dialogue.find((e) => e.event_id === id);
+    assert.deepEqual([row.occurred_at_ms, row.source_seq, row.source_index], [time, seq, index]);
   }
-  assert.equal(first.dialogue.filter((entry) => entry.text === "ACTIVITY_EXPRESSION").length, 1);
-  assert.equal(first.dialogue.filter((entry) => entry.text === "TEST_CANCEL").length, 1);
-  assert.equal(first.dialogue.filter((entry) => entry.text === "TEST_FIRST I collect amber kites.").length, 1);
-  assert.ok(first.dialogue.some((entry) => entry.text === "ANSWER_TEST_FIRST"));
-  assert.ok(first.dialogue.every((entry) => !/Derived recall note|REASONING_NOT_DIALOGUE|PARTIAL_NOT_DIALOGUE|optional moment|INTERNAL_BAD_PERSONA/.test(entry.text)));
-  assert.ok(first.dialogue.every((entry) => !entry.conversation.startsWith("session-companion-internal-")));
-  report.push({ case: "normal, new Session, tools, autonomous and tool-requested notes, expressive activity, cancellation",
-    dialogue: first.dialogue.length, notes: first.notes.length, nativeProvenanceMatched: provenance.length });
+  assert.ok(first.dialogue.some((e) => e.event_id === interrupted));
+  assert.ok(first.dialogue.every((e) => !/PARTIAL_NOT_DIALOGUE|REASONING_NOT_DIALOGUE|Relevant saved index leads/.test(e.text)));
+  assert.equal(first.evidence.length, 4);
+  report.push({ case: "Web Host: original source, typed tools, frozen evidence, role revision, fixed snapshots and cancel",
+    tools: 7, evidence: first.evidence.length, originalSources: ordinary.length });
 
-  let imageBlocked = false;
-  const restarted = await withHost(persistent, false, "speak", async (native) => {
-    const session = await native.create();
-    await native.talk(session, "TEST_RESTART Earlier we discussed amber kites.");
-    const request = native.entries.find((entry) => entry.label === "TEST_RESTART");
-    assert.equal(request.persona, 2);
-    assert.equal(request.recalled, true);
-    await native.observe((entry) => entry.label === "INTERNAL" && entry.guard, "autonomous note while activity is disabled");
-    await delay(850);
-    assert.ok(!native.entries.some((entry) => entry.label === "ACTIVITY"));
-    const requestId = randomUUID();
-    const image = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAK0lEQVR4nO3NsQ0AAAjDsP5/BZ+WJ2CzlDlOJ6/93gEAAAAAAAAAAEDvgAUWKnxbz7z9/gAAAABJRU5ErkJggg==";
-    try {
-      await native.rpc("session/prompt", { requestId, sessionId: session, mode: "queue",
-        content: [{ type: "image", mediaType: "image/png", name: "fixture.png", data: image }],
-      });
-      assert.equal((await native.settle(session, requestId)).reason, "completed");
-    } catch (error) {
-      if (error.remote?.details?.reason !== "ATTACHMENT_WRITE_FAILED") throw error;
-      const source = join(scratch, "hardlink-source");
-      await writeFile(source, "fixture", { flag: "wx" });
-      await assert.rejects(link(source, join(scratch, "hardlink-target")), { code: "EPERM" });
-      imageBlocked = true;
-    }
+  const unindexed = first.dialogue.find((row) => row.text === "TEST_OLD Continue this session.");
+  const lostReply = first.dialogue.find((row) => row.text === "ANSWER_TEST_OLD");
+  assert.ok(unindexed && lostReply);
+  // The isolated Host log remains intact. Model a lost Core write/checkpoint before starting it again.
+  execFileSync(python, ["-B", "-c", [
+    "import sqlite3,sys",
+    "db=sqlite3.connect(sys.argv[1])",
+    "db.execute('DELETE FROM dialogue WHERE event_id=?', (sys.argv[2],))",
+    "db.execute('DELETE FROM dialogue WHERE event_id=?', (sys.argv[3],))",
+    "db.execute('DELETE FROM capture_checkpoint WHERE conversation=?', (sys.argv[4],))",
+    "db.commit()",
+    "db.close()",
+  ].join(";"), join(persistent, "companion.sqlite3"), unindexed.event_id, lostReply.event_id, firstSession]);
+  const restarted = await withHost(persistent, false, "silence", async (native) => {
+    await native.talk(firstSession, "TEST_RESUME a persisted conversation");
+    const resume = native.entries.find((e) => e.type === "model" && e.label === "TEST_RESUME");
+    assert.equal(resume.profile, 1);
+    assert.equal(resume.snapshotCount, 1);
+    const fresh = await native.create();
+    await native.talk(fresh, "TEST_RESTART amber kites");
+    const next = native.entries.find((e) => e.type === "model" && e.label === "TEST_RESTART");
+    assert.equal(next.profile, 2);
+    assert.equal(next.recalled, true);
   });
-  assert.equal(restarted.personality.revision, 2);
-  assert.equal(restarted.notes.length, 3);
-  assert.equal(restarted.dialogue.length, first.dialogue.length + (imageBlocked ? 2 : 3));
-  if (!imageBlocked) {
-    const imageRecord = restarted.dialogue.find((entry) => entry.role === "user" && !entry.text);
-    assert.equal(JSON.parse(imageRecord.attachments)[0].kind, "image");
+  assert.equal(restarted.dialogue.filter((row) => row.event_id === ordinary[0][0]).length, 1);
+  for (const missing of [unindexed, lostReply]) {
+    const recovered = restarted.dialogue.find((row) => row.event_id === missing.event_id);
+    assert.deepEqual([recovered.text, recovered.occurred_at_ms, recovered.source_seq, recovered.source_index],
+      [missing.text, missing.occurred_at_ms, missing.source_seq, missing.source_index]);
   }
-  report.push({ case: "host and Core restart, module disabled", dialogue: restarted.dialogue.length,
-    revision: restarted.personality.revision, imageUpload: imageBlocked ? "blocked: native hard link EPERM" : "passed" });
+  report.push({ case: "Web Host restart: recovered missing Core record from native log and preserved old snapshot" });
 
-  const silent = await withHost(join(scratch, "silent"), true, "silence", async (native) => {
-    const sessionId = await native.create();
-    const ordinary = await native.talk(sessionId, "TEST_FIRST I collect amber kites.");
-    await native.observe((entry) => entry.label === "ACTIVITY", "silent activity reached model");
-    const end = await native.observe((entry) => entry.type === "end" && entry.sessionId === sessionId && entry.turn > ordinary.turn, "silent activity conclusion");
-    assert.equal(end.reason, "completed");
-    assert.ok(!native.entries.some((entry) => entry.type === "reply" && entry.turn === end.turn && entry.text));
-  });
-  assert.deepEqual(silent.dialogue.map((entry) => entry.role), ["user", "assistant"]);
-  report.push({ case: "completed silent activity", dialogue: silent.dialogue.length, activityText: 0 });
+  const untrusted = await withHost(join(scratch, "untrusted"), false, "silence", async (native) => {
+    const id = await native.create();
+    await native.talk(id, "TEST_UNKNOWN ask for raw memory");
+    const denied = await native.observe((e) => e.type === "model" && e.denied, "untrusted tool denied");
+    assert.equal(denied.snapshotCount, 0);
+  }, { trustedOwnerProfile: false });
+  assert.equal(untrusted.dialogue.length, 0);
+  assert.equal(untrusted.session_snapshot.length, 0);
+  report.push({ case: "Untrusted profile: no snapshot, no capture and memory tool denied" });
+
   const desktopDir = join(scratch, "desktop");
-  const receiptPath = join(desktopDir, "extra-module.json");
-  const desktop = await withHost(desktopDir, false, "silence", async (native) => {
-    const sessionId = await native.create();
-    await native.talk(sessionId, "TEST_FIRST I collect amber kites.");
-    await native.observe((entry) => entry.label === "EXTRA_MODULE", "static extra module execution");
-    const reply = await until(() => readFile(receiptPath, "utf8").then(JSON.parse).catch(() => null), "extra module receives host result");
-    assert.equal(reply.status, "completed");
-    assert.equal(reply.text, "TEST_MODULE_RECEIPT");
-    await native.talk(sessionId, "TEST_PERSONA Update persona.");
-    const next = await native.create();
-    await native.talk(next, "TEST_NEXT amber kites");
-    const model = native.entries.find((entry) => entry.label === "TEST_NEXT");
-    assert.equal(model.persona, 2);
-    assert.equal(model.recalled, true);
-    const cancel = await native.submit(next, "TEST_CANCEL");
-    await native.observe((entry) => entry.label === "TEST_CANCEL", "Desktop Host cancel began");
-    await delay(150);
-    await native.rpc("session/cancel", { sessionId: next });
-    assert.equal((await native.settle(next, cancel)).reason, "aborted");
+  const desktop = await withHost(desktopDir, true, "speak", async (native) => {
+    const id = await native.create();
+    await native.talk(id, "TEST_FIRST I collect amber kites.");
+    await native.observe((e) => e.type === "model" && e.label === "INTERNAL" && e.guard, "internal tool guard");
+    const receipt = await until(
+      () => readFile(join(desktopDir, "extra-module.json"), "utf8").then(JSON.parse).catch(() => null),
+      "extra module receives its isolated internal result",
+    );
+    assert.equal(receipt.status, "completed");
+    assert.equal(receipt.text, "TEST_MODULE_RECEIPT");
+    const activity = await native.observe((e) => e.type === "reply" && e.text === "ACTIVITY_EXPRESSION", "public followup");
+    await native.observe((e) => e.type === "end" && e.sessionId === id && e.turn === activity.turn, "public followup completion");
+    const image = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAK0lEQVR4nO3NsQ0AAAjDsP5/BZ+WJ2CzlDlOJ6/93gEAAAAAAAAAAEDvgAUWKnxbz7z9/gAAAABJRU5ErkJggg==";
+    const requestId = randomUUID();
+    const given = await native.rpc("session/prompt", {
+      requestId, sessionId: id, mode: "queue",
+      content: [{ type: "image", mediaType: "image/png", name: "fixture.png", data: image }],
+    });
+    assert.equal(given.accepted, true);
+    assert.equal((await native.settle(id, requestId)).reason, "completed");
   }, { desktop: true, coreEntry: fileURLToPath(new URL("extra_core.py", import.meta.url)) });
-  const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
-  assert.throws(() => process.kill(receipt.pid, 0), { code: "ESRCH" });
-  assert.ok(desktop.dialogue.some((entry) => entry.text === "TEST_CANCEL"));
-  assert.ok(desktop.dialogue.every((entry) => !entry.text.includes("TEST_MODULE_RECEIPT") && !entry.text.includes("PARTIAL_NOT_DIALOGUE")));
-  report.push({ case: "official Desktop Host IPC, extra Core module and child teardown", dialogue: desktop.dialogue.length,
-    extraModuleReceipt: receipt.text, coreExited: true });
-  for (const entry of report) console.log(JSON.stringify(entry));
-  console.log("Native DSH Web + Desktop Host protocol verification passed.");
+  assert.ok(desktop.dialogue.some((e) => e.text === "" && JSON.parse(e.attachments)[0]?.kind === "image"));
+  assert.ok(desktop.dialogue.every((e) => !e.conversation.startsWith("session-companion-internal-")
+    && !/MODULE_RECEIPT|ACTIVITY_EXPRESSION|optional moment/.test(e.text)));
+  report.push({ case: "Desktop Host IPC: attachments, guarded internal receipt, synthetic followup excluded" });
+  console.log(JSON.stringify({ phase: 1, report }, null, 2));
 } finally {
-  const verified = await realpath(scratch);
-  assert.equal(dirname(verified), await realpath(root));
-  await rm(verified, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+  await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 }

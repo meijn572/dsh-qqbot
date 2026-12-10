@@ -56,6 +56,8 @@ async function prepare(options, data) {
     database,
     subject: options.subject,
     initialPersona: options.initialPersona,
+    initialProfile: options.initialProfile ?? "",
+    trustedOwnerProfile: options.trustedOwnerProfile ?? true,
     coreArgs: options.activity ? ["--activity-delay=" + options.activityDelay] : [],
   };
   const entries = [{ id: "companion", name: join(adapter, "index.mts").replaceAll("\\", "/"), config }];

@@ -1,74 +1,111 @@
-"""SQLite schema and the in-place Companion v1 to v2 migration."""
+"""Isolated Companion v3 database. Earlier fixtures remain separate."""
 
 import sqlite3
 from pathlib import Path
 
-
 APPLICATION_ID = 0x434F4D50
-SCHEMA_VERSION = 2
-
-_ADD_PROVENANCE = """
-    ALTER TABLE dialogue ADD COLUMN occurred_at_ms INTEGER;
-    ALTER TABLE dialogue ADD COLUMN source_seq INTEGER;
-    ALTER TABLE dialogue ADD COLUMN source_index INTEGER;
-    ALTER TABLE recall_note ADD COLUMN evidence_ids TEXT;
-    ALTER TABLE recall_note ADD COLUMN generated_at_ms INTEGER;
-    CREATE INDEX dialogue_occurrence ON dialogue
-        (subject, occurred_at_ms DESC, conversation, source_seq DESC, source_index DESC);
-"""
+SCHEMA_VERSION = 3
 
 
 def open_store(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=5)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
     try:
-        app_id = conn.execute("PRAGMA application_id").fetchone()[0]
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if app_id == APPLICATION_ID:
-            if version == 1:
-                # Old rows have no recoverable occurrence time or evidence list.
-                conn.executescript(
-                    "BEGIN IMMEDIATE;\n" + _ADD_PROVENANCE + "PRAGMA user_version = 2;\nCOMMIT;"
-                )
-            elif version != SCHEMA_VERSION:
-                raise ValueError(f"unsupported Companion schema version {version}")
-            return conn
-        existing = conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table' LIMIT 1").fetchone()
-        if app_id or version or existing:
-            raise ValueError("database is not a Companion schema database")
-        conn.executescript(f"""
-            BEGIN IMMEDIATE;
-            PRAGMA application_id = {APPLICATION_ID};
-            PRAGMA user_version = {SCHEMA_VERSION};
-            CREATE TABLE personality (
-                subject TEXT PRIMARY KEY,
-                text TEXT NOT NULL,
-                revision INTEGER NOT NULL
-            );
-            CREATE TABLE dialogue (
-                row_id INTEGER PRIMARY KEY,
-                subject TEXT NOT NULL,
-                event_id TEXT NOT NULL,
-                conversation TEXT NOT NULL,
-                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-                text TEXT NOT NULL,
-                attachments TEXT NOT NULL,
-                UNIQUE (subject, event_id)
-            );
-            CREATE INDEX dialogue_recent ON dialogue (subject, row_id DESC);
-            CREATE TABLE recall_note (
-                row_id INTEGER PRIMARY KEY,
-                subject TEXT NOT NULL,
-                task_id TEXT NOT NULL,
-                text TEXT NOT NULL,
-                UNIQUE (subject, task_id)
-            );
-            CREATE INDEX recall_note_recent ON recall_note (subject, row_id DESC);
-            {_ADD_PROVENANCE}
-            COMMIT;
-        """)
-        return conn
-    except Exception:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            create_or_check(conn)
+    except BaseException:
         conn.close()
         raise
+    return conn
+
+
+def create_or_check(conn: sqlite3.Connection):
+    app_id = conn.execute("PRAGMA application_id").fetchone()[0]
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if app_id == APPLICATION_ID:
+        if version != SCHEMA_VERSION:
+            raise ValueError(f"unsupported Companion schema version {version}; select a new database")
+        return
+    existing = conn.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
+    if app_id or version or existing:
+        raise ValueError("database is not a Companion schema database")
+    schema = f"""
+        PRAGMA application_id = {APPLICATION_ID};
+        PRAGMA user_version = {SCHEMA_VERSION};
+        CREATE TABLE owner (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            subject TEXT NOT NULL
+        );
+        CREATE TABLE dialogue (
+            row_id INTEGER PRIMARY KEY,
+            event_id TEXT NOT NULL UNIQUE,
+            conversation TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+            text TEXT NOT NULL,
+            attachments TEXT NOT NULL,
+            occurred_at_ms INTEGER NOT NULL,
+            source_seq INTEGER NOT NULL,
+            source_index INTEGER NOT NULL,
+            UNIQUE (conversation, source_seq, source_index)
+        );
+        CREATE INDEX dialogue_occurrence ON dialogue (occurred_at_ms DESC, row_id DESC);
+        CREATE TABLE capture_checkpoint (
+            conversation TEXT PRIMARY KEY,
+            through_seq INTEGER NOT NULL
+        );
+        CREATE TABLE node (
+            id TEXT PRIMARY KEY,
+            head INTEGER NOT NULL,
+            FOREIGN KEY (id, head) REFERENCES revision (node_id, revision)
+                DEFERRABLE INITIALLY DEFERRED
+        );
+        CREATE TABLE revision (
+            node_id TEXT NOT NULL REFERENCES node,
+            revision INTEGER NOT NULL,
+            base_revision INTEGER,
+            text TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            related TEXT NOT NULL,
+            PRIMARY KEY (node_id, revision)
+        );
+        CREATE TABLE evidence (
+            node_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            segment INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            event_id TEXT NOT NULL REFERENCES dialogue(event_id),
+            PRIMARY KEY (node_id, revision, segment, position),
+            FOREIGN KEY (node_id, revision) REFERENCES revision
+        );
+        CREATE TABLE edge (
+            parent TEXT NOT NULL REFERENCES node,
+            child TEXT NOT NULL REFERENCES node,
+            PRIMARY KEY (parent, child),
+            CHECK (parent <> child)
+        );
+        CREATE INDEX edge_child ON edge (child, parent);
+        CREATE TABLE role_binding (
+            purpose TEXT PRIMARY KEY CHECK (purpose IN ('personality', 'profile')),
+            node_id TEXT NOT NULL UNIQUE REFERENCES node
+        );
+        CREATE TABLE session_snapshot (
+            conversation TEXT PRIMARY KEY,
+            personality_id TEXT NOT NULL,
+            personality_rev INTEGER NOT NULL,
+            profile_id TEXT NOT NULL,
+            profile_rev INTEGER NOT NULL,
+            FOREIGN KEY (personality_id, personality_rev) REFERENCES revision,
+            FOREIGN KEY (profile_id, profile_rev) REFERENCES revision
+        );
+        CREATE TABLE graph_state (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            revision INTEGER NOT NULL
+        );
+        INSERT INTO graph_state VALUES (1, 0);
+    """
+    for statement in schema.split(";"):
+        if statement.strip():
+            conn.execute(statement)

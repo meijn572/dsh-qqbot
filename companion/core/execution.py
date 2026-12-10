@@ -23,8 +23,9 @@ class Run:
 class Tool:
     name: str
     description: str
-    parameters: dict[str, str]
+    parameters: dict[str, str | dict]
     invoke: Callable[..., "Reply"]
+    contextual: bool = False
 
     def wire(self) -> dict:
         return {"name": self.name, "description": self.description, "parameters": self.parameters}

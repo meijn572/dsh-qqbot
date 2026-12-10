@@ -19,17 +19,12 @@ export function userIdentity(session: Session, message: UserMessage): string | u
   }
 }
 
-interface Turn {
-  hasUser: boolean;
-  replies: Entry[];
-}
-
 export interface Entry {
   conversation: string;
   event_id: string;
   role: "user" | "assistant";
   text: string;
-  attachments?: { kind: "image" | "file"; id: string; name?: string }[];
+  attachments: { kind: "image" | "file"; id: string; name?: string }[];
   occurred_at_ms: number;
   source_seq: number;
   source_index: number;
@@ -50,73 +45,83 @@ function admission(session: Session, message: UserMessage, event: { time: number
   };
 }
 
+/** Restore from the persisted native log, ignoring fork-inherited events. */
+function fromLog(session: Session, checkpoint: number | null) {
+  const entries: Entry[] = [];
+  let through = checkpoint;
+  let trueUser = false;
+  let replies: Entry[] = [];
+  const start = (checkpoint === null ? 0 : checkpoint + 1) as Parameters<Session["snapshotEvents"]>[0];
+  for (const event of session.snapshotEvents(start)) {
+    if (!session.isOwnSeq(event.seq)) continue;
+    if (event.type === "agent/inbox/spliced") {
+      entries.push(...event.data.inserted.flatMap((message, index) => admission(session, message, event, index) ?? []));
+    } else if (event.type === "turn/start") {
+      trueUser = false;
+      replies = [];
+    } else if (event.type === "user/message" && event.surfaceOp === "append") {
+      trueUser ||= userIdentity(session, event.data) !== undefined;
+    } else if (event.type === "assistant/message" && event.surfaceOp === "append" && !event.data.interrupted) {
+      const text = plainText(event.data.message);
+      if (text.trim()) replies.push({
+        conversation: session.id, event_id: session.id + ":assistant:" + event.seq, role: "assistant", text,
+        attachments: [], occurred_at_ms: event.time, source_seq: event.seq, source_index: 0,
+      });
+    } else if (event.type === "turn/end") {
+      through = event.seq;
+      if (trueUser && event.data.reason.kind === "completed") entries.push(...replies);
+      trueUser = false;
+      replies = [];
+    }
+  }
+  return { entries: entries.sort((a, b) => a.source_seq - b.source_seq || a.source_index - b.source_index), through };
+}
+
 export function observeDialogue(
   ctx: Context,
-  write: (entries: Entry[]) => Promise<void>,
+  trusted: (session: Session) => boolean,
+  checkpoint: (session: Session) => Promise<number | null>,
+  write: (session: Session, entries: Entry[], through: number | null) => Promise<void>,
   afterUserTurn: (session: Session) => Promise<void>,
   track: (operation: Promise<void>) => void,
 ) {
-  const followups = new WeakMap<Session, Set<string>>();
-  const turns = new WeakMap<Session, Map<number, Turn>>();
-
+  const chains = new WeakMap<Session, Promise<void>>();
+  const userTurns = new WeakMap<Session, number>();
   ctx.on("agent/inbox/claimed", ({ agent, turn, message }) => {
-    const session = agent.session;
-    if (session.id.startsWith(internalPrefix)) return;
-    const hasUser = userIdentity(session, message) !== undefined;
-    const isFollowup = followups.get(session)?.delete(message.id) ?? false;
-    if (!hasUser && !isFollowup) return;
-    const live = turns.get(session) ?? new Map<number, Turn>();
-    const state = live.get(turn) ?? { hasUser: false, replies: [] };
-    state.hasUser ||= hasUser;
-    live.set(turn, state);
-    turns.set(session, live);
+    if (trusted(agent.session) && userIdentity(agent.session, message)) userTurns.set(agent.session, turn);
   }, { global: true });
 
+  function reconcile(session: Session) {
+    if (!trusted(session)) return Promise.resolve();
+    const prev = chains.get(session);
+    const operation = (prev ? prev.catch(() => {}) : Promise.resolve()).then(async () => {
+      const start = await checkpoint(session);
+      if (start !== null && start >= session.seq) throw new Error("Native log is behind its saved Companion checkpoint");
+      const material = fromLog(session, start);
+      if (!material.entries.length && material.through === start) return;
+      if (!await ctx.sessions.flush(session)) throw new Error("DSH did not confirm Session persistence");
+      await write(session, material.entries, material.through);
+    });
+    chains.set(session, operation);
+    return operation;
+  }
+
   ctx.on("session/event", (session, event) => {
-    if (session.id.startsWith(internalPrefix)) return;
-    if (event.type === "agent/inbox/spliced") {
-      const entries = event.data.inserted.flatMap((message, index) => admission(session, message, event, index) ?? []);
-      if (entries.length) track(write(entries));
-      return;
-    }
-    const live = turns.get(session);
-    if (!live) return;
-    if (event.type === "assistant/message") {
-      const state = live.get(event.data.turn);
-      const text = plainText(event.data.message);
-      if (state && !event.data.interrupted && event.surfaceOp === "append" && text.trim()) {
-        state.replies.push({
-          conversation: session.id, event_id: session.id + ":assistant:" + event.seq, role: "assistant", text,
-          occurred_at_ms: event.time, source_seq: event.seq, source_index: 0,
-        });
-      }
+    if (!trusted(session)) return;
+    if (event.type === "agent/inbox/spliced" && event.data.inserted.some((msg) => userIdentity(session, msg))) {
+      track(reconcile(session));
     }
     if (event.type === "turn/end") {
-      const state = live.get(event.data.turn);
-      live.delete(event.data.turn);
-      if (!state || event.data.reason.kind !== "completed") return;
-      track((async () => {
-        if (state.replies.length > 0) {
-          if (!await ctx.sessions.flush(session)) throw new Error("DSH did not confirm Session persistence");
-          await write(state.replies);
-        }
-        if (state.hasUser) await afterUserTurn(session);
-      })());
+      const completed = event.data.reason.kind === "completed" && userTurns.get(session) === event.data.turn;
+      userTurns.delete(session);
+      track(reconcile(session).then(() => completed ? afterUserTurn(session) : undefined));
     }
   }, { global: true });
 
   return {
+    reconcile,
     submitFollowup(agent: Agent, prompt: string) {
-      const message = createUserMessage({ content: [{ type: "text", text: prompt }], source: { kind: "user" } });
-      const ids = followups.get(agent.session) ?? new Set<string>();
-      ids.add(message.id);
-      followups.set(agent.session, ids);
-      try {
-        agent.followup(message);
-      } catch (error) {
-        ids.delete(message.id);
-        throw error;
-      }
+      agent.followup(createUserMessage({ content: [{ type: "text", text: prompt }], source: { kind: "companion-followup" } }));
     },
   };
 }
