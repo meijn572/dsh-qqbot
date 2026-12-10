@@ -1,10 +1,38 @@
-"""Isolated Companion v3 database. Earlier fixtures remain separate."""
+"""Isolated Companion database and durable runtime projections."""
 
 import sqlite3
 from pathlib import Path
 
 APPLICATION_ID = 0x434F4D50
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+
+SESSION_PROJECTIONS = """
+    CREATE TABLE session_projection (
+        conversation TEXT PRIMARY KEY,
+        next_seq INTEGER NOT NULL CHECK (next_seq >= 0),
+        turn TEXT,
+        commit_digest TEXT NOT NULL
+    );
+    CREATE TABLE session_recall (
+        conversation TEXT NOT NULL REFERENCES session_projection,
+        node_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        PRIMARY KEY (conversation, node_id, revision)
+    );
+    CREATE TABLE internal_receipt (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL CHECK (status IN ('completed', 'failed', 'cancelled')),
+        text TEXT
+    );
+"""
+
+
+def apply_schema(conn, schema):
+    for statement in schema.split(";"):
+        if statement.strip():
+            conn.execute(statement)
 
 
 def open_store(path: Path) -> sqlite3.Connection:
@@ -26,7 +54,10 @@ def create_or_check(conn: sqlite3.Connection):
     app_id = conn.execute("PRAGMA application_id").fetchone()[0]
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if app_id == APPLICATION_ID:
-        if version != SCHEMA_VERSION:
+        if version == 3:
+            apply_schema(conn, SESSION_PROJECTIONS)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        elif version != SCHEMA_VERSION:
             raise ValueError(f"unsupported Companion schema version {version}; select a new database")
         return
     existing = conn.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
@@ -106,6 +137,4 @@ def create_or_check(conn: sqlite3.Connection):
         );
         INSERT INTO graph_state VALUES (1, 0);
     """
-    for statement in schema.split(";"):
-        if statement.strip():
-            conn.execute(statement)
+    apply_schema(conn, schema + SESSION_PROJECTIONS)

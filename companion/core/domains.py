@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 from time import monotonic
 from uuid import uuid4
@@ -116,6 +117,62 @@ class Memory:
                     "DO UPDATE SET through_seq = max(through_seq, excluded.through_seq)",
                     (conversation, through_seq))
         return through_seq
+
+    def restore_projection(self, conversation):
+        with self.database:
+            self.database.execute("BEGIN")
+            row = self.database.execute(
+                "SELECT next_seq, turn FROM session_projection WHERE conversation=?", (conversation,)).fetchone()
+            if not row:
+                return None
+            recalled = self.database.execute(
+                "SELECT node_id AS id, revision FROM session_recall WHERE conversation=? ORDER BY rowid",
+                (conversation,)).fetchall()
+            return {"next_seq": row["next_seq"], "turn": json.loads(row["turn"]) if row["turn"] else None,
+                    "recalled": [dict(key) for key in recalled]}
+
+    def save_projection(self, conversation, expected_seq, next_seq, turn, entries, recalled):
+        integer(next_seq, "next_seq")
+        if expected_seq is not None:
+            integer(expected_seq, "expected_seq")
+            if next_seq <= expected_seq:
+                raise ValueError("capture projection must advance")
+        if not isinstance(entries, list) or not isinstance(recalled, list):
+            raise ValueError("invalid capture projection")
+        if turn is not None:
+            if (not isinstance(turn, dict) or set(turn) != {"number", "owner", "replies"}
+                    or type(turn["owner"]) is not bool or not isinstance(turn["replies"], list)):
+                raise ValueError("invalid open turn projection")
+            integer(turn["number"], "turn number")
+        encoded_turn = json.dumps(turn, ensure_ascii=False, sort_keys=True) if turn is not None else None
+        digest = sha256(json.dumps([expected_seq, next_seq, turn, entries, recalled],
+                                   ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+        with self.database:
+            self.database.execute("BEGIN IMMEDIATE")
+            row = self.database.execute(
+                "SELECT next_seq, commit_digest FROM session_projection WHERE conversation=?", (conversation,)).fetchone()
+            current = row["next_seq"] if row else None
+            retry = current == next_seq and row["commit_digest"] == digest
+            if not retry and current != expected_seq:
+                raise ValueError("capture projection checkpoint conflict")
+            for entry in entries:
+                if entry["conversation"] != conversation or entry["source_seq"] >= next_seq:
+                    raise ValueError("entry outside capture projection")
+                self.record(**entry)
+            if not retry:
+                self.database.execute(
+                    "INSERT INTO session_projection VALUES (?, ?, ?, ?) ON CONFLICT (conversation) "
+                    "DO UPDATE SET next_seq=excluded.next_seq, turn=excluded.turn, commit_digest=excluded.commit_digest",
+                    (conversation, next_seq, encoded_turn, digest))
+            for key in recalled:
+                self.database.execute("INSERT OR IGNORE INTO session_recall VALUES (?, ?, ?)", (
+                    conversation, required_text(key["id"], "recalled node ID", 64),
+                    integer(key["revision"], "recalled revision", 1)))
+            if next_seq:
+                self.database.execute(
+                    "INSERT INTO capture_checkpoint VALUES (?, ?) ON CONFLICT (conversation) "
+                    "DO UPDATE SET through_seq = max(through_seq, excluded.through_seq)", (conversation, next_seq - 1))
+        return next_seq
 
     def search(self, caller, query="", conversation=None, since_ms=None, until_ms=None, cursor=None, limit=15):
         integer(limit, "limit", 1, PAGE_LIMIT)

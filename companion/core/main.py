@@ -53,6 +53,7 @@ class Core:
     def __init__(self, database, subject: str, persona: str, profile: str, activity_delay: float | None,
                  extra_modules: tuple[Module, ...] = ()):
         self.subject = required_text(subject, "subject", 128)
+        self.database = database
         self.memory = Memory(database)
         self.cognition = Cognition(database, self.memory, self.subject, persona, profile)
         self.modules = list(extra_modules)
@@ -134,6 +135,20 @@ class Core:
         self.caller(owner, conversation, 0)
         return self.memory.checkpoint(conversation)
 
+    def restore_capture(self, owner, conversation):
+        self.caller(owner, conversation, 0)
+        return {"projection": self.memory.restore_projection(conversation),
+                "legacy_through": self.memory.checkpoint(conversation)}
+
+    def project_capture(self, owner, conversation, expected_seq, next_seq, turn, entries, recalled):
+        self.caller(owner, conversation, 0)
+        return self.memory.save_projection(conversation, expected_seq, next_seq, turn, entries, recalled)
+
+    def internal_receipt(self, owner, id):
+        self.verify_owner(owner)
+        row = self.database.execute("SELECT * FROM internal_receipt WHERE id=?", (id,)).fetchone()
+        return dict(row) if row else None
+
     def suggest(self, owner, conversation, turn, query, exclude):
         self.caller(owner, conversation, turn)
         if not isinstance(exclude, list) or len(exclude) > 500:
@@ -155,12 +170,22 @@ class Core:
         result = tool.invoke(caller, **arguments) if tool.contextual else tool.invoke(**arguments)
         return result if isinstance(result, Reply) else Reply(result)
 
-    def execution_finished(self, id, status, text=None):
+    def execution_finished(self, id, status, text=None, session_id=None):
         if status not in {"completed", "failed", "submitted", "cancelled"}:
             raise ValueError("unknown execution status")
-        run = self.pending.pop(id, None)
+        run = self.pending.get(id)
         if run is None:
-            raise ValueError("unknown execution id")
+            receipt = self.internal_receipt(self.subject, id)
+            if receipt and (receipt["session_id"], receipt["status"], receipt["text"]) == (session_id, status, text):
+                return None
+            raise ValueError("unknown execution id or conflicting internal receipt")
+        if run.kind == "internal":
+            if session_id != "session-companion-internal-" + id or status == "submitted":
+                raise ValueError("invalid internal session or status")
+            with self.database:
+                self.database.execute("INSERT INTO internal_receipt VALUES (?, ?, ?, ?)",
+                                      (id, session_id, status, text))
+        del self.pending[id]
         return run.complete(status, text) if run.complete else None
 
     def dispatch(self, method, params):
@@ -172,6 +197,9 @@ class Core:
             "session.open": self.open_session,
             "memory.capture": self.capture,
             "memory.checkpoint": self.checkpoint,
+            "memory.capture_state": self.restore_capture,
+            "memory.project_capture": self.project_capture,
+            "host.internal_receipt": self.internal_receipt,
             "memory.suggest": self.suggest,
         }
         if method not in handlers:

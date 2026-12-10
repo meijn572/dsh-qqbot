@@ -14,9 +14,9 @@ CORE = ROOT / "core" / "main.py"
 
 
 class CoreProcess:
-    def __init__(self, database, subject="owner", profile=""):
+    def __init__(self, database, subject="owner", profile="", executable=CORE):
         self.process = subprocess.Popen(
-            [sys.executable, "-B", str(CORE), "--database", str(database),
+            [sys.executable, "-B", str(executable), f"--database={database}",
              "--subject", subject, "--initial-persona", "Initial persona", "--initial-profile", profile],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         )
@@ -38,6 +38,9 @@ class CoreProcess:
         return json.loads(line)
 
     def call(self, method, **params):
+        return self.request(method, **params)["result"]
+
+    def request(self, method, **params):
         request_id = uuid4().int % (2**32)
         self.process.stdin.write(json.dumps({"id": request_id, "method": method, "params": params}) + "\n")
         self.process.stdin.flush()
@@ -46,7 +49,7 @@ class CoreProcess:
             raise AssertionError("wrong response identity")
         if "error" in response:
             raise ValueError(response["error"])
-        return response["result"]
+        return response
 
     def open(self, conversation="chat"):
         return self.call("session.open", owner=self.subject, conversation=conversation)
@@ -189,6 +192,73 @@ class TestCore(unittest.TestCase):
             core.ready()
             self.assertEqual(core.open("a")["profile"]["text"], "Seed")
             self.assertEqual(core.open("fresh")["profile"]["revision"], 2)
+
+    def test_capture_projection_restores_open_turn_and_deduplicates_ack(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            common = {"owner": core.subject, "conversation": "chat"}
+            one = entry(1, "Source message.")
+            reply = entry(5, "Reply before the turn ends.", role="assistant")
+            open_turn = {"number": 1, "owner": True, "replies": [reply]}
+            initial = dict(common, expected_seq=None, next_seq=7, turn=open_turn,
+                           entries=[one], recalled=[{"id": "node", "revision": 1}])
+            self.assertEqual(core.call("memory.project_capture", **initial), 7)
+            self.assertEqual(core.call("memory.project_capture", **initial), 7)
+            self.assertEqual(len(core.tool("original_search")["matches"]), 1)
+        with CoreProcess(self.db) as core:
+            core.ready()
+            state = core.call("memory.capture_state", **common)["projection"]
+            self.assertEqual(state, {"next_seq": 7, "turn": open_turn, "recalled": [{"id": "node", "revision": 1}]})
+            wrong = dict(common, expected_seq=3, next_seq=9, turn=None, entries=[reply], recalled=[])
+            with self.assertRaisesRegex(ValueError, "checkpoint conflict"):
+                core.call("memory.project_capture", **wrong)
+            self.assertEqual(core.call("memory.capture_state", **common)["projection"], state)
+            final = dict(common, expected_seq=7, next_seq=9, turn=None, entries=[reply],
+                         recalled=[{"id": "node", "revision": 1}, {"id": "node", "revision": 2}])
+            self.assertEqual(core.call("memory.project_capture", **final), 9)
+            self.assertEqual(core.call("memory.project_capture", **final), 9)
+            with self.assertRaisesRegex(ValueError, "checkpoint conflict"):
+                core.call("memory.project_capture", **{**final, "recalled": []})
+            self.assertCountEqual([row["event_id"] for row in core.tool("original_search")["matches"]], ["chat-1", "chat-5"])
+            self.assertEqual(core.call("memory.capture_state", **common)["projection"]["recalled"],
+                             [{"id": "node", "revision": 1}, {"id": "node", "revision": 2}])
+
+    def test_v3_migration_preserves_checkpoint_and_dialogue(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            core.capture([entry(2, "Legacy original.")], 4)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.executescript("DROP TABLE session_recall; DROP TABLE session_projection; "
+                               "DROP TABLE internal_receipt; PRAGMA user_version=3;")
+        with CoreProcess(self.db) as core:
+            core.ready()
+            capture = core.call("memory.capture_state", owner=core.subject, conversation="chat")
+            self.assertEqual(capture, {"projection": None, "legacy_through": 4})
+            self.assertEqual(core.tool("original_read", event_id="chat-2")["messages"][0]["text"], "Legacy original.")
+
+    def test_internal_receipt_is_restored_without_reexecuting(self):
+        test_core = ROOT / "tests" / "extra_core.py"
+        with CoreProcess(self.db, executable=test_core) as core:
+            core.ready()
+            core.open()
+            request = dict(owner=core.subject, conversation="chat")
+            run, = core.request("host.dialogue_completed", **request)["runs"]
+            finished = {"id": run["id"], "session_id": "session-companion-internal-" + run["id"],
+                        "status": "completed", "text": "isolated result"}
+            wrong = {**finished, "session_id": "chat"}
+            with self.assertRaisesRegex(ValueError, "invalid internal session"):
+                core.call("host.execution_finished", **wrong)
+            core.call("host.execution_finished", **finished)
+        with CoreProcess(self.db) as core:
+            core.ready()
+            receipt = core.call("host.internal_receipt", owner=core.subject, id=run["id"])
+            self.assertEqual(receipt, finished)
+            self.assertIsNone(core.call("host.execution_finished", **finished))
+            with self.assertRaisesRegex(ValueError, "conflicting"):
+                core.call("host.execution_finished", **{**finished, "text": "other result"})
+            self.assertEqual(core.tool("original_search")["matches"], [])
 
     def test_old_fixture_and_foreign_database_are_preserved(self):
         for app_id, version, expected in [(0x434F4D50, 2, "unsupported Companion schema version 2"),

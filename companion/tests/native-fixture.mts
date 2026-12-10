@@ -110,6 +110,9 @@ export function apply(ctx: Context) {
         sessionId: session.id, rpcId: message.source.rpcId, time: event.time, seq: event.seq, index,
       });
     });
+    if (event.type === "user/message" && event.data.source.kind === "companion-recall") {
+      send("recall-admitted", { sessionId: session.id, seq: event.seq, own: session.isOwnSeq(event.seq) });
+    }
     if (event.type === "turn/end") send("end", { sessionId: session.id, turn: event.data.turn, reason: event.data.reason.kind });
     if (event.type === "assistant/message") send("reply", {
       sessionId: session.id, turn: event.data.turn, time: event.time, seq: event.seq, interrupted: event.data.interrupted, text: text(event.data.message),

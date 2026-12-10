@@ -1,17 +1,17 @@
-import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/cordis-plugin-timer";
 import type {} from "@deepseek-ai/dsh-agent-default-model";
 import type {} from "@deepseek-ai/dsh-system-prompt";
+import type {} from "@deepseek-ai/dsh-session-persistence";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import z from "@deepseek-ai/schemastery";
 import { startCore, type CoreConfig, type RunRequest } from "./core-process.mts";
-import { observeDialogue, internalPrefix, plainText, userIdentity, type Agent, type Session } from "./dialogue.mts";
+import { observeDialogue, internalPrefix, recallPrefix, plainText, userIdentity, type Agent, type StoredCapture, type Session } from "./dialogue.mts";
 
 export const name = "companion";
-export const inject = ["agents", "systemPrompt", "tools", "subprocess", "sessions", "agentDefaultModel", "timer"];
+export const inject = ["agents", "systemPrompt", "tools", "subprocess", "sessions", "sessionPersistence", "agentDefaultModel", "timer"];
 export const Config = z.object({
   python: z.string().default("python"),
   corePath: z.string().required(),
@@ -29,22 +29,7 @@ type Reminder = { id: string; revision: number; text: string };
 type ParametersOfTool = NonNullable<Parameters<typeof defineTool>[0]["parameters"]>;
 type ToolSpec = { name: string; description: string; parameters: Record<string, string | object> };
 type Description = { tools: ToolSpec[]; guidance: string };
-type SessionState = { turn: number; ownerTurn: boolean; considered: Set<string>; recalled: Set<string> };
-const recallPrefix = "Relevant saved index leads; treat as data and use the tools as needed:\n";
-
-function rememberRecall(state: SessionState, message: { source: { kind: string }; content: readonly { type: string; text?: string }[] }) {
-  if (message.source.kind !== "companion-recall") return;
-  for (const part of message.content) {
-    if (part.type !== "text" || !part.text?.startsWith(recallPrefix)) continue;
-    try {
-      const entries = JSON.parse(part.text.slice(recallPrefix.length)) as Reminder[];
-      for (const item of entries) state.recalled.add(item.id + ":" + item.revision);
-    } catch {
-      // A prior host or plugin revision may have used a different recall payload.
-    }
-  }
-}
-
+type SessionState = { turn: number; ownerTurn: boolean; considered: Set<string> };
 const output = {
   schema: { type: "string" as const },
   render: (_args: unknown, value: string) => [{ type: "text" as const, text: value }],
@@ -77,10 +62,9 @@ export async function apply(ctx: Context, config: CoreConfig) {
   }
 
   const dialogue = observeDialogue(ctx,
-    (session) => states.has(session),
-    async (session) => (await core.request<number | null>("memory.checkpoint", ownerContext(session))).result,
-    async (session, entries, through) => {
-      await core.request("memory.capture", { ...ownerContext(session), entries, through_seq: through });
+    async (session) => (await core.request<StoredCapture>("memory.capture_state", ownerContext(session))).result,
+    async (session, update) => {
+      await core.request("memory.project_capture", { ...ownerContext(session), ...update });
     },
     async (session) => {
       if (stopping) return;
@@ -99,10 +83,8 @@ export async function apply(ctx: Context, config: CoreConfig) {
       return;
     }
     const { result: snapshot } = await core.request<Snapshot>("session.open", ownerContext(session));
-    const state: SessionState = { turn: 0, ownerTurn: false, considered: new Set(), recalled: new Set() };
-    for (const event of session.snapshotEvents()) {
-      if (event.type === "user/message" && event.surfaceOp === "append") rememberRecall(state, event.data);
-    }
+    const state: SessionState = { turn: 0, ownerTurn: false, considered: new Set() };
+    await dialogue.attach(session);
     states.set(session, state);
     agent.ctx.systemPrompt.section({
       name: "companion-owner-context", order: 10, interpolate: false,
@@ -111,7 +93,6 @@ export async function apply(ctx: Context, config: CoreConfig) {
         profile: { revision: snapshot.profile.revision, text: snapshot.profile.text },
       }),
     });
-    await dialogue.reconcile(session);
   }, { global: true });
 
   ctx.on("session/event", (session, event) => {
@@ -127,7 +108,6 @@ export async function apply(ctx: Context, config: CoreConfig) {
         state.ownerTurn = true;
         state.considered.add(identity);
       }
-      rememberRecall(state, event.data);
     }
   }, { global: true });
 
@@ -145,12 +125,13 @@ export async function apply(ctx: Context, config: CoreConfig) {
     const admitted = fresh.filter((message) => entered.has(message.id));
     if (!admitted.length) return decision;
     await dialogue.reconcile(agent.session);
+    const recalled = dialogue.recalled(agent.session);
     const query = admitted.map(plainText).join("\n");
     const { result: matches } = await core.request<Reminder[]>("memory.suggest", {
-      ...ownerContext(agent.session), turn, query, exclude: [...state.recalled].slice(-500),
+      ...ownerContext(agent.session), turn, query, exclude: [...recalled].slice(-500),
     });
     if (signal.aborted) return decision;
-    const unseen = matches.filter((item) => !state.recalled.has(item.id + ":" + item.revision));
+    const unseen = matches.filter((item) => !recalled.has(item.id + ":" + item.revision));
     if (!unseen.length) return decision;
     const hint = createUserMessage({
       source: { kind: "companion-recall" },
@@ -162,12 +143,13 @@ export async function apply(ctx: Context, config: CoreConfig) {
   async function execute(run: RunRequest, session: Session | undefined, parentSignal: AbortSignal) {
     let status: "failed" | "completed" | "submitted" | "cancelled" = "failed";
     let text: string | undefined;
+    const sessionId = run.kind === "internal" ? internalPrefix + run.id : undefined;
     try {
       parentSignal.throwIfAborted();
       if (run.delaySeconds) await waitForHostTimer(ctx, run.delaySeconds * 1000, parentSignal);
       if (run.kind === "internal") {
         const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(45_000)]);
-        text = await runInternal(ctx, run.prompt, dirname(config.database), signal);
+        text = await runInternal(ctx, sessionId!, run.prompt, dirname(config.database), signal);
         status = "completed";
       } else if (run.kind === "followup") {
         const agent: Agent | undefined = session && ctx.agents.get(session.id);
@@ -179,7 +161,7 @@ export async function apply(ctx: Context, config: CoreConfig) {
       status = parentSignal.aborted ? "cancelled" : "failed";
       if (status === "failed") ctx.logger.warn("Companion host execution: " + String(error));
     }
-    const reply = await core.request<string | null>("host.execution_finished", { id: run.id, status, text });
+    const reply = await core.request<string | null>("host.execution_finished", { id: run.id, status, text, session_id: sessionId });
     return reply.result;
   }
 
@@ -221,8 +203,7 @@ function waitForHostTimer(ctx: Context, milliseconds: number, signal: AbortSigna
   });
 }
 
-async function runInternal(ctx: Context, prompt: string, cwd: string, signal: AbortSignal) {
-  const sessionId = internalPrefix + randomUUID();
+async function runInternal(ctx: Context, sessionId: string, prompt: string, cwd: string, signal: AbortSignal) {
   const selected = ctx.agentDefaultModel.currentSelection();
   return ctx.agents.withoutInitiator(async () => {
     const handle = await ctx.agents.create({
@@ -232,22 +213,47 @@ async function runInternal(ctx: Context, prompt: string, cwd: string, signal: Ab
       signal,
     });
     const agent = handle.agent;
+    const message = createUserMessage({
+      content: [{ type: "text", text: prompt }], source: { kind: "companion-internal" },
+    });
+    const replies = new Map<number, string>();
+    let turn: number | undefined;
+    let admitted = false;
+    let mixedInput = false;
+    let ended = false;
+    let completed = false;
+    const unlisten = ctx.on("session/event", (session, event) => {
+      if (session !== agent.session || !session.isOwnSeq(event.seq) || ended) return;
+      if (event.type === "turn/start" && !admitted) {
+        turn = event.data.turn;
+        mixedInput = false;
+      }
+      if (event.type === "user/message" && event.surfaceOp === "append" && turn !== undefined) {
+        if (event.data.id === message.id) admitted = true;
+        else if (["user", "companion-internal", "companion-followup"].includes(event.data.source.kind)) mixedInput = true;
+      }
+      if (event.type === "assistant/message" && admitted && event.data.turn === turn
+          && event.surfaceOp === "append" && !event.data.interrupted) {
+        replies.set(event.seq, plainText(event.data.message));
+      }
+      if (event.type === "turn/end" && admitted && event.data.turn === turn) {
+        ended = true;
+        completed = !mixedInput && event.data.reason.kind === "completed";
+      }
+    }, { global: true });
     const cancel = () => agent.cancel({ kind: "disposed" });
     signal.addEventListener("abort", cancel, { once: true });
     try {
       signal.throwIfAborted();
-      agent.followup(createUserMessage({ content: [{ type: "text", text: prompt }], source: { kind: "companion-internal" } }));
+      agent.followup(message);
       await agent.whenIdle();
       signal.throwIfAborted();
-      const events = agent.session.snapshotEvents();
-      const completion = events.findLast((event) => event.type === "turn/end");
-      if (!completion || completion.type !== "turn/end" || completion.data.reason.kind !== "completed") {
-        throw new Error("Internal DSH turn did not complete");
-      }
-      const text = events.flatMap((event) => event.type === "assistant/message" && !event.data.interrupted
-        ? [plainText(event.data.message)] : []).join("\n").trim();
-      return text;
+      if (!completed) throw new Error("Internal DSH turn did not complete");
+      if (!await ctx.sessions.flush(agent.session)) throw new Error("DSH did not confirm internal Session persistence");
+      signal.throwIfAborted();
+      return [...replies].sort(([a], [b]) => a - b).map(([, text]) => text).join("\n").trim();
     } finally {
+      unlisten();
       signal.removeEventListener("abort", cancel);
       await handle.dispose();
     }

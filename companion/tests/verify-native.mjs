@@ -120,6 +120,8 @@ try {
   let ordinary;
   let interrupted;
   let firstSession;
+  let recallSession;
+  let childSession;
   const first = await withHost(persistent, false, "silence", async (native) => {
     const a = await native.create();
     firstSession = a;
@@ -151,6 +153,7 @@ try {
     await native.talk(a, "TEST_OLD Continue this session.");
     assert.equal(native.entries.find((e) => e.type === "model" && e.label === "TEST_OLD").profile, 1);
     const b = await native.create();
+    recallSession = b;
     await native.talk(b, "TEST_NEXT amber kites");
     const next = native.entries.find((e) => e.type === "model" && e.label === "TEST_NEXT");
     assert.equal(next.profile, 2);
@@ -167,6 +170,12 @@ try {
     await native.observe((e) => e.type === "model" && e.label === "TEST_CANCEL", "cancel fixture");
     await native.rpc("session/cancel", { sessionId: b });
     assert.equal((await native.settle(b, cancel)).reason, "aborted");
+    const inheritedReply = await native.observe((e) => e.sessionId === b && e.text === "ANSWER_TEST_NEXT", "fork boundary");
+    const fork = await native.rpc("session/fork", { sessionId: b, atSeq: inheritedReply.seq });
+    childSession = fork.sessionId;
+    await native.talk(childSession, "TEST_FORK amber kites");
+    await native.observe((e) => e.type === "recall-admitted" && e.sessionId === childSession && e.own,
+      "fork child own recall");
   });
   for (const [id, time, seq, index] of ordinary) {
     const row = first.dialogue.find((e) => e.event_id === id);
@@ -175,27 +184,36 @@ try {
   assert.ok(first.dialogue.some((e) => e.event_id === interrupted));
   assert.ok(first.dialogue.every((e) => !/PARTIAL_NOT_DIALOGUE|REASONING_NOT_DIALOGUE|Relevant saved index leads/.test(e.text)));
   assert.equal(first.evidence.length, 4);
+  assert.equal(first.session_recall.filter((row) => row.conversation === recallSession).length, 1);
+  assert.equal(first.session_recall.filter((row) => row.conversation === childSession).length, 1);
+  assert.deepEqual(first.dialogue.filter((row) => row.conversation === childSession).map((row) => row.text),
+    ["TEST_FORK amber kites", "ANSWER_TEST_FORK"]);
   report.push({ case: "Web Host: original source, typed tools, frozen evidence, role revision, fixed snapshots and cancel",
     tools: 7, evidence: first.evidence.length, originalSources: ordinary.length });
 
   const unindexed = first.dialogue.find((row) => row.text === "TEST_OLD Continue this session.");
   const lostReply = first.dialogue.find((row) => row.text === "ANSWER_TEST_OLD");
   assert.ok(unindexed && lostReply);
-  // The isolated Host log remains intact. Model a lost Core write/checkpoint before starting it again.
+  const rewind = ordinary[0][2];
+  assert.ok(first.session_projection.find((row) => row.conversation === firstSession).next_seq - rewind > 64);
+  // The isolated Host log remains intact. Rewind far enough to exercise multiple recovery pages.
   execFileSync(python, ["-B", "-c", [
     "import sqlite3,sys",
     "db=sqlite3.connect(sys.argv[1])",
     "db.execute('DELETE FROM dialogue WHERE event_id=?', (sys.argv[2],))",
     "db.execute('DELETE FROM dialogue WHERE event_id=?', (sys.argv[3],))",
     "db.execute('DELETE FROM capture_checkpoint WHERE conversation=?', (sys.argv[4],))",
+    "db.execute('UPDATE session_projection SET next_seq=?, turn=NULL WHERE conversation=?', (sys.argv[5],sys.argv[4]))",
     "db.commit()",
     "db.close()",
-  ].join(";"), join(persistent, "companion.sqlite3"), unindexed.event_id, lostReply.event_id, firstSession]);
+  ].join(";"), join(persistent, "companion.sqlite3"), unindexed.event_id, lostReply.event_id, firstSession, String(rewind)]);
   const restarted = await withHost(persistent, false, "silence", async (native) => {
     await native.talk(firstSession, "TEST_RESUME a persisted conversation");
     const resume = native.entries.find((e) => e.type === "model" && e.label === "TEST_RESUME");
     assert.equal(resume.profile, 1);
     assert.equal(resume.snapshotCount, 1);
+    await native.talk(recallSession, "TEST_REVISIT amber kites");
+    assert.equal(native.entries.find((e) => e.type === "model" && e.label === "TEST_REVISIT").recallCount, 1);
     const fresh = await native.create();
     await native.talk(fresh, "TEST_RESTART amber kites");
     const next = native.entries.find((e) => e.type === "model" && e.label === "TEST_RESTART");
@@ -208,7 +226,8 @@ try {
     assert.deepEqual([recovered.text, recovered.occurred_at_ms, recovered.source_seq, recovered.source_index],
       [missing.text, missing.occurred_at_ms, missing.source_seq, missing.source_index]);
   }
-  report.push({ case: "Web Host restart: recovered missing Core record from native log and preserved old snapshot" });
+  report.push({ case: "Native fork: excluded inherited originals and built child-local recall state" });
+  report.push({ case: "Web Host restart: recovered missing Core records across pages; restored recall and role projections" });
 
   const untrusted = await withHost(join(scratch, "untrusted"), false, "silence", async (native) => {
     const id = await native.create();
@@ -243,6 +262,8 @@ try {
     assert.equal((await native.settle(id, requestId)).reason, "completed");
   }, { desktop: true, coreEntry: fileURLToPath(new URL("extra_core.py", import.meta.url)) });
   assert.ok(desktop.dialogue.some((e) => e.text === "" && JSON.parse(e.attachments)[0]?.kind === "image"));
+  assert.deepEqual(desktop.internal_receipt.map(({ status, text }) => ({ status, text })),
+    [{ status: "completed", text: "TEST_MODULE_RECEIPT" }]);
   assert.ok(desktop.dialogue.every((e) => !e.conversation.startsWith("session-companion-internal-")
     && !/MODULE_RECEIPT|ACTIVITY_EXPRESSION|optional moment/.test(e.text)));
   report.push({ case: "Desktop Host IPC: attachments, guarded internal receipt, synthetic followup excluded" });
