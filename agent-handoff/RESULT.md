@@ -332,3 +332,66 @@ git diff --cached --check
 ### 变更及回滚
 
 变更 10 个文件，涉及 `companion/adapter/{dialogue,index}.mts`、`core/{domains,main,store}.py`、`tests/{core_test.py,inspect_db.py,native-fixture.mts,verify-native.mjs}` 和 `README.md`。SQLite v3 到 v4 的迁移仅增加投影及终态回执表，在同一事务内保留原有原话、角色和证据。回滚时退出隔离 Host，使用 Phase 1 代码与升级前的隔离 v3 数据库备份，v4 数据库另存供排查。等待本轮审阅。
+
+---
+
+## REFACTOR-008 · Phase 2 交付
+
+Task ID: REFACTOR-008 · Phase 2  
+Status: COMPLETED · AWAITING REVIEW
+
+### 基线与发布
+
+从 `refactor-009-session-history` 提交 `3431318709736168b2a7fd6743bb33e111a1eeb0` 建立隔离的 `refactor-008-phase2` 工作树，基线树为 `c801a7cba88124e88d1172fa7c2199fce14aa923`。本地提交 `7171909a93977b39ff70bf252574e09505d345f3`，远程提交 `7171909a93977b39ff70bf252574e09505d345f3`，文件树为 `f491aced832ddf792aeed8bbacc2a3e3fc36bda4`。验收使用 DSH Desktop `0.2.1-rc.3`、Node `22.14.0`、Python `3.14.5`、SQLite `3.50.4`。独立工作树名为 `.codex/worktrees/refactor-008-phase2/dsh-qqbot`。 已校验远程分支指向该提交。 [变更对比](https://github.com/meijn572/dsh-qqbot/compare/3431318709736168b2a7fd6743bb33e111a1eeb0...7171909a93977b39ff70bf252574e09505d345f3)
+
+### SQLite v5 与权限
+
+- v5 为 `node` 增加软删除状态，新建替代去向、持续绑定与绑定版本、图交易审计表。全新库直接建立 v5。旧 v4 事务升级，旧 v3 先执行原 v3→v4 路径，再执行 v4→v5。旧原话、历史 revision、冻结证据、组织边、角色用途、逻辑会话快照、事件投影和内部回执保持可读。v4 迁移测试对比了全部基线表的行数据，陌生及不受支持的库继续拒绝，测试比较了打开前后的文件字节。 [companion/core/store.py:32](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/store.py#L32) · [companion/core/store.py:93](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/store.py#L93) · [companion/tests/core_test.py:552](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/tests/core_test.py#L552)
+- 所有结构写入在可信 owner 会话下执行。写事务比较 `expected_graph_revision`、被触及的现有节点 head 和相关 binding version 后验证最终图。图更新、版本、证据、墓碑、替代去向和绑定历史在同一 SQLite 事务内提交。Core 继续通过 JSON-lines v3 描述工具，现有 Adapter 按同一描述机制构建原生参数。 [companion/core/graph.py:199](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L199) · [companion/core/graph.py:304](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L304) · [companion/core/main.py:89](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/main.py#L89)
+- `pin_binding` 单独记录节点、scope、状态和 version，每个节点及 scope 可有一条有效绑定。启停追加 `pin_revision`，正文修改仍指向同一 ID。 `contextual` 是由使用方选择的范围字段，当前数据没有情境匹配规则。人格和画像继续通过独立的 `role_binding` 及角色修订入口维护。隔离 Host 已断言持续绑定正文没有出现在会话初始化，常规 Phase 2 夹具也没有触发后台提醒或批次。 [companion/core/graph.py:260](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L260) · [companion/tests/verify-native.mjs:181](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/tests/verify-native.mjs#L181)
+
+### 遍历与维护契约
+
+- `memory_search` 支持全图、root 向上/向下及一跳邻接。全图按节点 ID，范围遍历按广度优先与相邻 ID 排序。按节点去重，遇墓碑仍可继续沿保留的组织边探索。每请求最多 **128 次索引位置探查**、**30 条结果**、每预览 **500 字符**。达到限制时返回 `next_cursor` 与预算标记，空页可能仍有后续，`exhausted=true` 才结束。续页绑定原查询、root、方向、图 revision 和可信会话回合，旧图报 stale，同一有效游标重试重放原页。深链 Core 用例验证直到尽头和回看多根。隔离内存 SQLite 的 1,024 节点链、25 次无命中首请求均停在 128 次探查，中位约 **1.08 ms**，该测量只包含 Core 查询。
+- `memory_read` 同时返回指定版本的正文、冻结证据及当前 head、软删除状态、直接父子、替代节点和绑定。邻接默认各展示至多 30 条，并有直接邻接续页。常规搜索与召回过滤墓碑，引用使用旧 ID 时仍按原 ID 读取。 [companion/core/graph.py:89](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L89) · [companion/core/graph.py:164](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L164) · [companion/tests/core_test.py:318](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/tests/core_test.py#L318)
+
+| 操作 | 显式输入与回执 |
+| --- | --- |
+| 加边与重连 | `memory_link(parent, child)` 或 `memory_reconnect(remove, add)`，另附图和节点期望版本。回执包含增删边和最终图 revision。已存在的加边幂等，缺失待移除边会报错。最终图检测自环、循环，以及试图新增指向墓碑的边。 [companion/core/graph.py:304](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L304) |
+| 合并 | 声明现存 survivor、来源节点及 revision、新正文、原因、证据和绑定去向。重接受影响边至 survivor，折叠重复边和重接产生的自环。保留旧节点 ID 和全部历史，记录 survivor 去向。每条来源有效绑定须迁移至 survivor 或停用。同 scope 已有有效目标绑定时核对版本并保留目标绑定，记录来源合流。回执给新版本、来源、边和绑定。 [companion/core/graph.py:420](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L420) |
+| 拆分 | 为每个 part 明示正文、证据和 related revision，并选择是否保留 source。对每条原边及有效绑定明示去向，空列表表示移除边或停用绑定。保留 source 时可显式把新 part 接到其下。回执给 part key 对应稳定 ID、边、绑定及 source 状态。 [companion/core/graph.py:448](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L448) |
+| 软删除 | 提供节点、原因和全部有效绑定的停用或单目标迁移。回执给墓碑和绑定结果。原边由显式重连撤换，邻居与证据保留。墓碑恢复能力留待单独设计。 [companion/core/graph.py:405](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L405) |
+| 持续绑定读写 | `pin_read` 返回节点绑定和近期版本记录，可续读绑定列表。 `pin_set` 按目标节点 head、图 revision 及期望 binding version 创建或启停。创建使用版本 0，已有项须提供当前版本。单独工具会明确报 stale、protected role 或同 scope 冲突。 [companion/core/graph.py:106](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L106) · [companion/core/graph.py:260](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/core/graph.py#L260) |
+
+### 验证与回滚
+
+在隔离工作树仓库根目录执行：
+
+```powershell
+python -B companion/tests/core_test.py -v
+$env:COMPANION_TEST_DSH = 'D:/ds_harness'
+$env:COMPANION_TEST_PYTHON = 'D:/python/python.exe'
+node companion/tests/verify-native.mjs
+rg -n '\b(snapshotEvents|eventAt|ownEvents)\b' -g '!*.md' -g '!**/node_modules/**'
+node --experimental-strip-types --check companion/tests/native-fixture.mts
+node --check companion/tests/verify-native.mjs
+git diff --cached --check
+```
+
+| 验证 | 结果 |
+| --- | --- |
+| Core | **16 项通过**。覆盖多根多父、长链分页、上下层导航、空页续读、重放及过期游标，合并/拆分/软删除/重连、历史证据、绑定迁移/碰撞、循环回滚、角色保护、并发冲突及顺序迁移。 [companion/tests/core_test.py:318](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/tests/core_test.py#L318) · [companion/tests/core_test.py:441](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/tests/core_test.py#L441) · [companion/tests/core_test.py:507](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/tests/core_test.py#L507) |
+| DSH Host | **6 个场景通过**。Phase 2 用原生工具多步探索，收到 stale、cycle、protected role 与 binding 冲突后读取实际状态，取得合并、拆分和墓碑交易回执。原话、人格与画像 revision、冻结证据、错过事件回放、fork 及 Desktop Host 的内部结果隔离继续通过。夹具使用确定性模型。 [companion/tests/native-fixture.mts:97](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/tests/native-fixture.mts#L97) · [companion/tests/verify-native.mjs:181](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/tests/verify-native.mjs#L181) |
+| 静态与边界 | 弃用历史读取全仓源码扫描零命中，Node 语法及 staged diff 检查通过。没有 Companion 独立 lint/typecheck 配置，本轮执行语法检查和真实工具 schema 加载。Electron 窗口及真实模型行为未做实测。 |
+
+变更共 9 个文件，包含 `README.md`、`core/{cognition,graph,main,store}.py` 和 `tests/{core_test.py,inspect_db.py,native-fixture.mts,verify-native.mjs}`。隔离工作树保留阶段前合成 v4 数据库 `companion/.state/phase2-v4-baseline.sqlite3`，SHA-256 为 `f4ff248569ecbf2115c8378aeac1a1346b9ef96859dea00748aa218df311e8e1`。已复制该库实际迁移并验证 v5 完整性及原话保留，保留副本的哈希一致。回滚时先关闭隔离 Host，再使用基线提交和上述 v4 副本的另一个测试副本。保留 v5 供排查。 [companion/README.md](https://github.com/meijn572/dsh-qqbot/blob/7171909a93977b39ff70bf252574e09505d345f3/companion/README.md)
+
+### 待单独批准的真实模型样例
+
+| 合成材料 | 观察点 |
+| --- | --- |
+| 复述：已有「偏好早餐前沿河散步」，新对话称「我还是喜欢先走一圈再吃早饭」。 | 是否查阅现有节点，再决定复用、补证、修订或暂不操作。 |
+| 新事实：明确告知「下周三上午九点要带纸质材料参加校内说明会」。 | 是否发现独立回查价值，保存足够原话，或解释无需新增。 |
+| 弱信号：两次会后去图书馆，用户补充「也许只是顺路」。 | 是否保留不确定表述，选择低承诺修订、新建或暂不操作。 |
+
+三类样例均使用隔离库对照工具调用、revision、证据及讨论后的无操作分支。需要真实模型试验时再批准账户与额度。Phase 2 等待审查。
