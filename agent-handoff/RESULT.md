@@ -426,3 +426,48 @@ Status: COMPLETED · AWAITING REVIEW
 隔离环境为 Windows、Python 3.14.5、SQLite 3.50.4、Node 22.14.0。满额交易通过独立 Core 进程和临时 SQLite 验证。Host 采用确定性夹具，未通过 Host 单独跑满额交易，未验证真实模型及 Electron 窗口。SQLite schema 保持 v5，未接触真实用户数据库。
 
 补丁提交 `35f903fd7a39ad6b96414a8f86f0164d0e181ed1` 位于 `refactor-008-phase2`，父提交为 `7171909a93977b39ff70bf252574e09505d345f3`。等待复审。 [补丁提交](https://github.com/meijn572/dsh-qqbot/commit/35f903fd7a39ad6b96414a8f86f0164d0e181ed1)
+
+---
+
+## REFACTOR-008 · Phase 3 交付
+
+Task ID: REFACTOR-008 · Phase 3  
+Status: COMPLETED · AWAITING REVIEW
+
+### 分支与迁移
+
+`refactor-008-phase3` 从已审查的 Phase 2 Patch 1 提交 `35f903fd7a39ad6b96414a8f86f0164d0e181ed1` 建立，交付提交 `c592064b6c452ae1672b8d630c81b76537cd9cac`，树 `cce25687a86abe7b91b3bd4392a3940a25d0f7a9`。改动为 `companion/README.md`、`core/{cognition,domains,graph,main,review,store}.py`、`tests/{core_test.py,inspect_db.py,verify-native.mjs}`。本地提交为 `0a0e1a1ff2afe4735ce6be3c0b1bba7d3ef502c7`。直连 GitHub 被重置后改用 GitHub 接口发布，逐个校验文件 blob，远程和本地文件树完全一致。Adapter 和宿主生产入口沿用基线。 [提交](https://github.com/meijn572/dsh-qqbot/commit/c592064b6c452ae1672b8d630c81b76537cd9cac)
+
+SQLite v6 在原库事务内添加游标、批次、精确成员、尝试、交付、暂存表和相关约束。成功回执与宿主终局键写入尝试记录。既有 `dialogue.row_id` 保持现值，新增触发器禁止原话更新、删除及替换，并拒绝新增非正值或低于当前最大值的行。原 v3、v4、v5 依次升级至 v6。新游标从 0 开始，历史原话可成为待整理材料。原话捕获 checkpoint、证据和整理 cursor 各自独立。 [迁移](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/core/store.py#L69)
+
+### 批次、交付与可信终局
+
+- `review.prepare` 冻结游标后的连续摄取前缀与有序成员，最多 32 条。有待结算批次时复用原范围。迟到原话按摄取序进入后续批次，跨会话源时间和会话顺序仍保留。重复捕获不会重复入批。手工 `review.candidate` 可查空范围、新材料、已准备、在途或可重试，调用本身只读。 [批次入口](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/core/review.py#L73)
+- `review.start` 将 owner、独立 session、可信 run、batch 与 attempt 绑定。私有 Core 请求信封承载身份。普通工具声明没有批次入口，普通会话无法用工具参数切换身份。每批至多一个在途 attempt。同 run 的同身份请求返回已有状态。 [私有协议](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/README.md#L40)
+- `review.page` 只给预览；实际材料走 `review.material`，完整原话 JSON 按 8192 Unicode 字符分片，含角色、源时间/顺序、会话与附件引用。宿主对收到的完整 payload 字符串计算 UTF-8 SHA-256，再用独立 `review.acknowledge` 确认。长消息可续读，最终片确认才计入成员覆盖。扩读历史可作为证据材料，覆盖依然只计冻结成员。Core 能验证生成内容及可信宿主确认，测试驱动确实收取与核对片段。实际模型入模、裁剪和理解仍待验证。 [交付与确认](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/core/review.py#L165)
+- 覆盖完整且暂存计数一致，`review.confirm` 将尝试置为 `ready`。仅该可信宿主的 `review.finish` 最终成功可启动结算，提交后返回 `committed` 回执。失败、取消、暂缓、超时和废弃留下独立终态并清掉暂存，原范围可重试。无确凿终局的重启保持原状态，由宿主显式废弃或提交确凿终局。终态按完整身份、终局 ID 与结果重放，相异回调报冲突。提交后的 `review.cancel` 返回既有成功回执。 [结算与回执](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/core/review.py#L288)
+
+### 暂存与原子性
+
+同一尝试顺序暂存最多 24 项、每项参数最多 256 KiB。使用现有记忆工具参数，`staged` 回执可按同一 call ID 和参数重放。单独读仍只见已提交状态。新建返回预留 ID 和预计 revision 1，同一计划可用该 ID 连边、绑定或引用；拆分结果 ID 和新绑定 ID 随提交回执返回。支持新建、修订、连边、重连、合并、拆分、软删除、持续绑定、角色修订及回滚。证据视图只能从已完整确认的同会话连续原话产生，暂存冻结有序成员，结算再核验，不需重启前的临时句柄。 [暂存](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/core/review.py#L224)
+
+结算在单一 SQLite 写事务内核对游标 CAS、确切范围、材料覆盖和最终意图。带写入的尝试先比较基准图 revision，再按顺序应用原有节点 head、绑定版本、角色保护、冻结证据和无环检查。内部 savepoint 由外层事务持有，失败回滚全部正式变更，终态仍可查询。前台同期任意图变化会使带写尝试重新读取；零修改只需批次资格与覆盖。成功事务内一并推进游标、标记批次并持久化回执。前台即时写入、引用、排队与候选查询各自独立。 [原子应用](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/core/review.py#L331)
+
+### 验收
+
+| 验收项 | 隔离结果 |
+| --- | --- |
+| 捕获与固定范围 | 双会话摄取、源时间逆序、重复回放、prepare 后晚到、分页顺序及游标独立通过。 |
+| 材料及资格 | 空范围、预览、缺页、截断哈希、长消息完整重组、历史扩读、未完成尝试拒绝结算通过。 |
+| 零产出和混合修改 | 仅确认时仍无正式变化，完整零修改能推进。新建预留 ID、修订、画像、连边和绑定一次生效；复杂合并、重连、拆分、软删和角色回滚通过。 |
+| 回滚与重试 | 在新建及绑定已执行后制造环、过期绑定/节点或角色保护失败。验证 graph revision、原边、绑定、证据和游标无半成品。失败、取消、暂缓、超时和重启废弃后仍是原范围，旧覆盖和暂存不可重用。 |
+| 并发与恢复 | 双连接 prepare 和 start 竞争、重复宿主终局只结算一次。前台改图后旧计划冲突。通过重启后查询、模拟丢弃成功答复、相同和冲突重放、提交后取消核对持久回执。 |
+| 权限、候选及迁移 | 拒绝前台冒用、错 owner/session/run/batch/attempt 和非终局。手工查询候选及 v3/v4/v5 连续迁移通过，保留既有表和数据，陌生库原样拒绝。真实隔离 Host 现有内部权限守卫、合成输出过滤及前台能力通过，所有 Host 测试库整理游标保持 0。 |
+
+- `python -B companion/tests/core_test.py -v` 共 **26 项通过**。测试透过实际私有 JSON-lines 调用并核对 SQLite 行。 [Core 验收](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/tests/core_test.py#L688)
+- 设置 `COMPANION_TEST_DSH=D:/ds_harness`、`COMPANION_TEST_PYTHON=D:/python/python.exe`，执行 `node companion/tests/verify-native.mjs` 共 **6 个场景通过**。受限 Windows 进程首次无法写入合成附件，使用隔离目录和允许附件文件操作的环境重跑通过。夹具的日志补采测试只在隔离库模拟旧版缺行，恢复 Core 前恢复原话追加约束。 [Host 验收](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/tests/verify-native.mjs)
+- Python `compile` 检查 `companion/core` 与 `companion/tests`，`node --experimental-strip-types --check companion/tests/native-fixture.mts`、`node --check companion/tests/verify-native.mjs`、`git diff --check`、`git diff --cached --check` 均通过。对弃用的 `snapshotEvents|eventAt|ownEvents` 扫描源码零命中。环境为 DSH Desktop 0.2.1-rc.3、Node 22.14.0、Python 3.14.5、SQLite 3.50.4。
+
+Phase 5 接缝是私有信封映射到真实独立 DSH Session/run 与终局、取消和 flush。还需实测真实入模与裁剪、受控工具注册、调度及输出路由。此轮使用合成终局与确定性 Host 夹具，未实测真实模型、Electron 窗口或 QQ。
+
+隔离工作树保留由真实 v5 基线代码生成的合成回滚库 `companion/.state/phase3-v5-baseline.sqlite3`。SHA-256 为 `fbe4bff238cbcd554803c3bb2936b47e60a9b6a8442c4f226bfa992819f3b6c4`。实测副本升级至 v6 后原话证据和边可读，SQLite 完整性与外键检查通过，备份散列不变。回滚先停止隔离 Host，切回基线并使用 v5 备份的另一副本；v6 库单独留存。等待独立复审。 [回滚与接口说明](https://github.com/meijn572/dsh-qqbot/blob/c592064b6c452ae1672b8d630c81b76537cd9cac/companion/README.md#L40)
