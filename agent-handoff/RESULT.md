@@ -395,3 +395,34 @@ git diff --cached --check
 | 弱信号：两次会后去图书馆，用户补充「也许只是顺路」。 | 是否保留不确定表述，选择低承诺修订、新建或暂不操作。 |
 
 三类样例均使用隔离库对照工具调用、revision、证据及讨论后的无操作分支。需要真实模型试验时再批准账户与额度。Phase 2 等待审查。
+
+---
+
+## REFACTOR-008 · Phase 2 Patch 1 交付
+
+Task ID: REFACTOR-008 · Phase 2 Patch 1  
+Status: COMPLETED · AWAITING REVIEW
+
+### 根因与修复
+
+重连原来允许 `remove` 和 `add` 各 128 条，去重后最多 256 条边。145 条端点互不共享的边就需要 290 份 head revision，超过原来的 288 条版本列表上限。
+
+`EDGE_TRANSACTION_LIMIT = 2 * EDGE_LIMIT` 供最终边并集校验使用。共享交易校验通过 `VERSION_LIMIT = 2 * EDGE_TRANSACTION_LIMIT + 32` 接受最多 544 条节点版本，覆盖满额交易最多 512 个端点，预留 32 条。每条边仍须提供所有端点的 head revision，图 revision、最终无环检查及 SQLite 原子回滚沿用原契约。本补丁只修改以下三个文件。
+
+- `companion/core/graph.py` 关联交易边并集上限和共享节点版本上限。 [代码](https://github.com/meijn572/dsh-qqbot/blob/35f903fd7a39ad6b96414a8f86f0164d0e181ed1/companion/core/graph.py#L13)
+- `companion/tests/core_test.py` 加入实际端点回归。成功路径撤除 128 条并新增 128 条边，涵盖 512 个不同端点，逐项核对回执、最终边和图 revision，并从读取工具核对邻接。失败路径验证两侧各自拒绝 129 条、版本列表拒绝 545 条、缺少端点版本及最终成环，逐次核对原边完整、新边缺席、图 revision 未变化。另以幂等重连验证 544 条有效版本可接受。 [测试](https://github.com/meijn572/dsh-qqbot/blob/35f903fd7a39ad6b96414a8f86f0164d0e181ed1/companion/tests/core_test.py#L464)
+- `companion/README.md` 记录 128、256、512、544 的关系。 [文档](https://github.com/meijn572/dsh-qqbot/blob/35f903fd7a39ad6b96414a8f86f0164d0e181ed1/companion/README.md#L36)
+
+### 回归与发布
+
+| 命令 | 结果 |
+| --- | --- |
+| `python -B companion/tests/core_test.py -v -k test_reconnect_edge_and_node_version_limits` | 修复前复现，满额重连被旧的 288 条节点版本上限拒绝。 |
+| `python -B companion/tests/core_test.py -v` | 修复后 17 项全部通过。 |
+| `$env:COMPANION_TEST_DSH = 'D:/ds_harness'`、`$env:COMPANION_TEST_PYTHON = 'D:/python/python.exe'`，然后运行 `node companion/tests/verify-native.mjs` | 隔离 DSH Host 6 个场景全部通过，包括 Desktop Host IPC。 |
+| `python -B -c "from pathlib import Path; files = ('companion/core/graph.py', 'companion/tests/core_test.py'); [compile(Path(name).read_bytes(), name, 'exec') for name in files]"` | 两个 Python 文件语法检查通过。 |
+| `node --experimental-strip-types --check companion/tests/native-fixture.mts`、`node --check companion/tests/verify-native.mjs`、`git diff --check` 与 `git diff --cached --check` | 全部通过。 |
+
+隔离环境为 Windows、Python 3.14.5、SQLite 3.50.4、Node 22.14.0。满额交易通过独立 Core 进程和临时 SQLite 验证。Host 采用确定性夹具，未通过 Host 单独跑满额交易，未验证真实模型及 Electron 窗口。SQLite schema 保持 v5，未接触真实用户数据库。
+
+补丁提交 `35f903fd7a39ad6b96414a8f86f0164d0e181ed1` 位于 `refactor-008-phase2`，父提交为 `7171909a93977b39ff70bf252574e09505d345f3`。等待复审。 [补丁提交](https://github.com/meijn572/dsh-qqbot/commit/35f903fd7a39ad6b96414a8f86f0164d0e181ed1)
