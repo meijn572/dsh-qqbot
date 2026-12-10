@@ -62,6 +62,24 @@ v6→v7 事务迁移时，为已有批次用迁移时的最大摄取序号统一
 
 隔离回滚先停止 Host。回滚本补丁时切换至 Phase 3 的 v6 基线，使用迁移前 v6 库的副本。回滚整个 Phase 3 时切换至 Phase 2 Patch 1 并使用对应的 v5 副本。升级库可单独留存用于核验。Git 不包含本地 `.state/` 数据库。
 
+## Phase 4 探索入口和长期回顾
+
+探索入口是一段可自由编写的自然语言导航。模型可以据此重新考虑一个现象、问题或反例，也可以直接从 DAG 和原话寻找方向。正式认知仍存放于 DAG。入口只记录稳定 ID、内容、开放或关闭状态、创建与更新时间、最近一次成功审视时间和并发版本。入口可以在证据不足或继续追踪价值降低时关闭，原记录保留，并可重新开放。
+
+受信宿主使用 `exploration.start(owner, session_id, run_id)` 建立独立长期 run。Core 按可信身份返回 `context`、原话摄取高水位 `snapshot_through` 和基准图 revision。长期回顾可以查看快照内任何时期，无固定前缀覆盖义务。Phase 3 的固定批次、覆盖校验和整理 cursor 保持独立。原话搜索、分片材料及证据视图共用对应执行的高水位，后来捕获的材料留给新的快照。DAG、角色和入口读工具查看已提交状态，结构变更凭图 revision、节点与绑定版本校验，入口各自使用 version CAS。
+
+| 私有入口 | 行为 |
+| --- | --- |
+| `review.describe(context)`、`exploration.describe(context)` | 返回适用于对应可信执行的工具描述。前台 `host.describe` 继续提供正常记忆工具。 |
+| `entry_list(status, cursor, limit)`、`entry_read(entry_id)` | 通过 `review.tool` 或 `exploration.tool` 调用。列表默认开放入口，支持 closed 和 all，最多 30 条并按稳定创建顺序返回预览。游标排除首查后新建的入口，状态筛选使用各页当时的已提交值。完整读取返回正文、版本和该执行的阅读凭据。 |
+| `entry_create(content)`、`entry_update(entry_id, expected_version, content)` | 通过同一可信工具入口暂存。新建返回预留 ID 与预计 version 1，结算前其他执行无法读取它。内容最多 4000 字符。 |
+| `entry_close`、`entry_reopen` | 接受 `entry_id`、`expected_version` 和可选 `content`。版本冲突提示当前版本，方便重新读取。 |
+| `entry_mark_reviewed(entry_id, expected_version, read_receipt)` | 需本执行完整读取该版本后显式申请。列表、读取及选中本身均只读。成功结算才设置 `last_reviewed_at`，时间以 UTC 毫秒保存。若同一计划还将修改该版本，先暂存审视操作，再凭递增版本修改。 |
+
+两类执行复用原话交付、证据冻结、依序暂存、回滚与终局回执。在长期回顾中用 `exploration.material`、`exploration.acknowledge` 和 `exploration.evidence_view` 获取并确认原话。随后可选零项或多项变更，`exploration.confirm` 锁定暂存计划，受信宿主通过 `exploration.finish` 的最终成功提交。结算在单个 SQLite 事务校验版本并提交入口、DAG、角色或绑定变更及机器回执。前台若已改变图，长期回顾需在新 run 重读。取消、失败和超时丢弃暂存，进程中断后可查询并由宿主显式废弃未知终局。相同终局重放返回持久回执，已结算的调用可以用 `exploration.status` 查询。回顾可纯探索，机器回执没有独立的自然语言总结字段。
+
+SQLite v8 在事务中新增入口、长期 run、交付和暂存表，并为 Phase 3 暂存表加入可空的预留入口 ID。迁移保留既有数据及在途计划。隔离回滚先停止 Host，再切换至 Phase 3 Patch 1，并使用升级前 v7 库的副本。v8 单独保存供核验。Phase 4 由确定性私有宿主夹具验证，真实 DSH 后台 Session、工具注册与入模、终局和取消事件映射、调度及投递由 Phase 5 接入。
+
 ## 原话、上下文和执行
 
 - `trustedOwnerProfile` 默认为 false。隔离启动器为专属于主人的本机 profile 配置该选项，使用宿主会话与原生 RPC 来源。RPC ID 用于入场和去重，单独使用它无法验证身份。未经信任的 profile、子 agent 和内部执行均无主人记忆工具权限。配置只适用于本机受控单主人 profile。

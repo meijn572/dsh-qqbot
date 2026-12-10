@@ -304,8 +304,10 @@ try {
     assert.deepEqual(db.review_cursor, [{ singleton: 1, through_row: 0 }]);
     assert.deepEqual(db.review_batch, []);
     assert.deepEqual(db.review_attempt, []);
+    assert.deepEqual(db.exploration_entry, []);
+    assert.deepEqual(db.exploration_run, []);
   }
-  console.log(JSON.stringify({ phase: 3, report }, null, 2));
+  console.log(JSON.stringify({ phase: 4, report }, null, 2));
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 }

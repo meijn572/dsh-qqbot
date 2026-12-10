@@ -95,8 +95,10 @@ class Cognition:
             row = self.db.execute("SELECT * FROM session_snapshot WHERE conversation=?", (conversation,)).fetchone()
             if row:
                 return dict(row)
-            if self.db.execute("SELECT 1 FROM review_attempt WHERE session_id=?", (conversation,)).fetchone():
-                raise ValueError("review session cannot open as a foreground session")
+            if self.db.execute("""SELECT 1 FROM review_attempt WHERE session_id=?
+                UNION ALL SELECT 1 FROM exploration_run WHERE session_id=? LIMIT 1""",
+                (conversation, conversation)).fetchone():
+                raise ValueError("cognitive execution session cannot open as a foreground session")
             personality, profile = (self._role_node(role) for role in ROLES)
             state = (conversation, personality, self._head(personality), profile, self._head(profile))
             self.db.execute("INSERT INTO session_snapshot VALUES (?,?,?,?,?)", state)

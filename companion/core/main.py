@@ -9,7 +9,9 @@ from pathlib import Path
 from activity import Activity
 from cognition import Cognition
 from domains import Caller, Memory, integer, required_text
+from entries import Entries
 from execution import Module, Reply, Run, Tool
+from exploration import Exploration
 from graph import Graph
 from review import Review
 from store import open_store
@@ -88,8 +90,12 @@ class Core:
             self.modules.append(Activity(activity_delay))
         self.pending: dict[str, Run] = {}
         memory_tools = self.memory_tools()
+        entries = Entries(database, self.memory.handles)
+        private_tools = {tool.name: tool for tool in memory_tools + entries.tools()}
         self.review = Review(database, self.subject, self.memory, self.cognition, self.graph,
-                             {tool.name: tool for tool in memory_tools}, self.validate_tool)
+                             private_tools, self.validate_tool, entries)
+        self.exploration = Exploration(database, self.subject, self.memory, self.cognition, self.graph,
+                                       private_tools, self.validate_tool, entries)
         tools = memory_tools + [tool for module in self.modules for tool in module.tools()]
         self.tools = {tool.name: tool for tool in tools}
         if len(self.tools) != len(tools):
@@ -265,19 +271,13 @@ class Core:
             "memory.project_capture": self.project_capture,
             "host.internal_receipt": self.internal_receipt,
             "memory.suggest": self.suggest,
-            "review.candidate": self.review.candidate,
-            "review.prepare": self.review.prepare,
-            "review.start": self.review.start,
-            "review.status": self.review.status,
-            "review.page": self.review.page,
-            "review.material": self.review.material,
-            "review.acknowledge": self.review.acknowledge,
-            "review.evidence_view": self.review.evidence_view,
-            "review.tool": self.review.tool,
-            "review.confirm": self.review.confirm,
-            "review.finish": self.review.finish,
-            "review.cancel": self.review.cancel,
         }
+        execution_methods = ("start", "status", "material", "acknowledge", "evidence_view",
+                             "describe", "tool", "confirm", "finish", "cancel")
+        handlers.update({f"review.{name}": getattr(self.review, name)
+                         for name in (*execution_methods, "candidate", "prepare", "page")})
+        handlers.update({f"exploration.{name}": getattr(self.exploration, name)
+                         for name in execution_methods})
         if method not in handlers:
             raise ValueError("unknown Core method")
         result = handlers[method](**params)

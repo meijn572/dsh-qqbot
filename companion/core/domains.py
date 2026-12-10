@@ -30,7 +30,8 @@ def integer(value, name, minimum=0, maximum=2**63 - 1):
 class Caller:
     conversation: str
     turn: int
-    review_attempt: str | None = None
+    execution_id: str | None = None
+    execution_kind: str | None = None
     snapshot_through: int | None = None
 
 
@@ -259,8 +260,8 @@ class Memory:
 
     def select(self, caller, segments):
         if isinstance(segments, FrozenEvidence):
-            if caller != segments.caller or caller.review_attempt is None:
-                raise ValueError("frozen evidence is outside this review attempt")
+            if caller != segments.caller or caller.execution_id is None:
+                raise ValueError("frozen evidence is outside this execution")
             return segments.groups
         if not isinstance(segments, list) or len(segments) > 16:
             raise ValueError("provide at most 16 evidence ranges")

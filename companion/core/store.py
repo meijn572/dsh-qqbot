@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 
 APPLICATION_ID = 0x434F4D50
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 SESSION_PROJECTIONS = """
@@ -127,6 +127,59 @@ REVIEW_BATCHES = """
 """
 
 
+EXPLORATION = """
+    CREATE TABLE exploration_entry (
+        id TEXT PRIMARY KEY,
+        content TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('open','closed')),
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
+        last_reviewed_at INTEGER,
+        version INTEGER NOT NULL CHECK (version >= 1)
+    );
+    CREATE TABLE exploration_run (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        run_id TEXT NOT NULL UNIQUE,
+        snapshot_through INTEGER NOT NULL CHECK (snapshot_through >= 0),
+        graph_revision INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK (state IN
+            ('active','ready','completed','failed','cancelled','deferred','timed_out','abandoned')),
+        terminal_key TEXT,
+        receipt TEXT,
+        failure TEXT
+    );
+    CREATE INDEX exploration_session ON exploration_run(session_id);
+    CREATE TABLE exploration_delivery (
+        id TEXT PRIMARY KEY,
+        execution_id TEXT NOT NULL REFERENCES exploration_run,
+        row_id INTEGER NOT NULL REFERENCES dialogue,
+        offset INTEGER NOT NULL,
+        next_offset INTEGER NOT NULL,
+        complete INTEGER NOT NULL CHECK (complete IN (0,1)),
+        digest TEXT NOT NULL,
+        acknowledged INTEGER NOT NULL DEFAULT 0 CHECK (acknowledged IN (0,1)),
+        UNIQUE (execution_id, row_id, offset)
+    );
+    CREATE INDEX exploration_coverage ON exploration_delivery(execution_id, row_id)
+        WHERE acknowledged=1 AND complete=1;
+    CREATE TABLE exploration_operation (
+        execution_id TEXT NOT NULL REFERENCES exploration_run,
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        arguments TEXT NOT NULL,
+        reserved_node_id TEXT,
+        call_id TEXT NOT NULL,
+        request_digest TEXT NOT NULL,
+        reserved_entry_id TEXT,
+        PRIMARY KEY (execution_id, position),
+        UNIQUE (execution_id, call_id)
+    );
+    ALTER TABLE review_operation ADD COLUMN reserved_entry_id TEXT;
+"""
+
+
 def add_review_schema(conn):
     apply_schema(conn, REVIEW_BATCHES)
     for action in ("UPDATE", "DELETE"):
@@ -210,6 +263,9 @@ def create_or_check(conn: sqlite3.Connection):
             version = 6
         if version == 6:
             add_review_snapshot(conn)
+            version = 7
+        if version == 7:
+            apply_schema(conn, EXPLORATION)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         elif version != SCHEMA_VERSION:
             raise ValueError(f"unsupported Companion schema version {version}; select a new database")
@@ -294,3 +350,4 @@ def create_or_check(conn: sqlite3.Connection):
     apply_schema(conn, schema + SESSION_PROJECTIONS + GRAPH_MAINTENANCE)
     add_review_schema(conn)
     add_review_snapshot(conn)
+    apply_schema(conn, EXPLORATION)
