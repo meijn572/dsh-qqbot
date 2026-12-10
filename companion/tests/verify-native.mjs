@@ -176,6 +176,32 @@ try {
     await native.talk(childSession, "TEST_FORK amber kites");
     await native.observe((e) => e.type === "recall-admitted" && e.sessionId === childSession && e.own,
       "fork child own recall");
+    const graphId = await native.create();
+    await native.talk(graphId, "TEST_DAG Walk a small graph and check conflicts.");
+    const dag = await native.observe((entry) => entry.type === "dag-verified", "DAG navigation receipts");
+    const [root, middle, bottom] = dag.nodes;
+    assert.deepEqual(dag.page.matches.map((row) => row.id), [middle]);
+    assert.ok(dag.page.next_cursor);
+    assert.deepEqual(dag.next.matches.map((row) => row.id), [bottom]);
+    assert.equal(dag.next.exhausted, true);
+    assert.deepEqual(dag.up.matches.map((row) => row.id), [middle, root]);
+    assert.deepEqual(dag.middle.parents, [root]);
+    assert.deepEqual(dag.middle.children, [bottom]);
+    assert.match(dag.stale, /graph changed/);
+    assert.match(dag.cycle, /cycle/);
+    assert.match(dag.protected, /protected role/);
+    assert.match(dag.binding, /active binding already exists/);
+    assert.equal(dag.pins.bindings.length, 1);
+    await native.talk(graphId, "TEST_MAINTAIN Merge, split and retire a branch.");
+    const change = await native.observe((entry) => entry.type === "structure-verified", "structural transaction receipts");
+    assert.equal(change.merge.target, bottom);
+    assert.equal(change.merge.target_revision, 2);
+    assert.equal(change.split.source, bottom);
+    assert.equal(change.split.bindings[0].scope, "global");
+    assert.equal(change.tombstone.deleted, true);
+    assert.equal(change.tombstone.node_id, change.split.parts.side);
+    assert.equal(native.entries.some((entry) => entry.pinInSystem), false);
+    assert.equal(native.entries.some((entry) => entry.label === "INTERNAL" || entry.label === "ACTIVITY"), false);
   });
   for (const [id, time, seq, index] of ordinary) {
     const row = first.dialogue.find((e) => e.event_id === id);
@@ -219,6 +245,7 @@ try {
     const next = native.entries.find((e) => e.type === "model" && e.label === "TEST_RESTART");
     assert.equal(next.profile, 2);
     assert.equal(next.recalled, true);
+    assert.equal(next.pinInSystem, false);
   });
   assert.equal(restarted.dialogue.filter((row) => row.event_id === ordinary[0][0]).length, 1);
   for (const missing of [unindexed, lostReply]) {
@@ -227,6 +254,7 @@ try {
       [missing.text, missing.occurred_at_ms, missing.source_seq, missing.source_index]);
   }
   report.push({ case: "Native fork: excluded inherited originals and built child-local recall state" });
+  report.push({ case: "Web Host Phase 2: bounded navigation, explicit conflicts and native graph transactions without binding injection" });
   report.push({ case: "Web Host restart: recovered missing Core records across pages; restored recall and role projections" });
 
   const untrusted = await withHost(join(scratch, "untrusted"), false, "silence", async (native) => {
@@ -267,7 +295,7 @@ try {
   assert.ok(desktop.dialogue.every((e) => !e.conversation.startsWith("session-companion-internal-")
     && !/MODULE_RECEIPT|ACTIVITY_EXPRESSION|optional moment/.test(e.text)));
   report.push({ case: "Desktop Host IPC: attachments, guarded internal receipt, synthetic followup excluded" });
-  console.log(JSON.stringify({ phase: 1, report }, null, 2));
+  console.log(JSON.stringify({ phase: 2, report }, null, 2));
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 }

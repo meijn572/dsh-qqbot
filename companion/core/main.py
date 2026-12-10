@@ -10,6 +10,7 @@ from activity import Activity
 from cognition import Cognition
 from domains import Caller, Memory, integer, required_text
 from execution import Module, Reply, Run, Tool
+from graph import Graph
 from store import open_store
 
 
@@ -49,6 +50,30 @@ def optional(kind, description):
     return {"type": kind, "description": description}
 
 
+def array_of_objects(description, properties):
+    return {"type": "array", "required": True, "description": description,
+            "items": {"type": "object", "additionalProperties": False, "properties": properties}}
+
+
+STRINGS = {"type": "array", "required": True, "items": {"type": "string"}}
+NODE_VERSIONS = array_of_objects("Current revisions of all affected existing nodes, including edge endpoints.",
+                                 {"node_id": NODE_ID, "revision": BASE})
+PIN_VERSIONS = array_of_objects("Current versions of affected bindings, including destination collisions.",
+                                {"binding_id": {"type": "string", "required": True},
+                                 "version": {"type": "integer", "required": True}})
+BINDING_MOVES = array_of_objects("Every affected active binding and its explicit destinations. Empty destinations deactivate.",
+                                 {"binding_id": {"type": "string", "required": True}, "destinations": STRINGS})
+EDGES = array_of_objects("Directed organization edges.", {"parent": NODE_ID, "child": NODE_ID})
+PARTS = array_of_objects("Each new part's key, full text, exact evidence views and related revisions.",
+                         {"key": {"type": "string", "required": True}, "text": TEXT,
+                          "evidence": {**EVIDENCE, "required": True}, "related": {**RELATED, "required": True}})
+ROUTES = array_of_objects("Each original incident edge and its new endpoint keys. An empty list removes it.",
+                          {"parent": NODE_ID, "child": NODE_ID, "destinations": STRINGS})
+EXPECT_GRAPH = {"type": "integer", "required": True, "description": "Current graph_revision returned by a graph read."}
+GRAPH_VERSIONS = {"expected_graph_revision": EXPECT_GRAPH, "expected_nodes": NODE_VERSIONS}
+STRUCTURE_VERSIONS = {**GRAPH_VERSIONS, "expected_pins": PIN_VERSIONS, "binding_moves": BINDING_MOVES}
+
+
 class Core:
     def __init__(self, database, subject: str, persona: str, profile: str, activity_delay: float | None,
                  extra_modules: tuple[Module, ...] = ()):
@@ -56,6 +81,7 @@ class Core:
         self.database = database
         self.memory = Memory(database)
         self.cognition = Cognition(database, self.memory, self.subject, persona, profile)
+        self.graph = Graph(self.cognition)
         self.modules = list(extra_modules)
         if activity_delay is not None:
             self.modules.append(Activity(activity_delay))
@@ -69,6 +95,7 @@ class Core:
         page = {"cursor": optional("string", "To continue, send only this cursor and optionally limit."),
                 "limit": optional("integer", "Page size, up to 30.")}
         graph = self.cognition
+        dag = self.graph
         return [
             Tool("original_search", "Find original dialogue across the saved owner history, even with no indexes. "
                  "Use short literal terms separated by spaces, or omit the query to browse. Previews are not evidence.",
@@ -81,12 +108,15 @@ class Core:
                  "Earlier/later IDs can open additional views.",
                  {"event_id": EVENT_ID, "before": optional("integer", "Previous messages, 0–20."),
                   "after": optional("integer", "Following messages, 0–20.")}, self.memory.read, contextual=True),
-            Tool("memory_search", "Find indexes or explore descendants or ancestors of a node. "
-                 "Use a short phrase or omit it to browse. Consult original_search for unindexed history.",
+            Tool("memory_search", "Find indexes or explore ancestors or descendants in stable, bounded pages. "
+                 "Follow next_cursor even on an empty page until exhausted. Use original_search for unindexed history.",
                  {"query": optional("string", "Literal phrase."), "root": optional("string", "Node ID for scoped exploration."),
-                  "direction": optional("string", "down or up; defaults to down."), **page}, graph.search, contextual=True),
-            Tool("memory_read", "Read an index or its exact older revision and see its frozen evidence IDs.",
-                 {"node_id": NODE_ID, "revision": optional("integer", "Optional historical revision.")}, graph.read),
+                  "direction": optional("string", "down or up; defaults to down."),
+                  "direct": optional("boolean", "Only direct neighbors; includes soft-deleted neighbors."), **page},
+                 dag.search, contextual=True),
+            Tool("memory_read", "Read an index or exact historical revision, its frozen evidence IDs and current graph metadata. "
+                 "Use memory_search with direct=true to continue through long neighbor lists.",
+                 {"node_id": NODE_ID, "revision": optional("integer", "Optional historical revision.")}, dag.read),
             Tool("memory_create", "Save a new index when it has independent future retrieval value. "
                  "Usually look for an existing entry first; uncertainty may be worth recording. Omit or defer if unnecessary.",
                  {"text": TEXT, "evidence": EVIDENCE}, graph.create, contextual=True),
@@ -95,9 +125,34 @@ class Core:
                  {"node_id": NODE_ID, "base_revision": BASE, "text": TEXT,
                   "reason": optional("string", "Why the index needs updating."), "evidence": EVIDENCE},
                  graph.revise, contextual=True),
-            Tool("memory_link", "Add a directed organization edge between existing nodes. It does not imply evidence.",
-                 {"parent": {**NODE_ID, "description": "Starting node ID."},
-                  "child": {**NODE_ID, "description": "Downstream node ID."}}, graph.link),
+            Tool("memory_link", "Add a directed organization edge. Repeated edges are idempotent.",
+                 {"parent": NODE_ID, "child": NODE_ID, **GRAPH_VERSIONS}, dag.link),
+            Tool("memory_reconnect", "Explicitly remove and add organization edges in one final-graph transaction.",
+                 {"remove": EDGES, "add": EDGES, **GRAPH_VERSIONS}, dag.reconnect),
+            Tool("memory_merge", "Merge ordinary source nodes into an existing survivor. "
+                 "Incident edges are remapped; duplicates and generated self edges collapse. "
+                 "Specify survivor evidence and how every active source binding moves or stops.",
+                 {"target": NODE_ID, "sources": NODE_VERSIONS, "text": TEXT, "reason": REASON,
+                  "evidence": {**EVIDENCE, "required": True}, **STRUCTURE_VERSIONS}, dag.merge, contextual=True),
+            Tool("memory_split", "Split one ordinary node into named parts. Assign every original edge and active binding. "
+                 "Use a part key or the reserved source key when keeping the original node.",
+                 {"source": NODE_ID, "parts": PARTS, "keep_source": {"type": "boolean", "required": True},
+                  "routes": ROUTES, "reason": REASON,
+                  "hub_children": {"type": "array", "items": {"type": "string"},
+                                   "description": "Part keys to link directly below the retained source."},
+                  **STRUCTURE_VERSIONS}, dag.split, contextual=True),
+            Tool("memory_soft_delete", "Retire an ordinary node, preserving its ID, revisions, evidence and organization edges. "
+                 "Explicitly move or deactivate each active binding.",
+                 {"node_id": NODE_ID, "reason": REASON, **STRUCTURE_VERSIONS}, dag.soft_delete),
+            Tool("pin_read", "Read the node's persistent context bindings and recent lifecycle records.",
+                 {"node_id": NODE_ID, "after": optional("string", "Last binding ID of the previous page.")}, dag.pin_read),
+            Tool("pin_set", "Create, deactivate or reactivate a persistent context binding on an ordinary node. "
+                 "Use a minimal useful entry point and choose global or contextual explicitly.",
+                 {"node_id": NODE_ID, "scope": {"type": "string", "required": True},
+                  "active": {"type": "boolean", "required": True},
+                  "binding_id": optional("string", "Existing binding to change; omit to create."),
+                  "expected_version": optional("integer", "Current version of an existing binding. Use 0 to create."),
+                  **GRAPH_VERSIONS}, dag.pin_set),
             Tool("role_read", "Read current or historical personality or owner-profile state and its evidence.",
                  {"role": ROLE, "revision": optional("integer", "Optional historical revision.")}, graph.read_role),
             Tool("role_revise", "Revise personality or owner profile using its current base revision, a reason and any "

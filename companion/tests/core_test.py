@@ -73,6 +73,49 @@ def selection(view, first=None, last=None):
             "last": last or view["messages"][-1]["event_id"]}
 
 
+def versions(core, *nodes):
+    checked = [core.tool("memory_read", node_id=node) for node in dict.fromkeys(nodes)]
+    return dict(expected_graph_revision=checked[-1]["graph_revision"] if checked else core.tool("memory_search")["graph_revision"],
+                expected_nodes=[dict(node_id=row["node_id"], revision=row["head_revision"]) for row in checked])
+
+
+def edge(parent, child):
+    return dict(parent=parent, child=child)
+
+
+def link(core, parent, child):
+    return core.tool("memory_link", **edge(parent, child), **versions(core, parent, child))
+
+
+def new_nodes(core, *texts):
+    return [core.tool("memory_create", text=text)["node_id"] for text in texts]
+
+
+def bind(core, node_id, scope="global"):
+    return core.tool("pin_set", node_id=node_id, scope=scope, active=True, **versions(core, node_id))["binding"]
+
+
+def pin_version(pin):
+    return dict(binding_id=pin["id"], version=pin["version"])
+
+
+def disposition(pin, *destinations):
+    return dict(binding_id=pin["id"], destinations=list(destinations))
+
+
+def old_schema(conn, version):
+    conn.executescript("""
+        DROP TABLE graph_change;
+        DROP TABLE pin_revision;
+        DROP TABLE pin_binding;
+        DROP TABLE node_replacement;
+        ALTER TABLE node DROP COLUMN deleted;
+    """)
+    if version == 3:
+        conn.executescript("DROP TABLE session_recall; DROP TABLE session_projection; DROP TABLE internal_receipt;")
+    conn.execute(f"PRAGMA user_version={version}")
+
+
 class TestCore(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -156,13 +199,13 @@ class TestCore(unittest.TestCase):
             core.open()
             a, b, c, d = [core.tool("memory_create", text=f"Node {i}")["node_id"] for i in range(4)]
             for p, q in [(a, b), (a, c), (b, d), (c, d)]:
-                core.tool("memory_link", parent=p, child=q)
+                link(core, p, q)
             result = core.tool("memory_search", root=a, limit=2)
             following = core.tool("memory_search", cursor=result["next_cursor"], limit=2)
             self.assertCountEqual([row["id"] for row in result["matches"] + following["matches"]], [b, c, d])
             self.assertCountEqual([row["id"] for row in core.tool("memory_search", root=d, direction="up")["matches"]], [a, b, c])
             with self.assertRaisesRegex(ValueError, "cycle"):
-                core.tool("memory_link", parent=d, child=a)
+                link(core, d, a)
             role = core.tool("role_read", role="profile")
             with self.assertRaisesRegex(ValueError, "protected role"):
                 core.tool("memory_revise", node_id=role["node_id"], base_revision=1, text="Bypass")
@@ -230,8 +273,7 @@ class TestCore(unittest.TestCase):
             core.open()
             core.capture([entry(2, "Legacy original.")], 4)
         with closing(sqlite3.connect(self.db)) as conn, conn:
-            conn.executescript("DROP TABLE session_recall; DROP TABLE session_projection; "
-                               "DROP TABLE internal_receipt; PRAGMA user_version=3;")
+            old_schema(conn, 3)
         with CoreProcess(self.db) as core:
             core.ready()
             capture = core.call("memory.capture_state", owner=core.subject, conversation="chat")
@@ -272,6 +314,270 @@ class TestCore(unittest.TestCase):
                 self.assertEqual(core.process.stdout.readline(), "")
                 self.assertIn(expected, core.process.stderr.read())
             self.assertEqual(path.read_bytes(), before)
+
+    def test_bounded_exploration_long_chain_multiple_roots_and_cursor_replay(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            chain = new_nodes(core, *[f"Depth {i}" for i in range(135)], "Needle destination")
+            other, = new_nodes(core, "Second root")
+            edges = [edge(a, b) for a, b in zip(chain, chain[1:])]
+            for part in (edges[:120], edges[120:] + [edge(other, chain[80])]):
+                core.tool("memory_reconnect", remove=[], add=part,
+                          **versions(core, *(n for item in part for n in item.values())))
+            page = core.tool("memory_search", root=chain[0], query="Needle", limit=1)
+            self.assertEqual(page["matches"], [])
+            self.assertTrue(page["budget_exhausted"])
+            self.assertEqual(page["scanned"], 128)
+            cursor = page["next_cursor"]
+            repeated = core.tool("memory_search", cursor=cursor)
+            self.assertEqual(repeated, core.tool("memory_search", cursor=cursor))
+            all_ids = []
+            for _ in range(10):
+                all_ids += [item["id"] for item in page["matches"]]
+                if page["exhausted"]:
+                    break
+                self.assertIsNotNone(page["next_cursor"])
+                page = core.tool("memory_search", cursor=page["next_cursor"], limit=1)
+            self.assertTrue(page["exhausted"])
+            self.assertIsNone(page["next_cursor"])
+            self.assertEqual(all_ids, [chain[-1]])
+            visited = []
+            page = core.tool("memory_search", root=chain[-1], direction="up", limit=20)
+            while True:
+                visited += [item["id"] for item in page["matches"]]
+                if page["exhausted"]:
+                    break
+                page = core.tool("memory_search", cursor=page["next_cursor"], limit=20)
+            self.assertEqual(visited.count(chain[80]), 1)
+            self.assertCountEqual(visited, chain[:-1] + [other])
+            direct = core.tool("memory_read", node_id=chain[80])
+            self.assertCountEqual(direct["parents"], [chain[79], other])
+            self.assertEqual(direct["children"], [chain[81]])
+            page = core.tool("memory_search", root=chain[0], limit=1)
+            core.tool("memory_create", text="Changes the revision")
+            with self.assertRaisesRegex(ValueError, "cursor stale"):
+                core.tool("memory_search", cursor=page["next_cursor"])
+
+    def test_pin_lifecycle_and_soft_delete_preserve_edges_and_history(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            parent, node, child = new_nodes(core, "parent", "tombstone needle", "child")
+            link(core, parent, node)
+            link(core, node, child)
+            global_pin = bind(core, node)
+            scenario = bind(core, node, "contextual")
+            def flip(pin, active):
+                return core.tool("pin_set", node_id=node, scope=pin["scope"], active=active,
+                                 binding_id=pin["id"], expected_version=pin["version"],
+                                 **versions(core, node))["binding"]
+            self.assertEqual(flip(scenario, False)["version"], 2)
+            with self.assertRaisesRegex(ValueError, "binding stale"):
+                flip(scenario, True)
+            scenario = {**scenario, "version": 2}
+            self.assertEqual(flip(scenario, True)["version"], 3)
+            core.tool("memory_revise", node_id=node, base_revision=1, text="tombstone needle v2")
+            pins = core.tool("pin_read", node_id=node)
+            self.assertCountEqual([(p["scope"], p["active"], p["version"]) for p in pins["bindings"]],
+                                  [("global", 1, 1), ("contextual", 1, 3)])
+            self.assertEqual(core.tool("memory_read", node_id=node)["children"], [child])
+            params = dict(node_id=node, reason="Retire", expected_pins=[pin_version(global_pin),
+                          pin_version({**scenario, "version": 3})], **versions(core, node))
+            with self.assertRaisesRegex(ValueError, "explicit disposition"):
+                core.tool("memory_soft_delete", binding_moves=[disposition(global_pin)], **params)
+            self.assertFalse(core.tool("memory_read", node_id=node)["deleted"])
+            core.tool("memory_soft_delete", binding_moves=[disposition(global_pin),
+                      disposition(scenario)], **params)
+            old = core.tool("memory_read", node_id=node, revision=1)
+            self.assertTrue(old["deleted"])
+            self.assertEqual(old["head_revision"], 2)
+            self.assertEqual(old["parents"], [parent])
+            self.assertEqual(old["children"], [child])
+            self.assertEqual(old["text"], "tombstone needle")
+            self.assertEqual(core.tool("memory_search", query="tombstone needle")["matches"], [])
+            self.assertEqual(core.call("memory.suggest", owner=core.subject, conversation="chat",
+                                       turn=1, query="tombstone needle", exclude=[]), [])
+            self.assertFalse(any(pin["active"] for pin in core.tool("pin_read", node_id=node)["bindings"]))
+            self.assertFalse(core.tool("memory_read", node_id=child)["deleted"])
+            core.tool("memory_reconnect", remove=[edge(node, child)], add=[], **versions(core, node, child))
+            with self.assertRaisesRegex(ValueError, "soft-deleted"):
+                link(core, node, child)
+
+
+    def test_merge_rewires_and_coalesces_pins_without_losing_revisions(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            core.capture([entry(1, "Original source evidence.")], 2)
+            displayed = core.tool("original_read", event_id="chat-1")
+            evidence = [selection(displayed)]
+            source = core.tool("memory_create", text="Source", evidence=evidence)["node_id"]
+            owner, target, child = new_nodes(core, "Owner", "Survivor", "Child")
+            for parent, endpoint in [(owner, source), (owner, target), (source, target), (source, child)]:
+                link(core, parent, endpoint)
+            src_pin, dst_pin = bind(core, source), bind(core, target)
+            params = dict(target=target, sources=[{"node_id": source, "revision": 1}], text="Merged",
+                          reason="Keep the survivor", evidence=evidence,
+                          binding_moves=[disposition(src_pin, target)], **versions(core, target, source, owner, child))
+            with self.assertRaisesRegex(ValueError, "collision"):
+                core.tool("memory_merge", expected_pins=[pin_version(src_pin)], **params)
+            self.assertEqual(core.tool("memory_read", node_id=source)["children"], sorted([target, child]))
+            self.assertEqual(core.tool("memory_read", node_id=target)["head_revision"], 1)
+            result = core.tool("memory_merge", expected_pins=[pin_version(src_pin), pin_version(dst_pin)], **params)
+            self.assertEqual(result["target_revision"], 2)
+            tombstone = core.tool("memory_read", node_id=source, revision=1)
+            self.assertTrue(tombstone["deleted"])
+            self.assertEqual(tombstone["evidence"], [["chat-1"]])
+            self.assertEqual(tombstone["replacements"], [target])
+            self.assertEqual(tombstone["children"], [])
+            latest = core.tool("memory_read", node_id=target)
+            self.assertEqual(latest["related"], [{"node_id": source, "revision": 1}])
+            self.assertEqual(latest["parents"], [owner])
+            self.assertEqual(latest["children"], [child])
+            self.assertEqual(latest["bindings"], [dst_pin])
+            self.assertIn({"binding_id": src_pin["id"], "coalesced_into": dst_pin["id"]}, result["bindings"])
+
+    def test_merge_cycle_and_reconnect_check_the_final_graph(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            a, middle, b = new_nodes(core, "A", "Bridge", "B")
+            link(core, a, middle)
+            link(core, middle, b)
+            pin = bind(core, b)
+            state = versions(core, a, middle, b)
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                core.tool("memory_merge", target=a, sources=[{"node_id": b, "revision": 1}],
+                          text="Bad cycle", reason="Test", evidence=[], binding_moves=[disposition(pin, a)],
+                          expected_pins=[pin_version(pin)], **state)
+            read = core.tool("memory_read", node_id=b)
+            self.assertEqual(read["bindings"], [pin])
+            self.assertFalse(read["deleted"])
+            self.assertEqual(read["parents"], [middle])
+            self.assertEqual(read["graph_revision"], state["expected_graph_revision"])
+            core.tool("memory_reconnect", remove=[edge(middle, b)], add=[edge(b, a)], **state)
+            self.assertEqual(core.tool("memory_read", node_id=b)["children"], [a])
+            again = link(core, b, a)
+            self.assertFalse(again["inserted"])
+
+    def test_split_explicit_evidence_routes_and_binding_fanout(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            core.capture([entry(1, "First half"), entry(2, "Second half")], 3)
+            first = selection(core.tool("original_read", event_id="chat-1"))
+            second = selection(core.tool("original_read", event_id="chat-2"))
+            parent, source, child = new_nodes(core, "Ancestor", "Combined", "Descendant")
+            link(core, parent, source)
+            link(core, source, child)
+            pin = bind(core, source, "contextual")
+            parts = [
+                dict(key="one", text="First part", evidence=[first], related=[dict(node_id=source, revision=1)]),
+                dict(key="two", text="Second part", evidence=[second], related=[]),
+            ]
+            params = dict(source=source, parts=parts, keep_source=True, reason="Two independent entries",
+                          expected_pins=[pin_version(pin)], binding_moves=[disposition(pin, "source", "one", "two")],
+                          hub_children=["one", "two"], **versions(core, parent, source, child))
+            with self.assertRaisesRegex(ValueError, "explicit route"):
+                core.tool("memory_split", routes=[], **params)
+            core.tool("memory_split", routes=[dict(edge(parent, source), destinations=["source"]),
+                      dict(edge(source, child), destinations=["two"])], **params)
+            latest = core.tool("memory_read", node_id=source)
+            self.assertEqual(latest["bindings"], [pin])
+            self.assertEqual(len(latest["children"]), 2)
+            rows = [core.tool("memory_read", node_id=node_id) for node_id in latest["children"]]
+            self.assertCountEqual([row["evidence"] for row in rows], [[["chat-1"]], [["chat-2"]]])
+            self.assertTrue(all(row["bindings"][0]["scope"] == "contextual" for row in rows))
+            first_part = next(row for row in rows if row["text"] == "First part")
+            self.assertEqual(first_part["related"], [dict(node_id=source, revision=1)])
+            retiring, = new_nodes(core, "Retire on split")
+            old_pin = bind(core, retiring)
+            plan = dict(source=retiring, parts=parts, keep_source=False, routes=[], reason="Replace broad entry",
+                        expected_pins=[pin_version(old_pin)], **versions(core, retiring))
+            with self.assertRaisesRegex(ValueError, "missing split destination"):
+                core.tool("memory_split", binding_moves=[disposition(old_pin, "source")], **plan)
+            split = core.tool("memory_split", binding_moves=[disposition(old_pin, "one")], **plan)
+            old = core.tool("memory_read", node_id=retiring, revision=1)
+            self.assertTrue(old["deleted"])
+            self.assertCountEqual(old["replacements"], split["parts"].values())
+            self.assertEqual(core.tool("pin_read", node_id=split["parts"]["one"])["bindings"][0]["id"], old_pin["id"])
+
+
+    def test_protected_roles_and_concurrent_structure_and_pin_conflicts(self):
+        with CoreProcess(self.db) as a, CoreProcess(self.db) as b:
+            a.ready()
+            b.ready()
+            a.open()
+            b.open()
+            node, neighbor = new_nodes(a, "Ordinary node", "Neighbor")
+            role = a.tool("role_read", role="profile")["node_id"]
+            with self.assertRaisesRegex(ValueError, "protected role"):
+                bind(a, role)
+            protected = dict(expected_pins=[], binding_moves=[], **versions(a, role, node))
+            with self.assertRaisesRegex(ValueError, "protected role"):
+                a.tool("memory_merge", target=role, sources=[dict(node_id=node, revision=1)],
+                       text="Bad merge", reason="Test", evidence=[], **protected)
+            with self.assertRaisesRegex(ValueError, "protected role"):
+                a.tool("memory_soft_delete", node_id=role, reason="Test", **protected)
+            with self.assertRaisesRegex(ValueError, "protected role"):
+                a.tool("memory_split", source=role, keep_source=False, reason="Test", routes=[],
+                       parts=[dict(key=x, text=x, evidence=[], related=[]) for x in ("a", "b")], **protected)
+            pin = bind(a, node)
+            args = dict(node_id=node, scope="global", binding_id=pin["id"], expected_version=1,
+                        active=False, **versions(a, node))
+            def race(core):
+                try:
+                    return core.tool("pin_set", **args)
+                except ValueError as error:
+                    return str(error)
+            with ThreadPoolExecutor() as pool:
+                results = list(pool.map(race, [a, b]))
+            self.assertEqual(sum(isinstance(item, dict) for item in results), 1)
+            self.assertTrue(any(isinstance(item, str) and "graph changed" in item for item in results))
+            pins = a.tool("pin_read", node_id=node)
+            self.assertEqual(len(pins["recent_history"]), 2)
+            self.assertEqual(pins["bindings"][0]["version"], 2)
+            with self.assertRaisesRegex(ValueError, "binding stale"):
+                a.tool("pin_set", **{**args, **versions(a, node), "active": True})
+            stale = versions(a, node, neighbor)
+            a.tool("memory_revise", node_id=node, base_revision=1, text="New text")
+            current = versions(a, node, neighbor)
+            with self.assertRaisesRegex(ValueError, "node revision stale"):
+                a.tool("memory_link", parent=node, child=neighbor, expected_nodes=stale["expected_nodes"],
+                       expected_graph_revision=current["expected_graph_revision"])
+            self.assertEqual(a.tool("memory_read", node_id=node)["children"], [])
+            self.assertEqual(a.tool("role_read", role="profile")["revision"], 1)
+
+    def test_v4_migration_preserves_all_original_tables(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            event = entry(1, "Preserved evidence.")
+            core.call("memory.project_capture", owner=core.subject, conversation="chat", expected_seq=None,
+                      next_seq=2, turn=None, entries=[event], recalled=[dict(id="seen", revision=3)])
+            proof = core.tool("original_read", event_id="chat-1")
+            a = core.tool("memory_create", text="Preserved node", evidence=[selection(proof)])["node_id"]
+            b, = new_nodes(core, "Preserved edge")
+            link(core, a, b)
+        queries = ("owner", "dialogue", "node", "revision", "evidence", "edge", "role_binding",
+                   "session_snapshot", "graph_state", "capture_checkpoint", "session_projection",
+                   "session_recall", "internal_receipt")
+        def snapshot(conn):
+            return {table: conn.execute(f"SELECT {'id,head' if table == 'node' else '*'} "
+                                        f"FROM {table} ORDER BY rowid").fetchall() for table in queries}
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            old_schema(conn, 4)
+            conn.execute("INSERT INTO internal_receipt VALUES ('test','session-companion-internal-test','completed','done')")
+            previous = snapshot(conn)
+        with CoreProcess(self.db) as core:
+            core.ready()
+            self.assertEqual(core.tool("memory_read", node_id=a)["children"], [b])
+            self.assertEqual(core.tool("memory_read", node_id=a)["evidence"], [["chat-1"]])
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(snapshot(conn), previous)
+
 
 
 if __name__ == "__main__":

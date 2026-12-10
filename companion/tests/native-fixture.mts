@@ -34,6 +34,7 @@ export function apply(ctx: Context) {
         sessionId, label, profile: +profileAt, persona: system.includes("FIXTURE_PERSONA_V1"),
         snapshotCount: system.split("Companion session snapshot").length - 1,
         profileText: system.includes("Collects amber kites."), recallCount: recalls.length,
+        pinInSystem: ["DAG midpoint fixture", "DAG survivor only", "Fixture near"].some((s) => system.includes(s)),
         recalled: recalls.some((hint: string) => hint.includes("Collects amber kites.")),
         guidance: ["independent future retrieval", "complete relevant", "uncertain observation", "make no change"]
           .every((needle) => system.includes(needle)),
@@ -86,6 +87,102 @@ export function apply(ctx: Context) {
             profileRevision: updated.revision, profileEvidence: updated.evidence, base: updated.base_revision,
           });
           yield { type: "text-delta", index: 0, text: "ANSWER_TEST_BUILD" };
+        }
+
+      } else if (label === "TEST_DAG" || label === "TEST_MAINTAIN") {
+        const edge = (parent: string, child: string) => ({ parent, child });
+        const node = (id: string) => decoded(id).node_id;
+        const expected = (graph_revision: number, ...ids: string[]) => ({
+          expected_graph_revision: graph_revision, expected_nodes: ids.map((node_id) => ({ node_id, revision: 1 })),
+        });
+        const ordinary = () => [node("dag-a"), node("dag-b"), node("dag-c")] as const;
+        const scope = () => expected(decoded("dag-read").graph_revision, ...ordinary());
+        const dag = [
+          ["dag-a", "memory_create", () => ({ text: "DAG root fixture" })],
+          ["dag-b", "memory_create", () => ({ text: "DAG midpoint fixture" })],
+          ["dag-c", "memory_create", () => ({ text: "DAG bottom fixture" })],
+          ["dag-read", "memory_read", () => ({ node_id: ordinary()[0] })],
+          ["dag-join", "memory_reconnect", () => {
+            const [a, b, c] = ordinary();
+            return { ...scope(), remove: [], add: [edge(a, b), edge(b, c)] };
+          }],
+          ["dag-down", "memory_search", () => ({ root: ordinary()[0], limit: 1 })],
+          ["dag-next", "memory_search", () => ({ cursor: decoded("dag-down").next_cursor })],
+          ["dag-up", "memory_search", () => ({ root: ordinary()[2], direction: "up" })],
+          ["dag-stale", "memory_link", () => ({ ...scope(), ...edge(ordinary()[2], ordinary()[0]) })],
+          ["dag-middle", "memory_read", () => ({ node_id: ordinary()[1] })],
+          ["dag-cycle", "memory_link", () => ({
+            ...expected(decoded("dag-middle").graph_revision, ordinary()[0], ordinary()[2]),
+            ...edge(ordinary()[2], ordinary()[0]),
+          })],
+          ["dag-role", "role_read", () => ({ role: "profile" })],
+          ["dag-protected", "pin_set", () => ({
+            expected_graph_revision: decoded("dag-middle").graph_revision,
+            expected_nodes: [{ node_id: node("dag-role"), revision: decoded("dag-role").revision }],
+            node_id: node("dag-role"), scope: "global", active: true,
+          })],
+          ["dag-pin", "pin_set", () => ({
+            ...expected(decoded("dag-middle").graph_revision, ordinary()[1]),
+            node_id: ordinary()[1], scope: "global", active: true,
+          })],
+          ["dag-pin-conflict", "pin_set", () => ({
+            ...expected(decoded("dag-pin").graph_revision, ordinary()[1]),
+            node_id: ordinary()[1], scope: "global", active: true,
+          })],
+          ["dag-pins", "pin_read", () => ({ node_id: ordinary()[1] })],
+        ] as const;
+        const maintain = [
+          ["dag-merge", "memory_merge", () => {
+            const [a, b, c] = ordinary();
+            const pin = decoded("dag-pins").bindings[0];
+            return {
+              ...expected(decoded("dag-pins").graph_revision, a, b, c),
+              target: c, sources: [{ node_id: b, revision: 1 }], text: "DAG survivor only", reason: "Fixture merge",
+              evidence: [], expected_pins: [{ binding_id: pin.id, version: pin.version }],
+              binding_moves: [{ binding_id: pin.id, destinations: [c] }],
+            };
+          }],
+          ["dag-survivor", "memory_read", () => ({ node_id: ordinary()[2] })],
+          ["dag-split", "memory_split", () => {
+            const [a, , c] = ordinary();
+            const survivor = decoded("dag-survivor");
+            const pin = survivor.bindings[0];
+            return {
+              expected_graph_revision: survivor.graph_revision,
+              expected_nodes: [{ node_id: a, revision: 1 }, { node_id: c, revision: 2 }],
+              source: c, keep_source: true, reason: "Fixture split",
+              parts: ["near", "side"].map((key) => ({ key, text: "Fixture " + key, evidence: [], related: [] })),
+              routes: [{ parent: a, child: c, destinations: ["source"] }], hub_children: ["near", "side"],
+              expected_pins: [{ binding_id: pin.id, version: pin.version }],
+              binding_moves: [{ binding_id: pin.id, destinations: ["source", "near"] }],
+            };
+          }],
+          ["dag-delete", "memory_soft_delete", () => {
+            const split = decoded("dag-split");
+            return { ...expected(split.graph_revision, split.parts.side), node_id: split.parts.side,
+              reason: "Fixture retire", expected_pins: [], binding_moves: [] };
+          }],
+          ["dag-tombstone", "memory_read", () => ({ node_id: decoded("dag-split").parts.side, revision: 1 })],
+        ] as const;
+        const sequence = label === "TEST_DAG" ? dag : maintain;
+        const next = sequence.find(([id]) => !result(id));
+        if (next) yield tool(next[0], next[1], next[2]());
+        else {
+          if (label === "TEST_DAG") {
+            const error = (id: string) => text(result(id));
+            send("dag-verified", {
+              sessionId, nodes: ordinary(), page: decoded("dag-down"), next: decoded("dag-next"),
+              up: decoded("dag-up"), middle: decoded("dag-middle"), pins: decoded("dag-pins"),
+              stale: error("dag-stale"), cycle: error("dag-cycle"),
+              protected: error("dag-protected"), binding: error("dag-pin-conflict"),
+            });
+          } else {
+            send("structure-verified", {
+              sessionId, merge: decoded("dag-merge"), split: decoded("dag-split"),
+              tombstone: decoded("dag-tombstone"),
+            });
+          }
+          yield { type: "text-delta", index: 0, text: "ANSWER_" + label };
         }
       } else if (label === "TEST_UNKNOWN" && !result("unknown-owner")) {
         yield tool("unknown-owner", "original_search", { query: "amber kites" });
