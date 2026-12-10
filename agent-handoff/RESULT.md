@@ -233,3 +233,55 @@ node tests/verify-native.mjs
 - **固定快照与预算。** 大画像、绑定与长原话的入模预算可能截断。读工具显式分页并支持继续查，已持久原话和冻结证据长期可读；会话初始化若超预算应明示处理，不能把剪裁视图当全量。精确是否需在压缩边界重新提供原角色快照，等 Host 观测后选择。
 - **阶段接缝。** Phase 2 先建立绑定数据/交易，Phase 5 才对新会话生效；Phase 3 先完成批次和受控提醒候选，Phase 5 才启用宿主调度与内部白名单。两处顺序澄清让原验收能成立，无需更改认知分类或增设运行引擎。
 - **请确认 Phase 1 的上述范围。** 默认建议用户提供初始人格，未提供画像时初始化为空，用户也可提供画像起稿。首个隔离 Host 使用合成初始文本。正式在桌面窗口或真实模型上验证的账号/环境与成本许可，在相关阶段确认。工具命名、分页大小、FTS 或向量、UI 隐藏内部诊断会话的扩展由后续实测确定。
+
+---
+
+## REFACTOR-008 · Phase 1 交付
+
+Task ID: REFACTOR-008 · Phase 1  
+Status: COMPLETED · AWAITING REVIEW
+
+### 1. 版本与交付范围
+
+- 从远程审定提交 `a48c595c8d9eaba99c01aec799b0c736103f6f5c` 创建隔离分支 `refactor-008-phase1`，进场文件树 `2e1a6859514dc837e712f0c8f40078d87afa2592`。本地工作树为 `.codex/worktrees/refactor-008-phase1/dsh-qqbot`，本地提交 `7ee43219ae98791ecd88ca0e0d0ef31b2ae75a0a`，远程审查提交 `1a16cf599647fe3491c3d5b5ae9a6c537a76d411`，共同父提交为审定基线、文件树为 `6f6cb7d5d382c9f7ce3823e6aa4292f18d4fccbc`。直推连接超时后通过 GitHub 对象接口发布，已逐项核对文件哈希及整棵文件树，因此本地与远程提交 SHA 不同。 [代码比较](https://github.com/meijn572/dsh-qqbot/compare/a48c595c8d9eaba99c01aec799b0c736103f6f5c...1a16cf599647fe3491c3d5b5ae9a6c537a76d411)
+- 本机安装包清单确认 Desktop、Desktop runtime 和 agent 均为 `0.2.1-rc.3`，对应原生审查提交 `1f81c047fc48fa190a683e469daa699857e9afe8`。执行版本为 Node `22.14.0`、Python `3.14.5`、SQLite `3.50.4`。所有数据、提示、身份及模型均为隔离夹具。旧生产库、开发分支和正式 Host 只作为版本参照。
+
+| 变更 | 实现与计划差异 |
+| --- | --- |
+| Core / SQLite | `store.py` 新建 SQLite v3，`domains.py` 实现原话捕获与浏览，`cognition.py` 实现索引、DAG 和角色修订，`main.py` 与 `execution.py` 描述对应工具及可信调用信封。实作用新库，显式拒绝 v1/v2 或外来数据库，避免静默升级原来目录。初始人格显式供给，画像起稿可空。旧自动短笔记实现退出，现有测试额外模块仍验证通用执行能力。 |
+| Adapter | `dialogue.mts` 从原生日志按来源选取真实用户与完成回复，使用 flush / 事务确认并补扫。 `index.mts` 完成前台工具、每会话固定快照及新用户回合的少量索引召回，`core-process.mts` 握手升级到 v3。已登记公开 followup 可以向用户表达，纯合成回合的助手文本也排除在正式原话之外。 |
+| 启动和验证 | `host.mjs` 与 `prepare-desktop.mjs` 接入隔离 owner profile 和初始画像。更新 `README.md`、`core_test.py`、`inspect_db.py`、`native-fixture.mts`、`verify-native.mjs`，共 16 个文件，包含新增 `cognition.py` 和移除旧 `review.py`。 |
+
+### 2. 数据、权限及工具
+
+- **原话与浏览。** 记录保留会话、事件 ID、角色、原生时间、源顺序/位置、全文与附件引用。相同 ID 的不可变字段精确匹配后幂等，任一内容或来源变化拒绝整笔。按授权域查全库，支持会话和时间过滤、稳定分页以及完整片段和相邻上下文。新用户回合自动召回走索引，允许零条并按已呈现的节点 revision 避免重复；旧 `Memory.recall` 的近期混排和四条摘录限制未进入新路径。 [companion/core/domains.py:101](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/core/domains.py#L101) · [companion/core/domains.py:120](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/core/domains.py#L120) · [companion/adapter/index.mts:134](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/adapter/index.mts#L134)
+- **证据与历史。** `original_read` 返回完整消息、读视图凭据和可继续读取的方向。凭据在当前 session/turn 内使用，模型以可见首尾位置选择完整片段，Core 保存有序成员。后到消息不会改写旧引用；超长片段可分多次读取。正式证据首版须经显式读取，所以刚发生的对话可能需要读第二次。后续可把已经可信呈现的原生片段接到同一凭据契约。 [companion/core/domains.py:165](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/core/domains.py#L165) · [companion/core/domains.py:193](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/core/domains.py#L193)
+- **节点、画像与授权。** 普通索引和受保护角色共用节点历史。DAG 边有环检测、有界去重导航及失效分页提示，历史正文及引文可读。角色写要求 base revision、理由、可选证据和相关节点 revision；回滚另建 revision。旧会话保留稳定快照，当前修订通过工具回执返回，新会话原子读取最新人格和画像。可信 owner 信息来自专用本机 profile 的 Adapter 会话映射，RPC ID 只标识来源。Core 核验调用者和原始视图，工具写入只在可信的实际用户回合。记忆和角色文字不产生外部权限。 [companion/core/cognition.py:101](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/core/cognition.py#L101) · [companion/core/cognition.py:147](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/core/cognition.py#L147) · [companion/adapter/index.mts:91](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/adapter/index.mts#L91) · [companion/adapter/index.mts:198](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/adapter/index.mts#L198)
+- **模型使用说明和工具形态。** 基础索引规则随会话快照实际入模，明确未来回查价值、优先已有入口、保留完整相关交流、保留有潜力的未成熟观察，以及可暂缓或零修改。工具分成独立原话搜索/读取、索引搜索/读取/新建/修订/连边，以及单独的角色读取/修订/回滚。常规读取只填 ID，建索引只需正文和可选证据，避免强制通过万能操作对象。事务和权限仍由 Core 处理。 [companion/core/main.py:39](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/core/main.py#L39) · [companion/core/main.py:70](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/core/main.py#L70) · [companion/tests/native-fixture.mts:41](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/native-fixture.mts#L41)
+
+### 3. 验收与复查
+
+在隔离工作树的仓库根目录：
+
+```powershell
+python -B companion/tests/core_test.py -v
+$env:COMPANION_TEST_DSH = 'D:/ds_harness'
+$env:COMPANION_TEST_PYTHON = 'D:/python/python.exe'
+node companion/tests/verify-native.mjs
+```
+
+| 验收项 | 状态与证据 |
+| --- | --- |
+| 1. 空索引库跨时间发现旧原话 | **通过。** Core 以 151 条原话验证精确命中旧窗口以外原文、会话/时间过滤、长文本完整读取、搜查快照分页和晚到。 [companion/tests/core_test.py:79](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/core_test.py#L79) |
+| 2. 多轮查回并建立有证据索引 | **通过。** Web Host 确定性模型调用七个工具：`original_search → original_read → memory_search → memory_create → memory_read → role_read → role_revise`。搜索以 `{query: "amber kites", limit: 6}` 找旧消息，`original_read` 用 `{event_id, after: 1}` 读取问答，两个端点与真实原生坐标一致。Core 单测把迟到的中间消息插在读取与提交间，索引历史只保留原成员。 [companion/tests/native-fixture.mts:62](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/native-fixture.mts#L62) · [companion/tests/verify-native.mjs:123](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/verify-native.mjs#L123) · [companion/tests/core_test.py:118](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/core_test.py#L118) |
+| 3. 有证据修订画像，历史保留 | **通过。** Host 工具回执为 base 1、revision 2，索引证据与画像都指同两条原话，数据库共有四条引用行。Core 验证历史 revision、回滚追加版本、不同 Core 连接用同一 base 只能一方通过。 [companion/tests/verify-native.mjs:140](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/verify-native.mjs#L140) · [companion/tests/core_test.py:170](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/core_test.py#L170) |
+| 4. 新旧会话固定快照 | **通过。** Host 检查实际模型请求，原会话修订后的各步仍只收到 revision 1 的同一份快照，新会话收到 revision 2 且仅一份。真正重开同一逻辑会话仍读旧快照，新会话保持新版本。初始召回只投放一次同 revision 索引提示。 [companion/tests/verify-native.mjs:148](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/verify-native.mjs#L148) · [companion/tests/verify-native.mjs:181](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/verify-native.mjs#L181) |
+| 5. 合成、内部、取消与主人域 | **通过。** Web Host 保留真实的取消输入，排除中断助手片段、推理、合成索引提示。模拟 Core 缺失一条用户及一条已完成助手原话和确认点，原生 Host 重新载入时补回来源和正文。未授权 profile 无快照、原话和工具权限。Desktop Host IPC 核对了附件引用、内部工具拒绝与内部回执，纯合成 followup 输出未进入原话。 [companion/tests/verify-native.mjs:165](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/verify-native.mjs#L165) · [companion/tests/verify-native.mjs:181](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/verify-native.mjs#L181) · [companion/tests/verify-native.mjs:213](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/verify-native.mjs#L213) · [companion/tests/verify-native.mjs:224](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/verify-native.mjs#L224) |
+| 6. Core/Host 实际运行及说明入模 | **通过。** 最终 Core `Ran 6 tests … OK`，Host 输出 4 个通过用例（闭环、持久恢复、拒绝无权会话、Desktop Host IPC）。实际 system / tool 调用由夹具断言，包括索引准则、完整交换、弱信号和允许零修改。原生附件测试在 Windows 执行环境允许硬链接时运行通过。环境禁止硬链接时仅附件的宿主持久化可能报 `ATTACHMENT_WRITE_FAILED`。 [companion/tests/native-fixture.mts:30](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/native-fixture.mts#L30) · [companion/tests/verify-native.mjs:234](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/tests/verify-native.mjs#L234) |
+| 7. 补充要求和真实能力边界 | **工程验收通过，真实模型语义质量未验证。** 显式读路径和工具调用理由见上。没有运行 Electron GUI 或使用真实模型额度，无法从 Host 结果判断真实用户是否看到回复、语义质量或桌面压缩后的初始化行为。 |
+
+### 4. 恢复、后续验收与停止点
+
+- DB v3 仅在隔离测试目录创建，测试脚本正常结束后自行清理临时库。需要复查时重跑夹具；手工检查保留库用 `python -B companion/tests/inspect_db.py <隔离库>`。退出隔离 Host 后切回父提交与独立的原版本测试数据目录即可回滚。v3 与旧 schema 各自保留，已提交的原话、revision 和取证结果无需为了回退覆盖原库。 [companion/README.md](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/README.md)
+- 已验证普通会话 restart/resume。原生 fork 继承前缀过滤已接入，未进行完整 fork 与压缩组合实测。回放依赖 Host 的持久日志，若宿主没有留下持久记录，Core 无法事后重建。判定可信主人依赖受控单用户 profile；面向其他接入面的账户级认证未纳入这一阶段。
+- Phase 2 适合从多父路径和稳定引用出发，继续补原子合并、拆分、删除、重连及持续绑定交易。后台提醒、例行整理游标、内部写工具白名单和真实模型行为验证留给后续阶段。本轮到此等待审查。
