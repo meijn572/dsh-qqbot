@@ -505,3 +505,45 @@ SQLite v7 在 `review_batch` 增加不可为空的整数 `snapshot_through`，�
 - Python 对 Core 和测试源文件执行 `compile`。Node 执行 `node --experimental-strip-types --check companion/tests/native-fixture.mts` 与 `node --check companion/tests/verify-native.mjs`。`git diff --check` 和 `git diff --cached --check` 均通过，弃用 Session 历史 API `snapshotEvents|eventAt|ownEvents` 扫描零命中。环境为 Windows、Python 3.14.5、SQLite 3.50.4、Node 22.14.0 及 DSH Desktop 0.2.1-rc.3。
 
 快照与结算由隔离 Core 请求验证。Host 采用确定性夹具验证既有路径。真实 DSH 后台运行、模型入模、Electron 窗口及 QQ 未实测。等待独立复审。
+
+---
+
+## REFACTOR-008 · Phase 4 交付
+
+Task ID: REFACTOR-008 · Phase 4 Task 0  
+Status: COMPLETED · AWAITING REVIEW
+
+### 分支与迁移
+
+从 `0fdcc29f69ce064bbccf8ec27ee4a70d6129dcc2` 建立隔离工作树。交付分支 `refactor-008-phase4` 的提交为 `d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c`，文件树为 `f44b457ca9554f037a7cbc0fe47b5eaecf07c3c5`。已校验远程分支指向该提交。 [提交](https://github.com/meijn572/dsh-qqbot/commit/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c)
+
+SQLite v8 新增 `exploration_entry`、`exploration_run`、`exploration_delivery`、`exploration_operation`，并为 `review_operation` 添加可空的 `reserved_entry_id`。新库直接初始化为 v8。v7 与 v3–v6 均可按原版本链事务升级，原话、DAG、角色、批次、尝试、交付、暂存和回执继续可用。改动件为 `companion/README.md`、`core/{cognition,domains,entries,exploration,main,planned_execution,review,store}.py`、`tests/{core_test.py,inspect_db.py,verify-native.mjs}`。 [Schema](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/store.py#L130)
+
+### 入口及长期回顾契约
+
+- 入口只保存 ID、自然语言内容、open/closed、创建/更新时间、最近一次成功审视时间及 version。正式认知仍由 DAG 承载。内容可记疑问、反例和下一方向，关闭可保留不确定性，也能重新开放。列表默认 open，支持 closed/all，按创建顺序分页，游标排除首查后创建的条目，状态筛选使用每页当时的已提交值。 [入口 API](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/entries.py#L21)
+- `review.describe` 与 `exploration.describe` 在私有执行信封内提供工具描述。两类执行都可读或暂存入口创建、修改、关闭和重开。新入口返回预留 ID，结算前仅用于同一计划引用。修改需要预期版本。标记审视还需要同一执行中对该版本的完整 `entry_read` 凭据，并显式暂存 `entry_mark_reviewed`。读取、预览、确定方向和中断均不会设置时间。审视与修改同一版本时，先暂存审视，再按预计版本顺序修改。 [操作说明](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/README.md#L65)
+- `exploration.start` 绑定可信 owner、独立 Session 和宿主 run，内部持久 ID 用于后续私有信封。创建时冻结摄取高水位及图 revision。搜索续页、分片原话和已确认材料的证据范围使用同一快照。模型可浏览一个、多个或零个入口，选择任意已提交 DAG、角色或原话方向。长期执行没有固定成员及覆盖义务，独立于 Phase 3 的批次和游标。 [执行身份与快照](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/exploration.py#L11)
+- 两条路径共用材料交付、证据冻结、顺序暂存及终局应用。执行确认后由可信最终成功触发事务。入口版本、节点 head、绑定版本及图校验与入口、DAG 变更和回执原子提交。长期回顾即使零修改也检查基准图 revision。前台图变更导致旧计划冲突，入口并发修改报告当前版本。取消、失败、超时或显式废弃使暂存失效，既成回执可查询和幂等重放。重启后未知终局仍需宿主判断，机器回执不含独立总结正文。 [事务与回执](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/planned_execution.py#L221)
+
+### 验收
+
+| 任务验收项 | 结果 |
+| --- | --- |
+| 1–4 入口数据和生命周期 | 通过。实际创建、读取、分页、编辑、关闭与重开，核对 ID、版本、时间、open/closed/all 范围和精简表结构。并发版本冲突报告当前版本，保留已提交更新。 |
+| 5–6 审视记录和方向 | 通过。单纯预览、读取、中断及失败不更新审视时间。成功才写入时间，零入口也可开始。一次尝试可独立审视两个入口。 |
+| 7–9 Phase 3 集成 | 通过。批次中入口新增、更新、关闭与 DAG/画像操作一起提交。刻意在已写入入口及节点后制造环，核对整笔回滚、cursor 不推进。零修改路径与入口请求重放通过。 |
+| 10–13 长期身份、快照与探索 | 通过。前台工具和错误身份拒绝，私有执行可分页、读节点历史及角色。旧运行过滤迟到原话，下一 run 与普通会话可读取新捕获。预览、快照外原话及跨 run 凭据均无法作为证据。 |
+| 14–16 结算与并发 | 通过。暂存状态对另一连接不可见，合成终局可原子提交混合变更。实际制造图冲突、入口版本冲突及图内成环，核对节点、原边、入口与回执。零修改、仅审视、未定结论时关闭与重新开启均通过。 |
+| 17–18 恢复与两类范围 | 通过。失败、取消、超时、重启、显式废弃、忽略首次成功响应、重复和迟到终局、提交后取消均按持久状态处理。长期执行无批次或 cursor 写入。Phase 3 固定批次及快照重试回归继续通过。 |
+| 19–20 迁移及回归 | 通过。实测全新 v8、v7 和 v3–v6 顺序升级，完整 v7 表行对比，陌生数据库拒绝且原内容保留。 |
+
+- `python -B companion/tests/core_test.py -v` 共 **34 项通过**，含 28 项既有回归和 6 项新增综合测试。测试经私有 Core JSON-lines 信封调用并查询 SQLite 持久状态。 [Core 测试](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/tests/core_test.py#L1285)
+- 设置 `COMPANION_TEST_DSH=D:/ds_harness` 与 `COMPANION_TEST_PYTHON=D:/python/python.exe`，运行 `node companion/tests/verify-native.mjs`。**6 个隔离 Host 场景通过**，包括前台记忆、内部守卫和 Desktop Host IPC。夹具库中探索入口和长期 run 表为空，确认既有宿主没有启动新路径。 [Host 回归](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/tests/verify-native.mjs)
+- Python 对 Core 和测试目录所有 `.py` 执行 `compile`。Node 执行 `node --experimental-strip-types --check companion/tests/native-fixture.mts` 与 `node --check companion/tests/verify-native.mjs`。`git diff --check` 与 `git diff --cached --check` 通过，弃用 DSH Session 历史 API 扫描零命中。环境为 Windows、DSH Desktop 0.2.1-rc.3、Python 3.14.5、SQLite 3.50.4 与 Node 22.14.0。
+
+### 回滚与验证边界
+
+隔离工作树保留由实际 v7 基线生成的合成库 `companion/.state/phase4-v7-baseline.sqlite3`，SHA-256 为 `310db52b22c67e915f80c55605dce7074ea5f964fc16a0fd65beaad36104353b`。副本实际升级至 v8，旧回执可查询、冻结证据可随原 ready 计划继续结算，SQLite 完整性及外键检查通过。回滚先停止隔离 Host，再切回 Phase 3 Patch 1 并使用 v7 备份的副本，v8 库另存供核验。
+
+长期回顾由受信合成宿主终局驱动。真实 DSH 独立 Session、模型入模和裁剪、终局/取消/flush 映射、后台调度和结果投递留待 Phase 5 验证。Electron 窗口和 QQ 本轮未实测。等待独立复审。
