@@ -67,7 +67,8 @@ class Review:
     def _batch(self, batch):
         count = self._one("SELECT count(*) FROM review_member WHERE batch_id=?", batch["id"])[0]
         return {"batch_id": batch["id"], "start_after": batch["start_after"], "end_at": batch["end_at"],
-                "member_count": count, "completed": bool(batch["completed"])}
+                "snapshot_through": batch["snapshot_through"], "member_count": count,
+                "completed": bool(batch["completed"])}
 
     def candidate(self, owner):
         self._owner(owner)
@@ -94,8 +95,8 @@ class Review:
             if not rows:
                 return None
             batch_id = uuid4().hex
-            self.db.execute("INSERT INTO review_batch (id,start_after,end_at) VALUES (?,?,?)",
-                            (batch_id, cursor, rows[-1][0]))
+            self.db.execute("""INSERT INTO review_batch (id,start_after,end_at,snapshot_through)
+                SELECT ?,?,?,max(row_id) FROM dialogue""", (batch_id, cursor, rows[-1][0]))
             self.db.executemany("INSERT INTO review_member VALUES (?,?,?)",
                                 ((batch_id, pos, row[0]) for pos, row in enumerate(rows)))
             return self._batch(self._one("SELECT * FROM review_batch WHERE id=?", batch_id))
@@ -135,7 +136,8 @@ class Review:
         for key in keys:
             required_text(context[key], key, 200)
         self._owner(context["owner"])
-        row = self._one("SELECT * FROM review_attempt WHERE id=?", context["attempt_id"])
+        row = self._one("""SELECT a.*,b.snapshot_through FROM review_attempt a
+            JOIN review_batch b ON b.id=a.batch_id WHERE a.id=?""", context["attempt_id"])
         if not row or any(context[key] != row[key] for key in keys - {"attempt_id"}):
             raise ValueError("review attempt identity mismatch")
         if states is not None and row["state"] not in states:
@@ -146,7 +148,7 @@ class Review:
         return self._attempt_result(self._attempt(context))
 
     def _caller(self, row):
-        return Caller(row["session_id"], 0, row["id"])
+        return Caller(row["session_id"], 0, review_attempt=row["id"], snapshot_through=row["snapshot_through"])
 
     def page(self, context, offset=0, limit=8):
         attempt = self._attempt(context, IN_FLIGHT)
@@ -167,9 +169,10 @@ class Review:
         integer(offset, "material offset")
         with write_transaction(self.db):
             attempt = self._attempt(context, IN_FLIGHT)
-            row = self._one("SELECT * FROM dialogue WHERE event_id=?", event_id)
+            row = self._one("SELECT * FROM dialogue WHERE event_id=? AND row_id<=?",
+                            event_id, attempt["snapshot_through"])
             if row is None:
-                raise ValueError("unknown original event")
+                raise ValueError("unknown original event in this review snapshot")
             key = (attempt["id"], row["row_id"], offset)
             delivery = self._one("SELECT * FROM review_delivery WHERE attempt_id=? AND row_id=? AND offset=?", *key)
             if delivery is None and offset:
@@ -216,23 +219,23 @@ class Review:
 
     def _require_delivered(self, attempt, event_id):
         if not self._one("""
-            SELECT 1 FROM dialogue o JOIN review_delivery d USING(row_id) WHERE o.event_id=?
+            SELECT 1 FROM dialogue o JOIN review_delivery d USING(row_id) WHERE o.event_id=? AND o.row_id<=?
                 AND d.attempt_id=? AND d.acknowledged=1 AND d.complete=1
-        """, event_id, attempt["id"]):
+        """, event_id, attempt["snapshot_through"], attempt["id"]):
             raise ValueError("evidence requires completely acknowledged original material")
 
     def evidence_view(self, context, first, last):
         attempt = self._attempt(context, IN_FLIGHT)
-        fields = "conversation,source_seq,source_index"
-        endpoints = [self._one(f"SELECT {fields} FROM dialogue WHERE event_id=?",
-                               required_text(key, "event ID", 400)) for key in (first, last)]
+        fence = attempt["snapshot_through"]
+        endpoints = [self._one("SELECT conversation,source_seq,source_index FROM dialogue WHERE event_id=? AND row_id<=?",
+                               required_text(key, "event ID", 400), fence) for key in (first, last)]
         left, right = endpoints
         if not left or not right or left[0] != right[0] or tuple(left)[1:] > tuple(right)[1:]:
-            raise ValueError("evidence endpoints must be ordered in one conversation")
+            raise ValueError("evidence endpoints must be ordered in one conversation within this review snapshot")
         rows = self.db.execute("""
-            SELECT event_id FROM dialogue WHERE conversation=? AND (source_seq,source_index)>=(?,?)
+            SELECT event_id FROM dialogue WHERE conversation=? AND row_id<=? AND (source_seq,source_index)>=(?,?)
                 AND (source_seq,source_index)<=(?,?) ORDER BY source_seq,source_index LIMIT 42
-        """, (*tuple(left), *tuple(right)[1:])).fetchall()
+        """, (left["conversation"], fence, *tuple(left)[1:], *tuple(right)[1:])).fetchall()
         if len(rows) > 41:
             raise ValueError("evidence view has more than 41 members; split the range")
         members = tuple(row[0] for row in rows)

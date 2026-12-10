@@ -41,13 +41,17 @@ Start-Process 'D:/ds_harness/DeepSeek Harness.exe'
 
 一期一个主人记忆域，共享单一整理游标。v6 从游标 0 开始，既有原话也可进入整理。原话捕获 checkpoint、证据引用和整理游标分别保存。迁移将 SQLite 的 `dialogue.row_id` 加强为稳定、正值、严格递增的追加序，禁止更新、删除和替换既有原话。源时间及原会话顺序保留。前台记忆工具仍即时提交。
 
+批次成员和材料快照有各自的范围。成员是整理游标之后的有界连续前缀，完整交付并结算后，游标推进至该前缀的末尾。SQLite v7 在 `review.prepare` 的同一写事务内，把全局最大摄取 `dialogue.row_id` 保存为批次不可变的 `snapshot_through`。整理尝试的原话搜索及续页、材料读取、证据区间都使用这一上限，重试仍用同一快照。可以扩读准备时已存在的批次外原话并引用它们，覆盖要求与游标按原成员计算。后来摄取的原话进入后续快照，即使其源时间更早。普通会话仍可检索最新捕获。整理走 `review.material` 和 `review.evidence_view`，`review.tool` 不开放前台的 `original_read`。
+
+v6→v7 事务迁移时，为已有批次用迁移时的最大摄取序号统一回填一次。该边界代表迁移时可见材料，早于迁移的批次建立时快照无法追溯。原有成员、尝试、交付、暂存和回执保留。迁移后准备的新批次采用各自建立时的边界。
+
 | 私有 Core 方法 | 契约 |
 | --- | --- |
 | `review.candidate(owner)`、`review.prepare(owner, limit=32)` | 前者只读，返回 `empty`、`new_material`、`prepared`、`in_flight` 或 `retry`。后者冻结游标后的最多 32 个有序成员，空范围返回 null，重复 prepare 复用待结算批次。可手工查询候选。 |
 | `review.start(owner, batch_id, session_id, run_id)` | 为待结算批次绑定私有宿主提供的独立 session、run 和 owner。返回含 attempt ID 的 `context` 及基准图 revision。每批最多一个在途尝试，重放同一 run 返回原状态。后续方法将 `context` 置于宿主信封中。 |
 | `review.page(context, offset=0, limit=8)` | 按冻结位置分页，返回原话预览和来源。预览不计入交付。 |
 | `review.material(context, event_id, offset=0)`、`review.acknowledge(context, delivery_id, sha256)` | 材料读取返回 `delivery_id` 和原样 `payload` 字符串。宿主对收到的完整字符串取 UTF-8 SHA-256 并确认。解析 payload 后按 `next_offset` 读取，将 `fragment` 依序拼接并解析为含完整正文、附件引用及来源的原话对象。偏移以 Unicode 字符计，请沿用响应给出的数值。每片最多 8192 字符，最后一片确认后才完成这一成员的交付。可扩读历史，覆盖仍按冻结成员计。 |
-| `review.evidence_view(context, first, last)` | 为已完整确认的同会话连续原话签发视图，最多 41 条。暂存时按现有 evidence 参数冻结有序成员，结算时重新校验。 |
+| `review.evidence_view(context, first, last)` | 为快照内已完整确认的同会话连续原话签发视图，最多 41 条。暂存时按现有 evidence 参数冻结有序成员，结算时重新校验。 |
 | `review.tool(context, name, arguments, call_id)` | 读取已提交状态。写入使用原有工具名和参数，返回 `staged` 及顺序，最多 24 次写操作，每项请求参数最多 256 KiB。同一 call ID 相同参数可重放。 |
 | `review.confirm(context, expected_operations)` | 所有冻结成员完成交付、暂存数一致后进入 `ready`。支持零修改，确认后冻结计划。 |
 | `review.finish(context, terminal_id, outcome)`、`review.cancel(context, terminal_id)`、`review.status(context)` | 私有宿主提供最终成功、失败、取消、暂缓、超时或废弃。成功且已确认时在一个事务内应用计划、保存回执并推进游标。提交前取消丢弃计划，提交后取消可读取原成功回执。相同终局可重放，其他终局报冲突。重启后由宿主查询确凿终局，未知终局可用 `abandoned` 废弃并新开尝试。 |
@@ -56,7 +60,7 @@ Start-Process 'D:/ds_harness/DeepSeek Harness.exe'
 
 材料确认由可信私有调用方提交，Core 能校验返回内容和确认凭据。实际 DSH 入模、裁剪、原生终局与取消/flush、后台工具注册和输出路由由后续宿主接缝验证。当前候选接口供手工调用，现有 DSH 回归覆盖前台、内部工具守卫和既有输出隔离。宿主向 Core 下发请求时应从运行时获得 owner、session、run 和启停事件；这些字段不暴露为普通工具参数。
 
-隔离回滚先停止 Host，再切换至 Phase 2 Patch 1 基线并使用迁移前 v5 库的副本。升级后的 v6 单独保存用于核验。Git 不包含本地 `.state/` 数据库。
+隔离回滚先停止 Host。回滚本补丁时切换至 Phase 3 的 v6 基线，使用迁移前 v6 库的副本。回滚整个 Phase 3 时切换至 Phase 2 Patch 1 并使用对应的 v5 副本。升级库可单独留存用于核验。Git 不包含本地 `.state/` 数据库。
 
 ## 原话、上下文和执行
 

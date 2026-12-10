@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 
 APPLICATION_ID = 0x434F4D50
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 SESSION_PROJECTIONS = """
@@ -141,6 +141,20 @@ def add_review_schema(conn):
         BEGIN SELECT RAISE(ABORT, 'dialogue ingest order must advance'); END""")
 
 
+def add_review_snapshot(conn):
+    # SQLite validates ADD COLUMN against existing rows before the backfill.
+    conn.execute("""ALTER TABLE review_batch ADD COLUMN snapshot_through INTEGER NOT NULL
+        DEFAULT 9223372036854775807 CHECK (typeof(snapshot_through)='integer' AND snapshot_through >= end_at)""")
+    conn.execute("""UPDATE review_batch SET snapshot_through=(SELECT coalesce(max(row_id),0) FROM dialogue)""")
+    conn.execute("""CREATE TRIGGER review_snapshot_insert BEFORE INSERT ON review_batch
+        WHEN NEW.snapshot_through <> (SELECT coalesce(max(row_id),0) FROM dialogue)
+            OR EXISTS (SELECT 1 FROM review_batch WHERE id=NEW.id)
+        BEGIN SELECT RAISE(ABORT, 'review batch requires a new ID and the current snapshot'); END""")
+    conn.execute("""CREATE TRIGGER review_snapshot_immutable BEFORE UPDATE OF snapshot_through ON review_batch
+        WHEN NEW.snapshot_through <> OLD.snapshot_through
+        BEGIN SELECT RAISE(ABORT, 'review batch snapshot is immutable'); END""")
+
+
 @contextmanager
 def write_transaction(conn):
     """Own a write transaction or use a savepoint inside the caller's transaction."""
@@ -193,6 +207,9 @@ def create_or_check(conn: sqlite3.Connection):
             version = 5
         if version == 5:
             add_review_schema(conn)
+            version = 6
+        if version == 6:
+            add_review_snapshot(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         elif version != SCHEMA_VERSION:
             raise ValueError(f"unsupported Companion schema version {version}; select a new database")
@@ -276,3 +293,4 @@ def create_or_check(conn: sqlite3.Connection):
     """
     apply_schema(conn, schema + SESSION_PROJECTIONS + GRAPH_MAINTENANCE)
     add_review_schema(conn)
+    add_review_snapshot(conn)

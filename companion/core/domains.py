@@ -31,6 +31,7 @@ class Caller:
     conversation: str
     turn: int
     review_attempt: str | None = None
+    snapshot_through: int | None = None
 
 
 @dataclass(frozen=True)
@@ -188,7 +189,9 @@ class Memory:
                 raise ValueError("continue a search with the cursor only")
             query, conversation, since_ms, until_ms, fence, after = self.handles.get(cursor, caller, "raw cursor")
         else:
-            fence = self.database.execute("SELECT coalesce(max(row_id),0) FROM dialogue").fetchone()[0]
+            fence = caller.snapshot_through
+            if fence is None:
+                fence = self.database.execute("SELECT coalesce(max(row_id),0) FROM dialogue").fetchone()[0]
             after = None
         if not isinstance(query, str) or len(query) > 300:
             raise ValueError("query must be at most 300 characters")

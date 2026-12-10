@@ -106,6 +106,14 @@ def disposition(pin, *destinations):
 
 def old_schema(conn, version):
     conn.executescript("""
+        DROP TRIGGER review_snapshot_insert;
+        DROP TRIGGER review_snapshot_immutable;
+        ALTER TABLE review_batch DROP COLUMN snapshot_through;
+    """)
+    if version == 6:
+        conn.execute("PRAGMA user_version=6")
+        return
+    conn.executescript("""
         DROP TABLE review_operation;
         DROP TABLE review_delivery;
         DROP TABLE review_attempt;
@@ -644,7 +652,7 @@ class TestCore(unittest.TestCase):
             self.assertEqual(core.tool("memory_read", node_id=a)["children"], [b])
             self.assertEqual(core.tool("memory_read", node_id=a)["evidence"], [["chat-1"]])
         with closing(sqlite3.connect(self.db)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 7)
             self.assertEqual(snapshot(conn), previous)
 
 
@@ -700,6 +708,110 @@ class TestReview(unittest.TestCase):
     def read_db(self, sql, *args):
         with closing(sqlite3.connect(self.db)) as db:
             return db.execute(sql, args).fetchall()
+
+    def test_review_snapshot_stays_fixed_through_pagination_and_retry(self):
+        def search(review, **arguments):
+            return review.send("tool", name="original_search", arguments=arguments)
+
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            core.open("other")
+            left = entry(10, "Selected first member", time=200)
+            right = entry(30, "Selected history beyond the member limit", time=100)
+            late = entry(20, "Selected late arrival in the middle of the source range", time=10)
+            later = entry(25, "Selected arrival between attempts", time=5)
+            padding = [entry(i, f"Filler {i}", conversation="other") for i in range(1, 32)]
+            core.capture([left], 40)
+            core.capture(padding, 40, conversation="other")
+            core.capture([right], 40)
+            batch = self.prepare(core)
+            self.assertEqual((batch["member_count"], batch["end_at"], batch["snapshot_through"]), (32, 32, 33))
+            first = ReviewDriver(core, batch, "snapshot-first")
+            first_page = search(first, query="selected", limit=1)
+            self.assertEqual([row["event_id"] for row in first_page["matches"]], [left["event_id"]])
+            core.capture([late], 40)
+            continuation = search(first, cursor=first_page["next_cursor"], limit=1)
+            self.assertEqual([row["event_id"] for row in continuation["matches"]], [right["event_id"]])
+            self.assertIsNone(continuation["next_cursor"])
+            self.assertEqual([row["event_id"] for row in search(first, query="selected")["matches"]],
+                             [left["event_id"], right["event_id"]])
+            self.assertEqual([row["event_id"] for row in core.tool("original_search", query="selected")["matches"]],
+                             [left["event_id"], right["event_id"], late["event_id"]])
+            foreground = core.tool("original_read", event_id=late["event_id"])
+            self.assertEqual(foreground["messages"][0]["text"], late["text"])
+            with self.assertRaisesRegex(ValueError, "wrong tool arguments"):
+                search(first, query="selected", snapshot_through=9999)
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                first.send("tool", name="original_read", arguments={"event_id": late["event_id"]})
+            with self.assertRaisesRegex(ValueError, "review snapshot"):
+                first.send("material", event_id=late["event_id"])
+            with self.assertRaisesRegex(ValueError, "review snapshot"):
+                first.send("evidence_view", first=left["event_id"], last=late["event_id"])
+            self.assertEqual(first.receive(right["event_id"])["text"], right["text"])
+            first.receive(left["event_id"])
+            view = first.send("evidence_view", first=left["event_id"], last=right["event_id"])
+            self.assertEqual(view["members"], [left["event_id"], right["event_id"]])
+            old_proof = dict(view=view["view"], first=left["event_id"], last=right["event_id"])
+            first.stage("old", "memory_create", text="Staged in the first attempt", evidence=[old_proof])
+            first.send("finish", terminal_id="failure", outcome="failed")
+            core.capture([later], 40)
+
+            self.assertEqual(self.prepare(core), batch)
+            retry = ReviewDriver(core, batch, "snapshot-retry")
+            with self.assertRaisesRegex(ValueError, "raw cursor expired or unavailable"):
+                search(retry, cursor=first_page["next_cursor"])
+            self.assertEqual([row["event_id"] for row in search(retry, query="selected")["matches"]],
+                             [left["event_id"], right["event_id"]])
+            for event in (late, later):
+                with self.subTest(event=event["event_id"]):
+                    with self.assertRaisesRegex(ValueError, "review snapshot"):
+                        retry.send("material", event_id=event["event_id"])
+                    with self.assertRaisesRegex(ValueError, "review snapshot"):
+                        retry.send("evidence_view", first=event["event_id"], last=right["event_id"])
+            for proof in (old_proof, selection(foreground)):
+                with self.assertRaisesRegex(ValueError, "evidence view expired or unavailable"):
+                    retry.stage("invalid", "memory_create", text="Outside this attempt", evidence=[proof])
+            with self.assertRaisesRegex(ValueError, "undelivered"):
+                retry.send("confirm", expected_operations=0)
+
+            for event in (left, *padding):
+                retry.receive(event["event_id"])
+            self.assertEqual(self.read_db("SELECT count(*) FROM review_delivery WHERE attempt_id=?",
+                                          retry.context["attempt_id"]), [(32,)])
+            self.assertEqual(self.candidate(core)["cursor"], 0)
+            retry.receive(right["event_id"])
+            view = retry.send("evidence_view", first=left["event_id"], last=right["event_id"])
+            self.assertEqual(view["members"], [left["event_id"], right["event_id"]])
+            proof = dict(old_proof, view=view["view"])
+            staged = retry.stage("valid", "memory_create", text="Observation with historical evidence", evidence=[proof])
+            retry.send("confirm", expected_operations=1)
+            self.assertEqual(self.candidate(core)["cursor"], 0)
+            self.assertEqual(retry.succeeded()["receipt"]["end_at"], 32)
+
+            self.assertEqual(self.read_db("SELECT event_id FROM evidence WHERE node_id=? ORDER BY position",
+                                          staged["reserved_node_id"]), [(left["event_id"],), (right["event_id"],)])
+            self.assertEqual(self.read_db("SELECT state,receipt IS NOT NULL FROM review_attempt ORDER BY rowid"),
+                             [("failed", 0), ("completed", 1)])
+            self.assertEqual(self.read_db("SELECT through_row FROM review_cursor"), [(32,)])
+            self.assertEqual(self.read_db("SELECT row_id FROM review_delivery WHERE row_id>33"), [])
+            self.assertEqual(self.read_db("SELECT count(*) FROM review_member WHERE batch_id=? AND row_id>32",
+                                          batch["batch_id"]), [(0,)])
+            core.capture([entry(5, "Already visible outside the next batch", time=0)], 40)
+            next_batch = self.prepare(core, limit=3)
+            self.assertEqual((next_batch["start_after"], next_batch["end_at"], next_batch["snapshot_through"]), (32, 35, 36))
+            next_review = ReviewDriver(core, next_batch, "snapshot-next")
+            self.assertEqual([row["event_id"] for row in next_review.send("page")["members"]],
+                             [right["event_id"], late["event_id"], later["event_id"]])
+            for event in (right, late, later):
+                self.assertEqual(next_review.receive(event["event_id"])["text"], event["text"])
+            # Row 36 is visible but was not delivered or required to confirm this batch.
+            self.assertEqual(self.read_db("SELECT row_id FROM review_delivery WHERE row_id=36"), [])
+            next_review.send("confirm", expected_operations=0)
+            self.assertEqual(self.candidate(core)["cursor"], 32)
+            self.assertEqual(next_review.succeeded()["receipt"]["end_at"], 35)
+            self.assertEqual(self.read_db("SELECT end_at,snapshot_through FROM review_batch ORDER BY rowid"),
+                             [(32, 33), (35, 36)])
 
     def test_fixed_ingest_prefix_and_late_capture(self):
         with CoreProcess(self.db) as core:
@@ -998,6 +1110,75 @@ class TestReview(unittest.TestCase):
             self.assertEqual(self.read_db("SELECT through_row FROM review_cursor"), [(0,)])
 
 
+    def test_v6_migration_backfills_one_boundary_and_preserves_review_state(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            core.capture([entry(1, "Already settled")], 10)
+            settled_batch = self.prepare(core)
+            completed = ReviewDriver(core, settled_batch, "legacy-completed")
+            completed.receive("chat-1")
+            completed.stage("save", "memory_create", text="Existing receipt content")
+            completed.send("confirm", expected_operations=1)
+            old_receipt = completed.succeeded()
+            core.capture([entry(3, "Pending original")], 10)
+            pending_batch = self.prepare(core)
+            pending = ReviewDriver(core, pending_batch, "legacy-pending")
+            pending.receive("chat-3")
+            view = pending.send("evidence_view", first="chat-3", last="chat-3")
+            draft = pending.stage("save", "memory_create", text="Staged during migration",
+                                  evidence=[dict(view=view["view"], first="chat-3", last="chat-3")])
+            pending.send("confirm", expected_operations=1)
+            core.capture([entry(2, "Captured before the upgrade", time=0)], 10)
+            old_pending = pending.send("status")
+
+        queries = {
+            "review_batch": "SELECT id,start_after,end_at,completed FROM review_batch ORDER BY rowid",
+            **{table: f"SELECT * FROM {table} ORDER BY rowid"
+               for table in ("review_cursor", "review_member", "review_attempt", "review_delivery",
+                             "review_operation", "dialogue", "revision")},
+        }
+        with closing(sqlite3.connect(self.db)) as db, db:
+            old_schema(db, 6)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
+            before = {table: db.execute(query).fetchall() for table, query in queries.items()}
+
+        with CoreProcess(self.db) as core:
+            core.ready()
+            self.assertEqual(self.read_db("PRAGMA user_version"), [(7,)])
+            self.assertEqual({table: self.read_db(query) for table, query in queries.items()}, before)
+            self.assertEqual(self.read_db("SELECT end_at,snapshot_through,completed FROM review_batch ORDER BY rowid"),
+                             [(1, 3, 1), (2, 3, 0)])
+            self.assertEqual(core.call("review.status", context=completed.context), old_receipt)
+            self.assertEqual(core.call("review.status", context=pending.context), old_pending)
+            self.assertEqual(self.candidate(core)["batch"]["snapshot_through"], 3)
+            self.assertEqual(self.candidate(core)["cursor"], 1)
+
+            with closing(sqlite3.connect(self.db)) as db, db:
+                invalid_inserts_and_updates = (
+                    ("UPDATE review_batch SET snapshot_through=4", (), "immutable"),
+                    ("UPDATE review_batch SET end_at=4 WHERE completed=0", (), "CHECK constraint"),
+                    ("INSERT OR REPLACE INTO review_batch (id,start_after,end_at,completed,snapshot_through)"
+                     " VALUES (?,0,1,1,3)", (settled_batch["batch_id"],), "a new ID"),
+                    ("INSERT INTO review_batch (id,start_after,end_at,completed) VALUES ('new',0,1,1)",
+                     (), "current snapshot"),
+                )
+                for sql, bindings, error in invalid_inserts_and_updates:
+                    with self.subTest(sql=sql), self.assertRaisesRegex(sqlite3.IntegrityError, error):
+                        db.execute(sql, bindings)
+
+            core.capture([entry(4, "Captured after migration")], 10)
+            pending.core = core
+            self.assertEqual(pending.receive("chat-2")["text"], "Captured before the upgrade")
+            with self.assertRaisesRegex(ValueError, "review snapshot"):
+                pending.send("material", event_id="chat-4")
+            self.assertEqual(pending.succeeded()["receipt"]["end_at"], 2)
+            self.assertEqual(self.read_db("SELECT event_id FROM evidence WHERE node_id=?", draft["reserved_node_id"]),
+                             [("chat-3",)])
+            self.assertEqual(self.read_db("SELECT through_row FROM review_cursor"), [(2,)])
+            self.assertEqual(self.read_db("PRAGMA integrity_check"), [("ok",)])
+            self.assertEqual(self.read_db("PRAGMA foreign_key_check"), [])
+
     def test_v5_migration_preserves_tables_and_append_only_order(self):
         with CoreProcess(self.db) as core:
             core.ready()
@@ -1014,7 +1195,7 @@ class TestReview(unittest.TestCase):
             core.ready()
             self.assertEqual(self.candidate(core)["cursor"], 0)
             with closing(sqlite3.connect(self.db)) as db, db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
                 self.assertEqual(before, {table: db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
                                           for table in tables})
                 for sql in ("UPDATE dialogue SET text='changed'", "DELETE FROM dialogue",
