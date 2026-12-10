@@ -12,7 +12,8 @@ from domains import Handles, PAGE_LIMIT, integer, required_text
 
 SCAN_BUDGET = 128
 EDGE_LIMIT = 128
-VERSION_LIMIT = 2 * EDGE_LIMIT + 32
+EDGE_TRANSACTION_LIMIT = 2 * EDGE_LIMIT
+VERSION_LIMIT = 2 * EDGE_TRANSACTION_LIMIT + 32
 PIN_LIMIT = 64
 SCOPES = ("global", "contextual")
 
@@ -302,7 +303,7 @@ class Graph:
         return unique
 
     def _apply_edges(self, remove, add):
-        if len(remove | add) > EDGE_LIMIT * 2:
+        if len(remove | add) > EDGE_TRANSACTION_LIMIT:
             raise ValueError("too many edges in one transaction")
         removed, added = [], []
         for parent, child in sorted(remove):

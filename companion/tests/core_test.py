@@ -461,6 +461,59 @@ class TestCore(unittest.TestCase):
             again = link(core, b, a)
             self.assertFalse(again["inserted"])
 
+    def test_reconnect_edge_and_node_version_limits(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            nodes = new_nodes(core, *(f"Endpoint {index}" for index in range(545)))
+            removed_pairs = list(zip(nodes[:256:2], nodes[1:256:2]))
+            added_pairs = list(zip(nodes[256:512:2], nodes[257:512:2]))
+            remove = [edge(*pair) for pair in removed_pairs]
+            add = [edge(*pair) for pair in added_pairs]
+            seeded = core.tool("memory_reconnect", remove=[], add=remove, **versions(core, *nodes[:256]))
+            state = versions(core, *nodes[:512])
+            self.assertEqual(seeded["graph_revision"], state["expected_graph_revision"])
+            self.assertEqual(len(state["expected_nodes"]), 512)
+
+            # A cycle is detected after the delete and insert statements have run.
+            cyclic_add = add[:-1] + [edge(*reversed(added_pairs[0]))]
+            extra_versions = versions(core, *nodes)["expected_nodes"]
+            rejected = [
+                ("remove list", remove + [add[0]], add, state["expected_nodes"],
+                 r"invalid number of removed edges \(0–128\)"),
+                ("add list", remove, add + [remove[0]], state["expected_nodes"],
+                 r"invalid number of added edges \(0–128\)"),
+                ("version list", remove, add, extra_versions,
+                 r"invalid number of expected nodes \(0–544\)"),
+                ("missing endpoint", remove, add, state["expected_nodes"][:-1],
+                 "missing expected node revision"),
+                ("final cycle", remove, cyclic_add, state["expected_nodes"], "cycle:"),
+            ]
+            with closing(sqlite3.connect(self.db)) as db:
+                for label, remove_arg, add_arg, expected, error in rejected:
+                    with self.subTest(rejected=label):
+                        with self.assertRaisesRegex(ValueError, error):
+                            core.tool("memory_reconnect", remove=remove_arg, add=add_arg, expected_nodes=expected,
+                                      expected_graph_revision=state["expected_graph_revision"])
+                        self.assertEqual(db.execute("SELECT revision FROM graph_state").fetchone()[0],
+                                         state["expected_graph_revision"])
+                        self.assertCountEqual(db.execute("SELECT parent, child FROM edge").fetchall(), removed_pairs)
+
+                result = core.tool("memory_reconnect", remove=remove, add=add, **state)
+                self.assertEqual(result["removed"], [list(pair) for pair in sorted(removed_pairs)])
+                self.assertEqual(result["added"], [list(pair) for pair in sorted(added_pairs)])
+                self.assertEqual(result["graph_revision"], state["expected_graph_revision"] + 1)
+                self.assertCountEqual(db.execute("SELECT parent, child FROM edge").fetchall(), added_pairs)
+
+            cleared = core.tool("memory_read", node_id=removed_pairs[0][0])
+            self.assertEqual(cleared["children"], [])
+            linked = core.tool("memory_read", node_id=added_pairs[0][1])
+            self.assertEqual(linked["parents"], [added_pairs[0][0]])
+            at_version_limit = core.tool("memory_reconnect", remove=[], add=add,
+                                         expected_graph_revision=result["graph_revision"],
+                                         expected_nodes=extra_versions[:544])
+            self.assertEqual(at_version_limit, {"removed": [], "added": [], "graph_revision": result["graph_revision"]})
+
     def test_split_explicit_evidence_routes_and_binding_fanout(self):
         with CoreProcess(self.db) as core:
             core.ready()

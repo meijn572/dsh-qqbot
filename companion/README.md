@@ -33,6 +33,7 @@ Start-Process 'D:/ds_harness/DeepSeek Harness.exe'
 - `memory_search` 支持全图、从 root 向上或向下遍历，以及 `direct=true` 读取一跳邻接。全图按节点 ID，范围按广度优先和相邻 ID 排序。每页最多 30 条、每次最多 128 次索引位置探查，预览最多 500 字符。空页且有 `next_cursor` 时继续，`exhausted=true` 才表示结束。图 revision 改变后重开查询。当前回合可重试续页凭据。
 - `memory_read` 返回指定 revision 的正文与冻结证据，以及当前 head、软删除状态、父子、替代节点和绑定。在邻接多于 30 条时可用直接邻接续页。普通搜索和自动召回跳过墓碑，按 ID 仍可读取，保留的边也仍可导航。
 - `memory_link`、`memory_reconnect` 要求图 revision 及全部受影响节点的当前 head。增删边依据最终图检查环。合并重接 source 的入边和出边至 survivor，消除重接产生的重复边和自环。拆分显式用 part key 分配全部原边和绑定，保留 source 时可选 `source` 和 `hub_children`。软删除保留边，要撤边时显式重连。旧 ID、证据、相关 revision 始终可查。
+- `memory_reconnect` 的 `remove` 与 `add` 列表各最多 128 条，去重后的边并集最多 256 条。`expected_nodes` 必须覆盖并集中的所有端点及其 head revision，最多接受 544 条，即互不共享的 512 个端点加上 32 条余量。
 - `pin_set` 用 `expected_version=0` 新建，凭当前版本启停既有绑定。每个节点和 scope 至多一条有效绑定。结构变更必须指明每条有效绑定的去向，空列表表示停用。同 scope 碰撞时检查目标版本，保留现有有效绑定并记入审计。人格/画像仍由独立的角色用途绑定保护。`contextual` 只记录 scope，由 Agent 选择，数据库没有情境匹配规则。
 - Phase 2 的绑定通过工具或隔离库查询。真实模型的复述、新事实和弱信号样例待单独批准额度与环境后试验。
 
