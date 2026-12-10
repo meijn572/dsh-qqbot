@@ -285,3 +285,50 @@ node companion/tests/verify-native.mjs
 - DB v3 仅在隔离测试目录创建，测试脚本正常结束后自行清理临时库。需要复查时重跑夹具；手工检查保留库用 `python -B companion/tests/inspect_db.py <隔离库>`。退出隔离 Host 后切回父提交与独立的原版本测试数据目录即可回滚。v3 与旧 schema 各自保留，已提交的原话、revision 和取证结果无需为了回退覆盖原库。 [companion/README.md](https://github.com/meijn572/dsh-qqbot/blob/1a16cf599647fe3491c3d5b5ae9a6c537a76d411/companion/README.md)
 - 已验证普通会话 restart/resume。原生 fork 继承前缀过滤已接入，未进行完整 fork 与压缩组合实测。回放依赖 Host 的持久日志，若宿主没有留下持久记录，Core 无法事后重建。判定可信主人依赖受控单用户 profile；面向其他接入面的账户级认证未纳入这一阶段。
 - Phase 2 适合从多父路径和稳定引用出发，继续补原子合并、拆分、删除、重连及持续绑定交易。后台提醒、例行整理游标、内部写工具白名单和真实模型行为验证留给后续阶段。本轮到此等待审查。
+
+---
+
+## REFACTOR-009 · DSH Session 历史读取修复
+
+Task ID: REFACTOR-009  
+Status: COMPLETED · AWAITING REVIEW
+
+### 基线与 API 核验
+
+- 以 Phase 1 审查提交 `1a16cf599647fe3491c3d5b5ae9a6c537a76d411` 的文件树 `6f6cb7d5d382c9f7ce3823e6aa4292f18d4fccbc` 为基线。远程 Git 连接重置及超时后，从文件树完全相同的本地提交 `7ee43219ae98791ecd88ca0e0d0ef31b2ae75a0a` 创建隔离工作树 `.codex/worktrees/refactor-009/dsh-qqbot`。本地修复为 `fd20eb68883ddcbfc02dd99764aca5c483b114ca`，远程审查分支为 `refactor-009-session-history`、提交 `3431318709736168b2a7fd6743bb33e111a1eeb0`。远程提交以 Phase 1 审查提交为父，文件树与本地修复同为 `c801a7cba88124e88d1172fa7c2199fce14aa923`。 [修复对比](https://github.com/meijn572/dsh-qqbot/compare/1a16cf599647fe3491c3d5b5ae9a6c537a76d411...3431318709736168b2a7fd6743bb33e111a1eeb0)
+- 本机 Desktop 安装包以及其中的 `dsh-session`、`dsh-session-persistence`、`dsh-session-persistence-jsonl` 均为 `0.2.1-rc.3`。核验了安装包内运行时代码和锁定提交的 TypeScript 声明。使用 `session/event` 获取新提交事件，以 `ctx.sessions.flush(session)` 确认宿主持久化。补读调用 `ctx.sessionPersistence.open(id, "read")`、`handle.read(offset, length)` 和 `close()`。fork 边界以 `inheritedEventCount` / `isOwnSeq()` 辨认。 [.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md:13](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md#L13) · [packages/core/session/src/index.ts:72](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/session/src/index.ts#L72) · [packages/core/session/src/index.ts:749](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/session/src/index.ts#L749) · [packages/core/session/src/index.ts:1319](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/session/src/index.ts#L1319) · [packages/session/session-persistence/src/index.ts:167](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/session/session-persistence/src/index.ts#L167) · [packages/session/session-persistence/src/handle.ts:83](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/session/session-persistence/src/handle.ts#L83)
+
+### 三处迁移
+
+| 原位置 | 修复方式 |
+| --- | --- |
+| `dialogue.mts:55` | 实时按序折叠 `session/event` 中的当前交付事件。SQLite v4 保存下一序号、未结算回合所需的来源与回复以及原话，先收到 Host flush 再提交。声明范围、重复回执与事务摘要校验异常边界。恢复从持久化游标补读落后的尾段，每次最多 **64** 条，逐页校验连续性、fork 边界并提交。现有 v3 会话首次建立投影时需要按页回放一次自有事件，随后正常恢复仅补尾段。SDK 对 Adapter 返回分页结果，JSONL 后端的物理读取粒度由 DSH 自己管理。 [companion/adapter/dialogue.mts:94](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/adapter/dialogue.mts#L94) · [companion/adapter/dialogue.mts:172](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/adapter/dialogue.mts#L172) · [companion/core/domains.py:134](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/core/domains.py#L134) |
+| `index.mts:103` | 仅对已接纳的 `companion-recall` 消息保存节点 ID 和 revision，与事件游标同事务更新。resume 直接读 SQLite 投影。新 fork 从自身事件边界开始维护召回记录。正文仍属于当次模型上下文。 [companion/adapter/dialogue.mts:108](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/adapter/dialogue.mts#L108) · [companion/adapter/dialogue.mts:230](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/adapter/dialogue.mts#L230) · [companion/core/domains.py:121](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/core/domains.py#L121) |
+| `index.mts:242` | 在独立 Session 提交 prompt 前注册监听器，匹配 run 派生的 Session、实际接纳的消息 ID、回合和自有原生序号。仅取对应回合内非中断 assistant 文本，遇混入的普通用户或其他任务输入拒绝结算。实际完成且 Host flush 成功后由 Core 持久化终态回执，重启可读取已提交结果，重复回执不会再调完成回调。现有一次性 run 在结果未提交时故障退出，仍按失败处理，没有自动重跑/续跑。 [companion/adapter/index.mts:206](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/adapter/index.mts#L206) · [companion/core/main.py:173](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/core/main.py#L173) |
+
+### 验收
+
+从隔离工作树仓库根目录执行：
+
+```powershell
+python -B companion/tests/core_test.py -v
+node companion/tests/verify-native.mjs
+rg -n '\b(snapshotEvents|eventAt|ownEvents)\b' -g '*.mts' -g '*.ts' -g '*.tsx' -g '*.mjs' -g '*.js' -g '*.py' -g '!**/node_modules/**'
+node --experimental-strip-types --check companion/adapter/dialogue.mts
+node --experimental-strip-types --check companion/adapter/index.mts
+node --experimental-strip-types --check companion/tests/native-fixture.mts
+node --experimental-strip-types --check companion/tests/verify-native.mjs
+git diff --cached --check
+```
+
+| 验证项 | 结果 |
+| --- | --- |
+| Resume、迟到尾段与增量维护 | **通过。** 9 个 Core 用例通过。Host 用例把隔离库推进位置回拨超过一个页长，从真实持久日志跨页补回缺失的用户和助手原话，源坐标一致。重启正常会话后召回次数保持旧有的一次，旧角色快照恢复，新会话读取新版本。Core 覆盖重启恢复未收尾回合、精确回执重放、冲突拒绝和 v3 库升级。 [companion/tests/verify-native.mjs:197](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/tests/verify-native.mjs#L197) · [companion/tests/core_test.py:196](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/tests/core_test.py#L196) |
+| Fork 与内部隔离 | **通过。** 真实 Web Host 对一个父回合的未结束位置 fork，子会话只写新增原话并独立建立召回记录。Desktop Host 检查内部工具拒绝、合成输出隔离和指定 run 的终态文本。Core 单测确认把别的 Session 传作内部回执会被拒绝，合法回执可在进程重启后读取。 [companion/tests/verify-native.mjs:173](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/tests/verify-native.mjs#L173) · [companion/tests/verify-native.mjs:265](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/tests/verify-native.mjs#L265) · [companion/tests/core_test.py:241](https://github.com/meijn572/dsh-qqbot/blob/3431318709736168b2a7fd6743bb33e111a1eeb0/companion/tests/core_test.py#L241) |
+| Phase 1 回归 | **通过。** 共 5 个原生 Host 场景。仍经过七次真实工具调用查回原话、冻结证据、建索引、更新画像，验证持久化来源、初始召回、回合取消、附件及快照。已测 Web Host 与安装包内的 Desktop Host IPC。 |
+| 弃用 API 与静态检查 | **通过。** 基线全仓扫描只有所列三个生产调用和一处相同方法的类型引用。修复后对全仓上述源码/脚本扩展名扫描零命中，Node 语法检查与 staged diff 检查通过。仓库没有适用于 Companion 的 lint/typecheck 脚本或配置，本机也无 `tsc`，未跑独立 TypeScript 类型检查。 |
+| 窗口与真实模型 | **未验证。** 使用隔离数据库、合成文本及确定性模型。Electron 窗口和真实模型行为未测试。 |
+
+### 变更及回滚
+
+变更 10 个文件，涉及 `companion/adapter/{dialogue,index}.mts`、`core/{domains,main,store}.py`、`tests/{core_test.py,inspect_db.py,native-fixture.mts,verify-native.mjs}` 和 `README.md`。SQLite v3 到 v4 的迁移仅增加投影及终态回执表，在同一事务内保留原有原话、角色和证据。回滚时退出隔离 Host，使用 Phase 1 代码与升级前的隔离 v3 数据库备份，v4 数据库另存供排查。等待本轮审阅。
