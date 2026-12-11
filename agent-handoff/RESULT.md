@@ -711,3 +711,79 @@ node companion/tests/verify-native.mjs
 - **steer 暂不放行。** 已验证普通公开 `session/prompt(mode=steer)` 在活动 R 的补排，保留 RPC 身份，未进入 R 请求，在后续独立 turn 处理且只采集一次。DSH 先认领 next-step，Adapter 在 pre-step 补排，跨越这两步的硬崩溃或紧邻取消仍未证明能恢复原队列。也未验证带附件 steer、队列编辑等其他入口。取消或超时后，测试实现用一次合成唤醒让原生 driver 继续已有队列。建议在放行前验证原生入口能在认领前改为 next-turn，并覆盖取消竞态。[DSH 原生 inbox 实现](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/inbox.ts)
 - **fork 沿用原生继承。** 已验证父历史含 pin 消息时子会话沿用原消息，即使当前绑定已有新版，子会话也不会叠加另一份。fork 早于注入点、其他 seeded 入口及 compaction 后持有何种 pin 内容尚待验证。需要先确定原生投影行为，再决定何时补注。
 - 缺片覆盖使用确定性夹具。真实供应商对最终消息的编码、裁剪和入模，实际模型能否从小本本发现规律，Electron 界面、QQ 投递、其他插件的外发路径和常规自主调度均留待单独验收。持续 Core 或持久化不可用会停用 Review，普通对话仍依赖所需的原生存储和 Core 调用，本轮只验证了可恢复的单次故障。
+
+## REFACTOR-008 · Phase 5.3 专属试用环境
+
+2026-12-12（北京时间）
+
+**专属试用入口已交付。** 基线 `bb1a640`，试用代码提交 [`87e1aab`](https://github.com/meijn572/dsh-qqbot/commit/87e1aab86318f0a9c9cf162edb7091a943c995de)，分支 `refactor-008-phase5`。使用现有 Adapter、Core、SQLite v9 和启动器。真实配置验证到本机 Web 和模型设置。聊天、整理与恢复流程使用确定性模型验收，真实模型由主人主动试用。
+
+### 主人直接启动
+
+下面用独立 checkout 和新的试用目录。已检出试用分支时，从该 checkout 根目录开始。修改实际安装路径和示例人格。
+
+```powershell
+$code = Join-Path $env:LOCALAPPDATA 'CompanionTrialCode'
+git clone --single-branch --branch refactor-008-phase5 https://github.com/meijn572/dsh-qqbot.git $code
+Set-Location $code
+$install = 'D:\ds_harness'
+$python = 'D:\python\python.exe'
+$trialRoot = Join-Path $env:LOCALAPPDATA 'CompanionTrial'
+$state = Join-Path $trialRoot 'trial-01'
+$personaFile = Join-Path $trialRoot 'persona.txt'
+New-Item -ItemType Directory -Force -Path $trialRoot | Out-Null
+'请用中文陪我聊天，语气自然。' | Set-Content -LiteralPath $personaFile -Encoding UTF8
+node companion/scripts/host.mjs --trial --install "$install" --python "$python" --data-dir "$state" --persona-file "$personaFile" --review-timeout 300
+```
+
+- 浏览器打开原生 DSH。终端的 `dsh web:` 行也会给出完整入口，绑定 `127.0.0.1` 的临时端口。加 `--no-open` 只打印地址。首次入口含本地登录信息，留在本机。
+- 在「设置 → 模型」为试用 profile 登录 DeepSeek 或配置受支持的模型路由和本地密钥，再用聊天输入框的模型菜单选择。原有凭据不会继承，必须在试用环境自行配置。支持的模型可在菜单切换思考强度或在模型配置中设置上下文窗口和最大输出 token。可加 `--initial-profile-file <UTF-8 文件>` 初始化画像，默认空。
+- 先聊几轮可核对的经历，再输入「请整理一下近期经历」。模型通过 `review_choose` 决定开始或暂缓。同会话会出现独立整理回合。建议先观察一轮原话、证据、DAG 与小本本变化，再用新经历检验是否复用索引或修订旧入口。整理超时默认 300 秒，可设 30–1800 秒。自动批次和长期回顾关闭，失败批次可由主人再次请求。
+- 在启动终端按 Ctrl+C 关闭。重新进入同一 checkout，设置相同的 `$install`、`$python`、`$state`，执行下列第一条命令继续。第二次独立实验改用新的空数据目录并提供初始人格。人格文件只用于初次写入，重启沿用角色修订。
+
+```powershell
+node companion/scripts/host.mjs --trial --install "$install" --python "$python" --data-dir "$state" --review-timeout 300
+
+& $python -B companion/tests/inspect_db.py (Join-Path $state 'companion.sqlite3') --summary
+& $python -B companion/tests/inspect_db.py (Join-Path $state 'companion.sqlite3')
+```
+
+`--summary` 显示原话计数、最新角色、开放/关闭入口、cursor 和最近 Review。用 Session 与 turn 核对实际 R。`active` 可看到暂存数，`ready` 表示计划已确认，`completed` 与 receipt 表示实际提交。失败等终态单独显示。完整视图可查看原话、节点、修订、连边、证据、绑定和冻结引用。两条命令均只读。[Companion 试用说明](https://github.com/meijn572/dsh-qqbot/blob/87e1aab86318f0a9c9cf162edb7091a943c995de/companion/README.md)
+
+### 实际 Profile 与请求
+
+- 原生 `companion` Profile 按序加载 `dsh-base` 和 `dsh-web-app`，有单独的 DSH_HOME、DSH_AGENTS_HOME、workspace、SQLite 和持久设置。试用与普通启动的数据目录标记不同，原数据目录锁继续生效。原生 session/create 在未指定 preset 时实际返回 Companion Preset。保留 Web、会话与持久化、设置、凭据、模型路由、registry 和必要的上下文管理。专属 preset 仅加原生基本压缩，关闭 LLM 标题、活动调度、开发提示和文件交付提示。普通启动的 Review 默认关闭。[上游 Web bundle](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/bundle/web-app/cordis.patch.yml)
+- 实际 System Prompt 仅含 Companion 认知指导、手动整理约定和人格/画像快照。已关闭默认编码 persona 和可选运行时上下文。原生必需运行时上下文仍带隔离 workspace 的路径，供原生会话保持工作目录。没有 Shell、文件策略、审批、skill、工作区指令或时间提示。其余合成 User Context 是按条件出现的 Companion 召回、冻结 pin 和 R 指令/小本本。
+- 普通回合与 R 的实际 schema 一致，29 个名称为 `original_read`、`original_search`、`memory_create`、`memory_link`、`memory_merge`、`memory_read`、`memory_reconnect`、`memory_revise`、`memory_search`、`memory_soft_delete`、`memory_split`、`role_read`、`role_revise`、`role_rollback`、`pin_read`、`pin_set`、`global_pin_list`、`entry_close`、`entry_create`、`entry_list`、`entry_mark_reviewed`、`entry_read`、`entry_reopen`、`entry_update`、`review_choose`、`review_confirm`、`review_defer`、`review_evidence`、`review_members`。现有守卫仍按实际回合授权，入口写入和证据确认仍走可信 R 事务。
+- 专属 Web 的 steer 经原生入口校验后，在调用 inbox 前转为 followup/next-turn。实测真实 RPC 只写一个 next-turn splice，R 未认领、原话只采集一次。保持该试用入口统一排队。未验证其他 ingress、队列编辑与崩溃竞态。
+- 正常压缩和 spill 保留。Companion Preset 不挂 8192 字符的工具结果 pruner。实测一条 8487 字符的包裹材料原样到达本地模型入口并通过摘要 ACK，同批 3 片确认后提交。缺片时 cursor 保持 0。工具描述公布分页、`payload.fragment`、`next_offset`、证据视图和确认方法。
+- `global_pin_list` 分页返回本 Session 的冻结引用，包括初次注入预算外的节点。实测模型先枚举引用，再按指定 revision 读到省略节点。fork 在父历史确有 pin 消息时复制该消息所引用的冻结清单与注入序号，避免清单用新绑定而模型仍看到老版本。fork 早于注入点与 compaction 后的 pin 表现尚待单独验证。
+
+### 验收
+
+| 范围 | 结果 |
+| --- | --- |
+| Core | 38 项通过，含冻结分页、父引用继承、v8 隔离备份/迁移回滚。 |
+| Phase 1–5.1 | 6 项原生 Host 回归及 9 项 Phase 5.1 等价回归通过。 |
+| Phase 5.2 | 11 项原生 Web 与 9 项 Desktop IPC 通过，覆盖终局、取消、flush、丢回执、小本本、pin 和冷重启。 |
+| Phase 5.3 确定性 Web | 同一专属 Profile/Preset 下通过成功写入与后续关闭入口、缺片失败、全局索引与角色/继承/重启三组。成功批次 cursor 0→2，缺片保持 0。只读摘要可核对结算。 |
+| Phase 5.3 无夹具 | loopback 启动入口 HTTP 303，原生 Web HTML HTTP 200，设置 API 可读。合成的外部环境凭据未继承，试用凭据入口可写。未发送模型请求。 |
+
+复跑命令位于仓库根目录。可先配置 `COMPANION_TEST_DSH` 和 `COMPANION_TEST_PYTHON`。
+
+```powershell
+python -B companion/tests/core_test.py -v
+$env:COMPANION_TEST_REVIEW_PROBE = '1'
+node companion/tests/verify-native.mjs
+Remove-Item Env:COMPANION_TEST_REVIEW_PROBE
+$env:COMPANION_TEST_NATIVE_REVIEW = 'only'
+node companion/tests/verify-native.mjs
+$env:COMPANION_TEST_REVIEW_DESKTOP = '1'
+node companion/tests/verify-native.mjs
+Remove-Item Env:COMPANION_TEST_NATIVE_REVIEW
+Remove-Item Env:COMPANION_TEST_REVIEW_DESKTOP
+$env:COMPANION_TEST_TRIAL = '1'
+node companion/tests/verify-native.mjs
+```
+
+真实供应商的请求编码/裁剪、模型认知效果、Electron 窗口、QQ 及自动提醒仍待后续验收。本轮只授权专属本机试用准备。
