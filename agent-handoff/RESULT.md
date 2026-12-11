@@ -663,3 +663,51 @@ Status: ISOLATED PROBE COMPLETE · PRODUCTION BLOCKED
 - `COMPANION_TEST_REVIEW_PROBE=only`、`COMPANION_TEST_REVIEW_CASES=zero`、`COMPANION_TEST_REVIEW_DESKTOP=1` 运行同一脚本，**Desktop Host IPC 零修改通过**。两种 Host 均以 `D:/ds_harness` 和 `D:/python/python.exe` 为测试路径。DSH 0.2.1-rc.3、Node 22.14.0、Python 3.14.5、SQLite 3.50.4。Python/Node 语法、Git diff 检查及弃用 Session API 扫描通过。故障针对单次 Review flush，未覆盖共享存储持续故障。原生超时注入、崩溃后可信终局重建、插入位置极限竞态和真实转向无损归队未验证。 [回归与探针脚本](https://github.com/meijn572/dsh-qqbot/blob/a29c0dd582adf666ed408974b7a26e1c47463287/companion/tests/verify-native.mjs)
 
 建议下一步先解决两个原生接缝。一是给现有 Agent 增加按 turn 生效的完整工具过滤，应覆盖 Agent 自有工具在实际 request 和执行两侧的能力。二是若产品坚持结算后才允许 native claim，应使用可等待的原生 between-turn 边界或等价原生队列控制，同时保证活动 R 期间 steer 入口转为普通 queue。确认接缝后再做持久的宿主终局、Notebook 和 global pin 上下文，最后接主人启动与提醒。生产路径保留关闭状态，等待独立审查。
+
+## REFACTOR-008 · Phase 5.2 交付
+
+2026-12-12（北京时间）
+
+**隔离实现已验证，待 Chat 与主人审查。** 代码仅发布到 `refactor-008-phase5`，基线 `a29c0dd582adf666ed408974b7a26e1c47463287`，发布提交 [`bb1a640`](https://github.com/meijn572/dsh-qqbot/commit/bb1a640cb0d65773450e19f5824805be26ce27fd)。`enableNativeReview` 默认关闭。生产服务、数据和自动提醒节奏均未启用或迁移。Git HTTPS 连接被重置，远程提交经 GitHub Git 对象接口发布，与隔离工作区提交 `12a9989` 的文件树完全一致。
+
+### 实现
+
+- 现有 Companion Adapter 通过普通可信回合的 `review_choose` 开始或暂缓。它使用同一原生 Session 的 `turn-stopping` 预约 R，并在 `pre-step` 等待 R 结算后才让 B 入模。普通记忆工具即时写入。R 使用同名工具，通过实际 agent、turn、原生 `tool/call` 和 Core run 路由到暂存事务。默认 preset 可展示子代理和发送工具，隔离测试中实际调用均被拒绝。普通内部执行和非可信 owner 仍走既有守卫。
+- 固定批次保留原快照边界和重试范围。`original_read` 在 R 使用分片交付，`review_evidence` 生成受快照约束的证据视图。Adapter 在 DSH `llm/stream` 中核对实际请求的交付 ID 和内容摘要，收到有效流后才发 ACK。已在对话里的原话这轮仍走统一分片验证。确认只锁定计划，原生 completed、flush、持久事件身份、覆盖和 CAS 均通过后，Core 原子应用计划和更新 cursor。
+- v8 → v9 增加 `native_review`、`session_pin_context`、`session_pin_item` 三张表。记录 Review 原生 prompt、turn、起止事件与终局，以及 global pin 版本引用和原生注入回执。已知成功终局在重启时复核原生记录后幂等重放，未知终局废弃并保留待重试批次。丢失 finish 响应时先查既成回执。若无法确认，禁用新的 Review，撤销旧 run 的执行权限并记录错误。
+- 小本本在 R 开始时按创建顺序注入 open 条目的完整内容、ID、version。12,000 字符预算外的尾部有显式遗漏数量，用 `entry_list` 和 `entry_read` 分批查看。注入不计审视。隔离夹具在首轮新建潜在线索，下一轮收到旧入口后关闭。普通和整理回合共用 DAG 连边指导，parent→child 表示有意义的下级阅读入口。
+- 新会话冻结人格和画像已固定的 revision，并以单条合成 User Context 注入 active global pin 的 binding/version 和 node/revision 对应索引。普通回合后续复用同一条历史消息，索引和合成 Review 内容均不进原话库。旧 v8 会话不补造历史快照。已验证同会话索引更新后仍读旧版本，新会话读取新版，以及原生注入已持久、Core 回执丢失后的去重。
+
+### 验证
+
+使用本机 DSH 0.2.1-rc.3、Node 22.14.0、Python 3.14.5、SQLite 3.50.4、确定性模型与隔离数据库。
+
+| 范围 | 通过 | 覆盖 |
+| --- | ---: | --- |
+| Core | 38 | 既有 34，加原生终局重放、pin 冻结、Notebook 超预算与实际 v8 库备份/迁移/DDL 回滚。旧版 Core 重新打开恢复的 v8 副本，ready 计划仍在。 |
+| 既有 Host | 6 | 原话与恢复、角色快照、DAG、fork、非可信 profile、Desktop 附件与旧 internal 守卫。非可信 profile 同时实测了 Review 启动工具。 |
+| Phase 5.1 等价回归 | 9 | 保留 8 个旧场景。stock 场景改走正式 Adapter，验证子代理 schema 可见、执行被拒绝，以及越界原话和发送调用被拒绝。 |
+| Phase 5.2 Web | 11 | 9 个 Review 场景，加 pin 恢复/继承和 Review 冷重启。 |
+| Phase 5.2 Desktop Host IPC | 9 | 与 Web 共用 9 个 Review 场景，经真实 Desktop Host 子进程的本地 RPC 接缝。 |
+
+两种 Host 的 9 个 Review 场景为写入、零操作、缺片、未确认、取消、超时、flush 失败、暂缓、Core 成功回执丢失。首次成功批次 2 个成员、长原话共 3 个 ACK，cursor 从 0 到 2。非成功终局 cursor 保持 0。正常 B 看得到已提交的 R 写入，并可即时写入。普通输出记录只选择实际入场的真实用户回合。核对了 R 输出在原生 `session/page` 中可查，且没有进入夹具的普通输出记录。另一个 Session 在 R 结算前完成普通对话。冷重启通过隔离库重设为回执前状态复现已知终局和未知终局两个窗口。
+
+```powershell
+$env:COMPANION_TEST_V8_CORE = '<Phase 4 独立检出>/companion/core/main.py'
+python -B companion/tests/core_test.py -v
+
+$env:COMPANION_TEST_REVIEW_PROBE = '1'
+node companion/tests/verify-native.mjs
+Remove-Item Env:COMPANION_TEST_REVIEW_PROBE
+
+$env:COMPANION_TEST_NATIVE_REVIEW = 'only'
+node companion/tests/verify-native.mjs
+$env:COMPANION_TEST_REVIEW_DESKTOP = '1'
+node companion/tests/verify-native.mjs
+```
+
+### 接缝限制与后续验收
+
+- **steer 暂不放行。** 已验证普通公开 `session/prompt(mode=steer)` 在活动 R 的补排，保留 RPC 身份，未进入 R 请求，在后续独立 turn 处理且只采集一次。DSH 先认领 next-step，Adapter 在 pre-step 补排，跨越这两步的硬崩溃或紧邻取消仍未证明能恢复原队列。也未验证带附件 steer、队列编辑等其他入口。取消或超时后，测试实现用一次合成唤醒让原生 driver 继续已有队列。建议在放行前验证原生入口能在认领前改为 next-turn，并覆盖取消竞态。[DSH 原生 inbox 实现](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/inbox.ts)
+- **fork 沿用原生继承。** 已验证父历史含 pin 消息时子会话沿用原消息，即使当前绑定已有新版，子会话也不会叠加另一份。fork 早于注入点、其他 seeded 入口及 compaction 后持有何种 pin 内容尚待验证。需要先确定原生投影行为，再决定何时补注。
+- 缺片覆盖使用确定性夹具。真实供应商对最终消息的编码、裁剪和入模，实际模型能否从小本本发现规律，Electron 界面、QQ 投递、其他插件的外发路径和常规自主调度均留待单独验收。持续 Core 或持久化不可用会停用 Review，普通对话仍依赖所需的原生存储和 Core 调用，本轮只验证了可恢复的单次故障。
