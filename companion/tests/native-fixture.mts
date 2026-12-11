@@ -4,12 +4,16 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 
 export const name = "companion-fixture";
-export const inject = ["llm", "agents", "sessions"];
+export const inject = ["llm", "agents", "sessions", "subprocess", "sessionPersistence", "tools"];
 const model = { provider: "companion-test", id: "fixture", name: "Companion fixture", contextWindow: 65536, inputModalities: ["text", "image"] };
 const send = (type: string, fields: object = {}) => console.log("COMPANION_TEST " + JSON.stringify({ type, ...fields }));
 const text = (message: any) => (message?.content ?? []).filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n");
 
-export function apply(ctx: Context) {
+export async function apply(ctx: Context, config: any = {}) {
+  const probe = config.reviewProbe
+    ? await (await import("./review-probe.mts")).installReviewProbe(ctx, config.reviewProbe, send) : undefined;
+  const ordinary = new Map<string, number>();
+  const outward = new Map<string, string[]>();
   class Fixture extends LlmAdapter {
     async listModels() { return [model]; }
     async resolveModel() { return model; }
@@ -20,7 +24,7 @@ export function apply(ctx: Context) {
         yield { type: "finish", reason: { kind: "stop" } };
         return;
       }
-      const user = messages.filter((message: any) => ["user", "companion-followup", "companion-internal"].includes(message.source.kind)).at(-1);
+      const user = messages.filter((message: any) => ["user", "companion-followup", "companion-internal", "companion-review-probe"].includes(message.source.kind)).at(-1);
       const content = text(user);
       const internal = sessionId.startsWith("session-companion-internal-");
       const activity = user?.source.kind === "companion-followup";
@@ -45,6 +49,94 @@ export function apply(ctx: Context) {
         send("tool", { sessionId, id, name, args });
         return { type: "tool-call-delta", index: 0, id, name, argumentsDelta: JSON.stringify(args) };
       };
+      const isA = probe && user?.source.kind === "user" && content.startsWith("TEST_PROBE_A ");
+      const isB = probe && user?.source.kind === "user" && content.startsWith("TEST_PROBE_B ");
+      const isReview = probe && user?.source.kind === "companion-review-probe";
+      if (isA || isB || isReview) {
+        const toolNames = (request.tools ?? []).map((item: any) => item.name ?? item.function?.name);
+        const prefix = "fixture-" + user.id + "-";
+        const got = (name: string) => result(prefix + name);
+        const using = (name: string, toolName: string, arguments_: object) => tool(prefix + name, toolName, arguments_);
+        const end = { type: "finish", reason: { kind: "stop" } };
+        if (isA || isB) {
+          send("probe-ordinary", { sessionId, names: toolNames, label: isA ? "A" : content.split(" ").slice(0, 2).join(" ") });
+          if (isA && !got("choose")) yield using("choose", "review_probe_choose", { scenario: content.split(" ")[1] });
+          else if (isB && content === "TEST_PROBE_B write" && !got("write")) {
+            yield using("write", "memory_create", { text: "Foreground B index" });
+          } else yield { type: "text-delta", index: 0, text: isA ? "ANSWER_PROBE_A" : "ANSWER_" + content };
+          yield end;
+          return;
+        }
+        const scenario = await probe.observeRequest(request, user);
+        if (scenario === "schema-blocked") {
+          yield { type: "text-delta", index: 0, text: "PRIVATE_REVIEW_FINAL" };
+          yield end;
+          return;
+        }
+        if (scenario === "defer" && !got("defer")) {
+          yield using("defer", "review_probe_defer", {});
+          yield end;
+          return;
+        }
+        if ((scenario === "write" || scenario === "cancel") && !got("stage")) {
+          yield using("stage", "memory_create", { text: "Private review staged index" });
+          yield end;
+          return;
+        }
+        if (scenario === "cancel") {
+          send("probe-cancel-ready", { sessionId });
+          yield { type: "text-delta", index: 0, text: "PRIVATE_REVIEW_INTERRUPTED" };
+          await delay(5000, undefined, { signal });
+          yield end;
+          return;
+        }
+        if (scenario === "defer") {
+          yield { type: "text-delta", index: 0, text: "PRIVATE_REVIEW_FINAL" };
+          yield end;
+          return;
+        }
+        if (!got("page")) {
+          // Keep the first native Review step in flight while the runner queues ordinary prompts.
+          await delay(scenario === "zero" ? 2200 : 500, undefined, { signal });
+          yield using("page", "review_probe_page", {});
+          yield end;
+          return;
+        }
+        const page = JSON.parse(text(got("page")));
+        let broken = false;
+        for (const member of page.members) {
+          let offset: number | null = 0;
+          while (offset !== null) {
+            const call = member.position + "-" + offset;
+            if (!got(call)) {
+              yield using(call, "review_probe_material", { event_id: member.event_id, offset });
+              yield end;
+              return;
+            }
+            try {
+              offset = JSON.parse(JSON.parse(text(got(call))).payload).next_offset;
+            } catch {
+              broken = true;
+              break;
+            }
+          }
+          if (broken) break;
+        }
+        if (scenario !== "unconfirmed" && !got("confirm")) {
+          yield using("confirm", "review_probe_confirm", { expected_operations: scenario === "write" ? 1 : 0 });
+          yield end;
+          return;
+        }
+        if (scenario === "tool_error" && !got("blocked")) {
+          yield using("blocked", "review_probe_choose", { scenario: "zero" });
+          yield end;
+          return;
+        }
+        if (scenario === "tool_error") send("probe-blocked-result", { sessionId, result: text(got("blocked")) });
+        yield { type: "text-delta", index: 0, text: "PRIVATE_REVIEW_FINAL" };
+        yield end;
+        return;
+      }
       if (internal) {
         if (!result("internal-blocked")) {
           yield tool("internal-blocked", "role_read", { role: "profile" });
@@ -199,6 +291,7 @@ export function apply(ctx: Context) {
   ctx.llm.registerAdapter([model.provider], new Fixture());
   ctx.on("agent/inbox/claimed", ({ agent, turn, message }) => {
     const source = message.source;
+    if (probe && source.kind === "user" && "rpcId" in source) ordinary.set(agent.id, turn);
     send("claim", { sessionId: agent.id, turn, rpcId: "rpcId" in source ? source.rpcId : undefined });
   }, { global: true });
   ctx.on("session/event", (session, event) => {
@@ -209,6 +302,16 @@ export function apply(ctx: Context) {
     });
     if (event.type === "user/message" && event.data.source.kind === "companion-recall") {
       send("recall-admitted", { sessionId: session.id, seq: event.seq, own: session.isOwnSeq(event.seq) });
+    }
+    if (probe && event.type === "assistant/message" && !event.data.interrupted &&
+        ordinary.get(session.id) === event.data.turn) {
+      outward.set(session.id, [...(outward.get(session.id) ?? []), text(event.data.message)]);
+    }
+    if (probe && event.type === "turn/end" && ordinary.get(session.id) === event.data.turn) {
+      if (event.data.reason.kind === "completed") send("probe-outward", { sessionId: session.id, turn: event.data.turn,
+        texts: outward.get(session.id) ?? [] });
+      ordinary.delete(session.id);
+      outward.delete(session.id);
     }
     if (event.type === "turn/end") send("end", { sessionId: session.id, turn: event.data.turn, reason: event.data.reason.kind });
     if (event.type === "assistant/message") send("reply", {

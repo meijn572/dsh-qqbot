@@ -65,7 +65,15 @@ async function prepare(options, data) {
   if (options.fixture) {
     const fixture = join(profile, "native-fixture.mts");
     await cp(options.fixture, fixture);
-    entries.unshift({ id: "companion-fixture", name: fixture.replaceAll("\\", "/") });
+    if (options.reviewProbe) {
+      await cp(join(root, "tests", "review-probe.mts"), join(profile, "review-probe.mts"));
+      if (!options.reviewProbeStock) entries.push({
+        id: "preset-companion-review-probe", name: "@deepseek-ai/dsh-agent-preset",
+        config: { id: "companion-review-probe", plugins: [] },
+      });
+    }
+    entries.unshift({ id: "companion-fixture", name: fixture.replaceAll("\\", "/"),
+      ...(options.reviewProbe ? { config: { reviewProbe: { ...config, coreArgs: [] } } } : {}) });
     patches.push(
       { id: "agent-default-model", config: { provider: "companion-test", model: "fixture" } },
       { id: "llm-deepseek", disabled: true },

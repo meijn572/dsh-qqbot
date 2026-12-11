@@ -76,7 +76,8 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
       return result.value;
     }
     const observe = (pred, description) => until(() => entries.find(pred), description);
-    const create = async () => (await rpc("session/create", { cwd: host.workspace })).sessionId;
+    const create = async () => (await rpc("session/create", { cwd: host.workspace,
+      ...(options.reviewProbe && !options.reviewProbeStock ? { agentPreset: "companion-review-probe" } : {}) })).sessionId;
     async function submit(sessionId, text, requestId = randomUUID()) {
       const value = await rpc("session/prompt", {
         requestId, sessionId, mode: "queue", content: [{ type: "text", text }],
@@ -98,6 +99,7 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
     await work({ entries, observe, create, submit, settle, talk, rpc, database: host.database });
   } catch (error) {
     if (diagnostics) console.error(diagnostics);
+    if (options.reviewProbe) console.error(entries.filter(e => e.type.startsWith("probe-")).slice(-15));
     throw error;
   } finally {
     if (options.desktop && processHandle.connected) processHandle.send({ type: "shutdown" });
@@ -115,7 +117,7 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
 }
 
 const report = [];
-try {
+async function baseline() {
   const persistent = join(scratch, "persistent");
   let ordinary;
   let interrupted;
@@ -307,7 +309,96 @@ try {
     assert.deepEqual(db.exploration_entry, []);
     assert.deepEqual(db.exploration_run, []);
   }
-  console.log(JSON.stringify({ phase: 4, report }, null, 2));
+}
+try {
+  if (process.env.COMPANION_TEST_REVIEW_PROBE !== "only") await baseline();
+  if (process.env.COMPANION_TEST_REVIEW_PROBE) {
+    const scenarios = process.env.COMPANION_TEST_REVIEW_CASES?.split(",") ??
+      ["zero", "write", "missing", "cancel", "unconfirmed", "tool_error", "flush", "stock", "defer"];
+    for (const scenario of scenarios) {
+      const shouldCommit = ["zero", "write"].includes(scenario);
+      let verified;
+      const db = await withHost(join(scratch, "probe-" + scenario), false, "silence", async (native) => {
+        const id = await native.create();
+        const other = scenario === "zero" ? await native.create() : undefined;
+        const ordinaryA = await native.submit(id, "TEST_PROBE_A " + scenario + " " + "long original ".repeat(900));
+        const aEnd = await native.settle(id, ordinaryA);
+        assert.equal(aEnd.reason, "completed");
+        const started = await native.observe(e => e.type === "probe-start" && e.sessionId === id, "trusted review start");
+        const review = await native.observe(e => e.type === "probe-request" && e.sessionId === id, "review request");
+        assert.equal(started.context.session_id, id);
+        assert.ok(started.context.run_id && started.context.attempt_id);
+        assert.equal(review.turn, aEnd.turn + 1);
+        assert.equal(review.hasA, true);
+        const allowed = ["memory_create", "review_probe_confirm", "review_probe_defer", "review_probe_material", "review_probe_page"];
+        assert.deepEqual(review.names, scenario === "stock" ? [...allowed, "subagent"] : allowed);
+        assert.equal(started.batch.member_count, 2);
+        if (scenario === "cancel") {
+          await native.observe(e => e.type === "probe-cancel-ready" && e.sessionId === id, "cancellable staged plan");
+          const beforeCancel = databaseState(native.database);
+          assert.equal(beforeCancel.review_operation.length, 1);
+          assert.equal(beforeCancel.revision.some(e => e.text === "Private review staged index"), false);
+        }
+        const b1 = await native.submit(id, "TEST_PROBE_B write");
+        const b2 = await native.submit(id, "TEST_PROBE_B second");
+        if (scenario === "cancel") await native.rpc("session/cancel", { sessionId: id });
+        const otherEnd = other ? await native.talk(other, "TEST_OTHER ongoing outside Review") : undefined;
+        const ending = await native.observe(e => e.type === "probe-settled" && e.sessionId === id, "review settlement");
+        const endB1 = await native.settle(id, b1);
+        const endB2 = await native.settle(id, b2);
+        assert.equal(endB1.reason, "completed");
+        assert.equal(endB2.reason, "completed");
+        assert.equal(endB1.turn, review.turn + 1);
+        assert.equal(endB2.turn, review.turn + 2);
+        assert.equal(ending.state, shouldCommit ? "completed" : ({ cancel: "cancelled", defer: "deferred" }[scenario] ?? "failed"), JSON.stringify(ending));
+        if (otherEnd) assert.ok(native.entries.indexOf(otherEnd) < native.entries.indexOf(ending));
+        assert.equal(ending.kind, scenario === "cancel" ? "aborted" : "completed");
+        assert.equal(Boolean(ending.receipt), shouldCommit);
+        assert.ok(native.entries.indexOf(ending) < native.entries.findIndex(e =>
+          e.type === "probe-ordinary" && e.sessionId === id && e.label === "TEST_PROBE_B write"));
+        const reviewRequests = native.entries.filter(e => e.type === "probe-request" && e.sessionId === id);
+        assert.ok(reviewRequests.every(e => e.hasA && !e.hasQueuedInput));
+        assert.equal(native.entries.some(e => ["probe-mixed", "probe-settle-error"].includes(e.type)), false);
+        assert.equal(native.entries.some(e => e.type === "probe-schema-error"), scenario === "stock");
+        const shown = native.entries.filter(e => e.type === "reply" && e.sessionId === id && e.turn === review.turn);
+        if (scenario !== "cancel") assert.ok(shown.some(e => e.text === "PRIVATE_REVIEW_FINAL"));
+        if (scenario === "zero") {
+          const privateReply = shown.find(e => e.text === "PRIVATE_REVIEW_FINAL");
+          const history = await native.rpc("session/page", { address: { kind: "session", sessionId: id },
+            throughSeq: privateReply.seq, maxMessages: 40 });
+          assert.match(JSON.stringify(history), /PRIVATE_REVIEW_FINAL/);
+        }
+        assert.ok(native.entries.filter(e => e.type === "probe-outward").every(e =>
+          (e.sessionId !== id || e.turn !== review.turn) && e.texts.every(text => !text.includes("PRIVATE_REVIEW"))));
+        const bRequests = native.entries.filter(e => e.type === "probe-ordinary" && e.label.startsWith("TEST_PROBE_B"));
+        assert.ok(bRequests.length >= 2 && bRequests.every(e => e.names.includes("memory_create") &&
+          !e.names.includes("review_probe_material")));
+        if (scenario === "missing") assert.ok(native.entries.some(e => e.type === "probe-fragment" && !e.valid));
+        if (scenario === "tool_error") assert.ok(native.entries.some(e => e.type === "probe-blocked-result" && e.result));
+        if (scenario === "flush") assert.ok(native.entries.some(e => e.type === "probe-flush-error"));
+        const claimBeforeSettlement = native.entries.findIndex(e => e.type === "claim" && e.rpcId === b1) <
+          native.entries.indexOf(ending);
+        verified = { id, started, ending, b1, b2, probes: reviewRequests.length, reviewTurn: review.turn,
+          claimBeforeSettlement };
+      }, { reviewProbe: true, reviewProbeStock: scenario === "stock", desktop: process.env.COMPANION_TEST_REVIEW_DESKTOP === "1" });
+      const { id, started, ending, b1, b2, probes, reviewTurn, claimBeforeSettlement } = verified;
+      assert.equal(db.review_cursor[0].through_row, shouldCommit ? started.batch.end_at : 0);
+      assert.equal(db.review_attempt.length, 1);
+      assert.equal(db.review_attempt[0].state, ending.state);
+      assert.equal(db.review_attempt[0].session_id, id);
+      assert.equal(db.review_member.length, 2);
+      assert.equal(db.review_delivery.filter(e => e.acknowledged && e.complete).length, shouldCommit ? 2 :
+        ["missing", "cancel", "stock", "defer"].includes(scenario) ? 0 : 2);
+      if (shouldCommit) assert.ok(db.review_delivery.length >= 3, "At least two fragments of A plus its assistant response");
+      assert.equal(db.dialogue.some(e => e.text.includes("PRIVATE_REVIEW") || e.text.startsWith("Fixture review.")), false);
+      for (const rpcId of [b1,b2]) assert.equal(db.dialogue.filter(e => e.event_id === id + ":user:" + rpcId).length, 1);
+      assert.equal(db.revision.filter(e => e.text === "Private review staged index").length, scenario === "write" ? 1 : 0);
+      assert.equal(db.revision.filter(e => e.text === "Foreground B index").length, 1);
+      report.push({ case: "Same-session Review probe", scenario, state: ending.state, reviewTurn, probes,
+        fragments: db.review_delivery.length, cursor: db.review_cursor[0].through_row, claimBeforeSettlement });
+    }
+  }
+  console.log(JSON.stringify({ phase: process.env.COMPANION_TEST_REVIEW_PROBE ? "5.1" : 4, report }, null, 2));
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 }

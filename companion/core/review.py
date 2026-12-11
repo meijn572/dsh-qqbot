@@ -67,11 +67,16 @@ class Review(PlannedExecution):
                 "state": row["state"], "graph_revision": row["graph_revision"],
                 "failure": row["failure"], "receipt": json.loads(row["receipt"]) if row["receipt"] else None}
 
-    def start(self, owner, batch_id, session_id, run_id):
+    def start(self, owner, batch_id, session_id, run_id, *, foreground=False):
         self._owner(owner)
+        if type(foreground) is not bool:
+            raise ValueError("invalid review session mode")
         for label, key in (("batch", batch_id), ("session", session_id), ("run", run_id)):
             required_text(key, f"review {label} ID", 200)
         with write_transaction(self.db):
+            if self.cognition.active_session(session_id) != foreground or self._one(
+                    "SELECT 1 FROM exploration_run WHERE session_id=? OR run_id=?", session_id, run_id):
+                raise ValueError("review requires a separate trusted session and run, or a registered foreground session")
             if previous := self._one("SELECT * FROM review_attempt WHERE run_id=?", run_id):
                 if (batch_id, session_id, owner) != (previous["batch_id"], previous["session_id"], previous["owner"]):
                     raise ValueError("review run identity conflict")
@@ -79,9 +84,6 @@ class Review(PlannedExecution):
             batch = self._pending()
             if batch is None or batch["id"] != batch_id:
                 raise ValueError("no such pending review batch")
-            if self.cognition.active_session(session_id) or self._one(
-                    "SELECT 1 FROM exploration_run WHERE session_id=? OR run_id=?", session_id, run_id):
-                raise ValueError("review requires a separate trusted session and run")
             if self._one("SELECT 1 FROM review_attempt WHERE batch_id=? AND state IN ('active','ready')", batch_id):
                 raise ValueError("review batch already has an in-flight attempt")
             identifier = uuid4().hex
