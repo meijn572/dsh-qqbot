@@ -547,3 +547,87 @@ SQLite v8 新增 `exploration_entry`、`exploration_run`、`exploration_delivery
 隔离工作树保留由实际 v7 基线生成的合成库 `companion/.state/phase4-v7-baseline.sqlite3`，SHA-256 为 `310db52b22c67e915f80c55605dce7074ea5f964fc16a0fd65beaad36104353b`。副本实际升级至 v8，旧回执可查询、冻结证据可随原 ready 计划继续结算，SQLite 完整性及外键检查通过。回滚先停止隔离 Host，再切回 Phase 3 Patch 1 并使用 v7 备份的副本，v8 库另存供核验。
 
 长期回顾由受信合成宿主终局驱动。真实 DSH 独立 Session、模型入模和裁剪、终局/取消/flush 映射、后台调度和结果投递留待 Phase 5 验证。Electron 窗口和 QQ 本轮未实测。等待独立复审。
+
+---
+
+## REFACTOR-008 · Phase 5 方案审查
+
+Task ID: REFACTOR-008 · Phase 5 Task 0  
+Status: REVIEWED · AWAITING DECISIONS AND IMPLEMENTATION AUTHORIZATION
+
+**建议按下列条件批准分段实施。** Phase 4 的固定批次、暂存、CAS 和 Core 结算可以复用。上线前需要证明两条宿主边界。第一，内部 Session 的原话、工具结果和输入入口对普通会话通路隔离。第二，完整材料到达经核验的模型请求边界后，Host 才能确认交付。两项都应先用真实 DSH 生命周期和确定性模型夹具验证；实际所选模型配置及供应方请求路径另行验收。
+
+审查基于 Phase 4 代码 `d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c`。核验时 `refactor-008-phase4` 与 `refactor-008-phase5` 均指向该提交。本机 DSH Desktop 和 ASAR 核心包均为 0.2.1-rc.3，并对照该版本上游源码与 Companion 已有隔离用例。此次是静态审查，未运行用例、迁移、模型或 QQ。 [现有 DSH 回归](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/tests/verify-native.mjs#L274) · [DSH 0.2.1-rc.3 发布提交](https://github.com/deepseek-ai/deepseek-harness/commit/1f81c047fc48fa190a683e469daa699857e9afe8)
+
+### 1. Review 原生 Session 与工具接缝
+
+**可行，须区分工具展示、执行权限与 Session 访问。** 现有 `runInternal` 已用 `agents.withoutInitiator`、`agents.create`、`followup`、`whenIdle` 运行独立 Session。现有 `agent/created` 对内部前缀直接全禁工具。DSH 的 guard 只能追加拒绝，后续 guard 无法放开。建议保留旧内部执行分支的全禁规则，为有私有 Host 租约且已完成初始化的认知 Session 使用单独分支。用原生 `agents.create({ setup })` 在发布前完成作用域、闸门和 System Prompt 安装，配置失败即终止创建。 [当前 Adapter](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/adapter/index.mts#L75) · [当前 runInternal](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/adapter/index.mts#L206) · [原生创建 setup](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent/src/index.ts#L100) · [单调 guard](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/tools/src/index.ts#L1134)
+
+工具采用**仅认知 Agent 作用域注册**，Host 从 `review.describe(context)` 取 schema，再与本地明确的允许清单取交集。用 `agent.ctx.tools.presentAs('native')` 及 `restrict({allow: []})` 屏蔽继承工具，再让 scope guard 和每个执行闭包校验实际 Agent 对象、Session、当前尝试、匹配的原生 turn、已登记工具与存活信号。现有 registry 的限制针对继承工具，同 scope 工具和 PTC 的 `run_code` 有独立入口。验收要比对实际发出的工具 schema，并检查 scope 新增工具仍被拒绝。写入、确认及有前后依赖的材料调用按原生 exclusive 执行，不能靠并行请求抵达 Core 的顺序。外部能力、普通 owner 即时写及其他插件统一拒绝。 [原生工具展示](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/tools/src/index.ts#L985) · [继承过滤规则](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/tools/src/index.ts#L1098) · [作用域工具与 PTC](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/tools/src/index.ts#L1209) · [原生工具串行契约](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/tools/src/index.ts#L1311)
+
+| 模型可见能力 | 受信路由 |
+| --- | --- |
+| 批次页和完整原话 | 批次预览调用 `review.page`。完整原话包装为 `review.material` 分片，Host 验证交付后才调用 `review.acknowledge`。可另给带相同 fence 的邻域 ID 枚举。 |
+| 历史和认知读取 | `original_search`、`memory_search/read`、`role_read`、`pin_read`、`entry_list/read` 走 `review.tool`。证据区间走 `review.evidence_view`。 |
+| 认知和入口写入 | 现有 memory、role、pin、entry 写工具走 `review.tool` 暂存。Host 用已验证的执行身份和原生 callId 构造私有信封。 |
+| 完成或暂缓 | 模型可表达 `confirm` 的计划完成意图或 `defer`。Host 驱动可信终局。模型工具参数不含 owner、session、run、终局、时间戳或交付确认。 |
+
+方案中的 `original_read` 是模型需要的能力名。当前前台工具走 `Memory.read`，该函数不执行 Review fence。现有 `review.describe/tool` 也没有暴露前台的读原话入口。最小实现是以 `material/evidence_view` 封装独立执行的读原话能力，保持完整分片和可信确认；若需连续窗口，范围查询同样使用该快照。 [前台部分原话 API](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/domains.py#L233) · [认知工具清单](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/planned_execution.py#L16) · [完整材料与证据](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/planned_execution.py#L70)
+
+**普通会话可访问性需要先做专门验证。** `withoutInitiator` 只清除发起者归属，Session 前缀也只被当前 Companion 识别。DSH 的 list/search 有 remoteAccess 筛选，而 owner 在当前上游策略中默认允许，普通 prompt 也按 Session 取 Agent。因此使用共享会话目录时不能推定内部结果不可见。首选验证宿主能对持久登记的认知 Session 同时限制 list/search、page/follow、prompt/steer、fork、恢复与外部转发，并回归自带 Desktop IPC。测试需覆盖冷恢复和继承。若同一部署缺少完整拦截点，最小替代是隔离的原生 DSH Host 组合及 Session 存储，保留同一个受信 Core，认知 Host 不挂通用会话/QQ 路由。在隔离边界通过前只使用合成夹具。 [普通会话读取](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/api/session-controller/src/index.ts#L275) · [普通会话提交](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/api/session-controller/src/commands.ts#L319) · [owner 访问基线](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/api/remote-access/src/index.ts#L194) · [旧内部输出与工具守卫夹具](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/tests/verify-native.mjs#L274)
+
+### 2. 开放小本本快照与完整交付
+
+**可做执行时快照，完整交付与上下文额度需单独验收。** `entry_list` 当前返回预览并按每页已提交状态筛选，`entry_read` 只读当前内容，入口没有历史版本正文。因此在 `review.start` 的事务中冻结当时全部 open 条目的有序 ID/version/content，按 attempt 保存，重复同 run 读取相同快照。重试新 attempt 重新冻结入口，此时 Phase 3 批次及原话 fence 仍复用。建议私有 `review.bootstrap(context, cursor)` 返回带总量、位置、digest、明确续页和末页的 manifest。Host 启动时主动提供正文，分页由 Host 主动推进，`entry_list` 仍供模型查现在的条目。 [当前入口列表与读取](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/entries.py#L61) · [批次尝试建立](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/review.py#L70)
+
+优先把全部条目放进容量允许的首个请求。超预算时先在同一 Review Session 走分片初始化，允许读取控制信息，Host 逐页确认实际请求边界，再放开批次正文、认知写入和 confirm。合成上下文包含明显的资料边界，入口正文只作为数据。记录已交付的顺序和摘要，恢复按原快照重放。入口注入不会生成 `entry_mark_reviewed` 的当前版本阅读凭据，仍须单独完整 `entry_read`、显式暂存与成功结算。入口在尝试期间被编辑时，编辑以看见的版本提交 CAS，旧版本冲突时重新读取。最小复用方案保留现有实时 `entry_read` 产生审视凭据，注入页无此凭据。 [入口 CAS 与读取凭据](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/entries.py#L84) · [暂存凭据校验](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/planned_execution.py#L175)
+
+有限上下文与“所有入口必须在同一个请求里完整可见”无法同时无限扩展。建议主人认可**同一会话分片完整交付、交付完毕后才开放分析材料**，并明确模型端不能证明是否逐条理解。若要求同时可见且预算不足，标记此次无法完整交付并暂缓。严禁用截断、系统自动摘要或只给可选入口来替代完整原文。 [DSH 请求派生](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/agent.ts#L676)
+
+### 3. global pin 一次性注入及人格画像
+
+**可行，需持久化快照与注入恢复。** 当前 `Cognition.open_session` 的 `session_snapshot` 同时被 `active_session` 用作前台资格，且拒绝已登记的内部执行 Session。建议复用一个内部事务函数来查角色 ID/revision 与 active global pin 当时的 binding version、node revision。前台仍由 `session.open` 授权，内部只在可信认知 start/lease 中建立上下文，保存至独立会话快照表。角色内容按固定 revision 注入 System Prompt。global 索引正文由 Host 序列化为一次性合成 User Message，经现有 `agent/pre-step` 入场路径，在第一条可信实际请求前加入，使用独立来源 `companion-session-context`。DSH 对 `runtime-context` 有特殊替换行为，建议使用自有来源。冻结条目只按 revision 取正文，材料引用仍由原话工具控制。 [角色快照与前台资格](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/cognition.py#L91) · [现有合成消息](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/adapter/index.mts#L114) · [原生消息入场](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/agent.ts#L422)
+
+先在 Core 写入待注入快照、唯一注入键和确定性正文摘要，再生成 DSH 消息。原生 `createUserMessage` 每次生成新 ID，恢复去重依据持久来源标记中的会话注入键及摘要，消息 ID 可作为回执附加字段。确认实际 Session 的 child-owned `user/message` 已追加，调用 native flush，然后记录持久 seq 和状态。崩溃恢复用 `sessionPersistence.open(id,'read')` 分页核对自己的原生事件；发现匹配事件只补记回执，确认没有该事件且有完整日志依据时才补投。未知、错误摘要或重复匹配要停止重放等待核对。合成来源继续由 `dialogue` 排除，内部 Session 整体不挂前台捕获。空绑定及已有历史的旧 Session 应记为无需补投或 legacy，避免升级后把今天的绑定当成历史快照。 [消息 ID 生成](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/llm/llm/src/message.ts#L221) · [持久重放分页](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/adapter/dialogue.mts#L172) · [原话来源过滤](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/adapter/dialogue.mts#L19)
+
+另需验证两个边界。DSH fork 会继承原生前缀，父 Session 的合成 pin 可能进入子会话模型请求。仅靠 child-owned 去重无法过滤继承内容。先验证可否在受支持的出站投影按来源和原 Session 排除父注入，再为子会话送自己的快照；若无法隔离，由主人明确 fork 的继承预期。顺序执行允许，租约只约束在途。默认给每个认知执行新建 Session，使“角色按 Session 固定”与“用新执行时背景”同时成立。显式复用时需保证角色快照符合需要，并验证上一 run 的材料、证据或工具权限没有越过本 run 边界。 [原生派生消息与压缩](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/session/src/index.ts#L970) · [Session 恢复与 fork 修复](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/session/src/repair.ts#L203)
+
+### 4. 完整执行时序、交付证据与终局
+
+1. **准备与占用。** Host 在可信入口通过 `candidate/prepare` 复用或创建批次，申请 Session 的活动租约，再在同一 Core 写事务绑定 attempt、角色/pin 和开放入口快照。记录预期原生任务消息 ID 及启动位置。跨 Review/Exploration 同 Session 只允许一个持有者，Core 起机恢复从持久运行记录重建；Host 只对真正持有且匹配的对象放权。结束时等待取消或完成、drain/dispose 后释放。Phase 4 的同批唯一索引覆盖批次，当前缺同 Session 跨类型的持久活动约束。 [既有开始边界](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/review.py#L70) · [既有 Exploration 运行身份](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/exploration.py#L25)
+2. **装配与提交输入。** 以 scoped setup 绑定可信路由，先安装事件监听，再发布认知 Agent。用已登记的原生合成任务消息和 notebook/global pin manifest 启动。以匹配 Session、自己 seq 和任务消息 ID 的 `turn/start`、原生 `user/message` 入场确认拥有该 turn，超预算时先按独立的初始化 turn 逐页交付，登记各自消息 ID，只有之后明确定址的分析 turn 可以触发结算。额外的非预期用户/steer/followup 输入中止尝试。并行前台 Session 继续捕获，固定批次快照不移动。 [现有入场观察](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/adapter/index.mts#L219) · [原生 turn 开关](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/agent.ts#L295)
+3. **交付与确认。** DSH 会记录 `tool/result`，也会从可投影、可压缩的 surface 重新派生 request messages。工具执行成功或事件落盘都不能单独作交付证明。建议 5.1 在实际 provider dispatch 前的已选路由记录可匹配的请求消息/片段摘要，核对分片在本次调用完整存在且对应模型调用已进入正常路径后再签发 Core ACK。在确定性 adapter 上检查实际 `request.messages`，真实选用的供应方要再覆盖 adapter 后续编码或裁剪。上游 `agent/request` 只提案请求配置，不能靠它读取最终消息。未找到通用的供应方送达回执；如该路由无可验证接缝，只能报告有效入模未证明并阻止生产结算。模型自报、回显投递 token、工具结果出现这三者都不能代替该核对。 [工具结果持久记录](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/tool-calls.ts#L269) · [配置 waterfall](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/agent.ts#L564) · [最终消息派生](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/agent.ts#L676) · [LLM 派发边界](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/llm/llm/src/index.ts#L956)
+4. **可信最终结算。** `confirm` 只冻结计划。等同一原生 turn 正常 `turn/end`、`whenIdle`、在途调用排空、无取消，核验 flush 返回 true。DSH 可在无输入或工具结束语义下出现 completed，也会把工具失败物化为结果，因此 Host 必须核对实际模型请求、错误锁存、Core ready 及同一执行输入。首个验收采用严格模式，非预期工具拒绝和异常使尝试失败。建议在已验证穷尽覆盖的确认之后留一次正常收尾，由 Host 与 Core 按顺序完成结算。SQLite 中持久化可重放的已验终局意图（绑定原生 turn、起止 seq、消息身份、校验摘要），在确认 `ctx.sessions.flush` 成功并可读取相应持久事件以后记录。再用稳定 terminal_id 调 `review.finish(succeeded)`。取消先写入可信状态，并与成功结算由 Core 原子定胜负。 [whenIdle 与错误收敛](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/agent.ts#L237) · [completed 的分支](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/agent.ts#L319) · [flush 的布尔与失败语义](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/session/src/index.ts#L1308) · [Core 确认、终局与幂等](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/planned_execution.py#L204)
+5. **冷恢复。** 先查 Core 是否已有成功/失败回执。没有回执时，以原生只读 `read(offset,len)` 校验握手标记、own seq 与匹配的终局，只有持久的 Host 已验意图与原生日志一致且没有已受理取消时重放同一终局。只有普通 `turn/end`、无 matched 入场、残缺日志、未知 flush 结果或冲突身份均采用 `abandoned`；原批次由新 attempt 重试，游标保持。DSH 会给开口日志补 `interrupted`/ `forked` 闭合，这类事件不符合成功资格。生产终局意图存 Core；上游 `appendPluginRecord` 明文限制实验包、迁移只尽力保留，不建议把它当必需的业务回执。 [读取持久 Session](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/session/session-persistence-jsonl/src/index.ts#L388) · [原生补闭合](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/session/src/repair.ts#L203) · [实验记录约束](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/session/src/index.ts#L468) · [Core 按已知身份读取/结算](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/planned_execution.py#L215)
+
+### 5. 自主触发与频率
+
+**可复用捕获完成钩子作为提醒机会。** 当前 `dialogue` 在可信 Owner turn 结束后先 reconcile/flush，现有回调随后调用 `host.dialogue_completed`。Phase 5 可利用此接缝计算 `review.candidate`，在下一次合格 Owner turn 给出简短候选状态，或注册专用声明式前台工具供模型查询。模型显式选 start 或 defer，Host 只接受受信 Owner 调用，然后脱离前台 turn 的生命周期后台驱动。候选建议报告状态和有界积压数。v8 接口只有状态、cursor 及可选批次，必要时补最小数量、近期终局元数据的只读投影。接单先去重，prepare 再定有界前缀。失败重试遵守同一固定批次及退避，`empty` 时的开放入口不触发执行。现有 Activity 的 followup 及内存 pending 不做可靠调度。 [捕获后机会](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/adapter/dialogue.mts#L212) · [当前接线](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/adapter/index.mts#L64) · [candidate 与 prepare](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/review.py#L33)
+
+建议默认后台提醒关闭，可信手动触发和暂停/恢复可用。若主人开启提醒，可先试 **至少 8 条未整理原话且两次提醒间隔至少 30 分钟**，失败重试同样受冷却约束；待结算批次优先可手工重试。数量只是减少打扰的预算，是否申请由模型决定，手动触发可省略冷却但仍需通过权限、空范围和活动租约检查。暂停默认停止新启动，取消在途另设明确动作。需要跨重启保存 pause 及最近提醒时间，避免重启时反复提示。没有固定每日/每周任务，长期 Exploration 只接受明确私有请求。
+
+### 6. DAG 的使用规范
+
+**只改说明，沿用 DAG 校验与结构。** 建议共用一段指导覆盖前台 `GUIDANCE`、私有 `describe`、`memory_link/reconnect` 和 README。建议文字为「parent → child 表示从 parent 沿一个有意义的认知脉络值得继续读的下层理解。child 可以是具体例子、组成、表现或展开，并可有多个 parent。相似、同属大话题或猜测有关不足以连边。已有清楚的共同上层理解时可建上层节点；待验证的联系写进入口。独立可检索的不确定观察可入 DAG，注明证据和不确定性，同时考虑是否值得留一个未来观察方向。避免同步复制正文，优先修订现有索引和入口。」无需增加 edge type、Node 状态或语义评分。 [前台描述](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/main.py#L43) · [连边、重连工具说明](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/main.py#L138) · [私有工具说明](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/planned_execution.py#L194)
+
+### 7. 建议 v9 的最小持久结构
+
+| 结构 | 最小职责 |
+| --- | --- |
+| `managed_session_context` | Session ID 与用途。保存人格/画像冻结引用和 pin 注入键、摘要、状态、已持久事件 seq。前台旧角色快照可复用已有引用。该表本身不授予前台资格。 |
+| `session_global_pin` | 每个 Session 的稳定序及 binding ID/version、node ID/revision。引用已有历史，按需取正文。 |
+| `cognitive_host_run` | 使用现有 attempt/run 记录的主键及 Session ID，记录活动租约状态、原生任务消息与 turn/seq、终局验收标记/摘要及取消状态。对活动含清理期的 Session 设部分唯一约束。Host 通过可信读取枚举未完成绑定，业务回执继续归入原 Core 表。 |
+| `review_open_entry` | attempt、位置、entry ID/version、冻结内容。清单和顺序 ACK 可附于对应 Host run；只存完成验证所需元数据。 |
+
+两类上下文资格需在同一短写事务内建立。v8→v9 以新增表和索引为主，保持 v8 业务回执、Stage、原话、图和角色数据原值；旧前台 Session 的身份照原表检查。新库与 v3–v8 迁移链同测，老库旧活动尝试保留原状态，无法定位可信 Host 后由显式废弃流程处理。测试升级失败回滚、真正 v8 数据迁移和权限校验。回滚先停止隔离宿主，恢复迁移前 v8 数据库副本及对应程序；DSH 日志单独留存且与同一备份时点对齐，v9 已提交变化不通过降版程序强行搬回。 [当前 v8 表与事务开启](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/store.py#L130) · [当前迁移链](https://github.com/meijn572/dsh-qqbot/blob/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c/companion/core/store.py#L235)
+
+### 8. 实施拆分与放行标准
+
+| 阶段及依赖 | 最小交付与验收 |
+| --- | --- |
+| **5.1 原生能力探针，独立起步** | 用真实 DSH Host + 确定性 adapter，从私有会话启动到 scoped gate、实际 schema 核对、完整工具结果经过模型请求、匹配 turn/end、flush 和 cold log。验证普通会话不能列出、读取、驱动或接收内部输出，测试故障时失败关闭。重点测工具报错但 turn completed、分片裁剪、Web/Desktop IPC 与并发前台。这是最大风险项，也可先用一条合成原话走完 `prepare→ACK→confirm→finish` 零修改固定批次，生产开关仍关闭。 |
+| **5.2 v9 和可靠上下文，依赖 5.1 接缝** | 事务迁移、活动租约、内部角色、Notebook 快照与 global pin 注入。验证跨重启去重、同 Session 并发拒绝/终局后释放、并发入口修改 CAS、旧会话与 fork、长入口完整多页。测试每个崩溃边界及原话/证据过滤。 |
+| **5.3 真正的 Review 结算链，依赖 5.1、5.2** | 受限原生 Review 全工具及 Host 终局。验收固定范围、漏页拒绝、入口加 DAG 混合提交和冲突回滚、旧/错 run、重复终局、前台继续聊天、恢复再试、持久回执和无外发。之后才按明确授权验证实际选用模型的入模与语义。 |
+| **5.4 主人控制与提醒，依赖 5.3** | 可信手动调用、pause/resume、可配置提醒及冷却，验证失败和空范围不连环启动、仅后台执行有新材料的 Review。显式 Exploration 复用初始化时可单独验收，归入按需能力。 |
+
+待主人决定三件事。第一，是否认可开放入口完整多页初始化，以及超过上下文上限时的处置。对于 global 索引总量无法放进一条上下文消息，也需确认前台继续对话并明确记录注入未完成，或暂缓该 Session 初始化。第二，是否要求内部 Session 对主人自己的普通会话目录也不可见；建议以默认隔离为目标，若共享 Host 接缝不足，确认采用私有原生 Host 组合。第三，确认是否启用建议提醒门槛和冷却，或先只手动运行。进入实施前由 Chat 和主人确认，停在方案审查。
