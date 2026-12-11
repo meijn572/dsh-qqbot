@@ -38,6 +38,7 @@ export async function apply(ctx: Context, config: any = {}) {
       const decoded = (id: string) => JSON.parse(text(result(id)));
       const system = messages.filter((message: any) => message.role === "system").map(text).join("\n");
       const recalls = messages.filter((message: any) => message.source.kind === "companion-recall").map(text);
+      const names = (request.tools ?? []).map((item: any) => item.name ?? item.function?.name);
       const profileAt = system.match(/"profile":\{"revision":(\d+)/)?.[1] ?? "0";
       send("model", {
         sessionId, label, profile: +profileAt, persona: system.includes("FIXTURE_PERSONA_V1"),
@@ -51,6 +52,10 @@ export async function apply(ctx: Context, config: any = {}) {
         guard: JSON.stringify(result("internal-blocked") ?? {}).includes("cannot use tools"),
         denied: JSON.stringify(result("unknown-owner") ?? {}).includes("owner context unavailable"),
         reviewDenied: text(result("unknown-review")).includes("owner context unavailable"),
+        ...(config.trial ? { system, names,
+          runtimeContext: messages.filter((m: any) => m.source.kind === "runtime-context").map(text),
+          userSources: [...new Set(messages.filter((m: any) => m.role === "user").map((m: any) => m.source.kind))],
+        } : {}),
       });
       const tool = (id: string, name: string, args: object) => {
         send("tool", { sessionId, id, name, args });
@@ -64,6 +69,66 @@ export async function apply(ctx: Context, config: any = {}) {
           yield tool(id + "-write", "memory_create", { text: "Native foreground committed" });
         } else yield { type: "text-delta", index: 0, text: "ANSWER_NATIVE_B" };
         yield { type: "finish", reason: { kind: "stop" } };
+        return;
+      }
+      if (config.trial && (content === "TEST_SEED_PINS" || content === "TEST_ENUMERATE_PINS")) {
+        const prefix = "pins-" + user.id + "-";
+        const got = (key: string) => result(prefix + key);
+        const decode = (key: string) => decoded(prefix + key);
+        const call = (key: string, name: string, args: object) => tool(prefix + key, name, args);
+        const end = { type: "finish", reason: { kind: "stop" } };
+        if (content === "TEST_SEED_PINS") {
+          for (let i = 0; i < 3; i++) {
+            const create = "create" + i, read = "read" + i, set = "set" + i;
+            if (!got(create)) {
+              yield call(create, "memory_create", { text: "Trial overflow " + i + " " + "context ".repeat(645) });
+              yield end;
+              return;
+            }
+            const node_id = decode(create).node_id;
+            if (!got(read)) {
+              yield call(read, "memory_read", { node_id });
+              yield end;
+              return;
+            }
+            if (!got(set)) {
+              const { graph_revision, head_revision } = decode(read);
+              yield call(set, "pin_set", { node_id, scope: "global", active: true, expected_graph_revision: graph_revision,
+                expected_nodes: [{ node_id, revision: head_revision }] });
+              yield end;
+              return;
+            }
+          }
+        } else {
+          const marker = messages.find((m: any) => m.source.kind === "companion-global-context");
+          const pinText = text(marker);
+          const snap = JSON.parse(pinText.slice(pinText.indexOf("{"), pinText.lastIndexOf("}") + 1));
+          const visible = new Set(snap.items.map((item: any) => item.node_id));
+          let after;
+          const items = [];
+          for (let page = 0;; page++) {
+            const key = "page" + page;
+            if (!got(key)) {
+              yield call(key, "global_pin_list", { after, limit: 2 });
+              yield end;
+              return;
+            }
+            const value = decode(key);
+            items.push(...value.items);
+            if (value.next_after === null) break;
+            after = value.next_after;
+          }
+          const omitted = items.find(item => !visible.has(item.node_id));
+          if (omitted && !got("omitted")) {
+            yield call("omitted", "memory_read", { node_id: omitted.node_id, revision: omitted.node_revision });
+            yield end;
+            return;
+          }
+          send("trial-pin-enumeration", { sessionId, omitted: snap.omitted, total: items.length,
+            visible: visible.size, found: omitted && decode("omitted").node_id === omitted.node_id });
+        }
+        yield { type: "text-delta", index: 0, text: "ANSWER_" + content };
+        yield end;
         return;
       }
       const nativeA = user?.source.kind === "user" && content.startsWith("TEST_NATIVE_A ");
@@ -86,7 +151,8 @@ export async function apply(ctx: Context, config: any = {}) {
           hasA: messages.some((m: any) => m.role === "assistant" && text(m) === "ANSWER_NATIVE_A"),
           hasB: messages.some((m: any) => m.source.kind === "user" && text(m).startsWith("TEST_NATIVE_B") &&
             messages.indexOf(m) > messages.indexOf(a)),
-          names: request.tools?.map((t: any) => t.name),
+          names,
+          largestMaterial: Math.max(0, ...messages.filter((m: any) => m.role === "tool" && text(m).includes('"delivery_id"')).map((m: any) => text(m).length)),
           notebook: content.slice(content.indexOf("Notebook data")),
           denied: got("denied") && text(got("denied")),
           outboundDenied: got("outbound") && text(got("outbound")),
@@ -98,12 +164,12 @@ export async function apply(ctx: Context, config: any = {}) {
           yield end;
           return;
         }
-        if (!got("denied") && scenario === "write") {
+        if (!got("denied") && scenario === "write" && names.includes("subagent")) {
           yield call("denied", "subagent", {});
           yield end;
           return;
         }
-        if (!got("outbound") && scenario === "write") {
+        if (!got("outbound") && scenario === "write" && names.includes("send_message")) {
           yield call("outbound", "send_message", {});
           yield end;
           return;
@@ -424,7 +490,7 @@ export async function apply(ctx: Context, config: any = {}) {
     }
     if (event.type === "agent/inbox/spliced") event.data.inserted.forEach((message, index) => {
       if ("rpcId" in message.source) send("admitted", {
-        sessionId: session.id, rpcId: message.source.rpcId, time: event.time, seq: event.seq, index,
+        sessionId: session.id, rpcId: message.source.rpcId, time: event.time, seq: event.seq, index, target: event.data.target,
       });
     });
     if (event.type === "user/message" && event.surfaceOp === "append" && event.data.source.kind === "companion-global-context") {

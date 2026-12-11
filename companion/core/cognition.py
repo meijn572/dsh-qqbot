@@ -4,7 +4,7 @@ import json
 import re
 from uuid import uuid4
 
-from domains import integer, required_text
+from domains import PAGE_LIMIT, integer, required_text
 from store import write_transaction
 
 
@@ -121,6 +121,32 @@ class Cognition:
             FROM session_pin_item i JOIN revision r ON (i.node_id,i.node_revision)=(r.node_id,r.revision)
             WHERE i.conversation=? ORDER BY i.binding_id""", (conversation,)).fetchall()
         return {**dict(context), "items": [dict(row) for row in items]}
+
+    def frozen_pins(self, caller, after=None, limit=20):
+        integer(limit, "pin page size", 1, PAGE_LIMIT)
+        boundary = "" if after is None else required_text(after, "binding ID", 64)
+        rows = self.db.execute("""SELECT binding_id,binding_version,node_id,node_revision
+            FROM session_pin_item WHERE conversation=? AND binding_id>? ORDER BY binding_id LIMIT ?""",
+            (caller.conversation, boundary, limit + 1)).fetchall()
+        return {"items": [dict(row) for row in rows[:limit]],
+                "next_after": rows[limit - 1]["binding_id"] if len(rows) > limit else None}
+
+    def inherit_pin_context(self, conversation, token, seq):
+        required_text(token, "inherited context token", 64)
+        integer(seq, "native context sequence")
+        with write_transaction(self.db):
+            source = self.db.execute("SELECT conversation FROM session_pin_context WHERE token=?", (token,)).fetchone()
+            if source is None or source[0] == conversation:
+                raise ValueError("unknown inherited Companion global context")
+            updated = self.db.execute("""UPDATE session_pin_context SET injected_seq=?
+                WHERE conversation=? AND injected_seq IS NULL""", (seq, conversation))
+            if updated.rowcount != 1:
+                raise ValueError("native context receipt conflict")
+            self.db.execute("DELETE FROM session_pin_item WHERE conversation=?", (conversation,))
+            self.db.execute("""INSERT INTO session_pin_item
+                SELECT ?,binding_id,binding_version,node_id,node_revision FROM session_pin_item WHERE conversation=?""",
+                (conversation, source[0]))
+        return True
 
     def mark_pin_context(self, conversation, token, seq):
         integer(seq, "native context sequence")

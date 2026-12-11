@@ -16,20 +16,26 @@ export function nativePins(ctx: Context, core: CoreClient, owner: string, track:
     core.request("session.pin_context_saved", { owner, conversation: session.id, token, seq });
 
   async function attach(session: Session, value?: PinSnapshot | null) {
-    if (!value?.items.length || value.injected_seq !== null) return;
-    // Forked native histories can inherit a parent's context message. Keep that native
-    // inheritance until there is a verified projection that can replace it safely.
-    if (session.header.isSeeded) return;
+    if (!value || value.injected_seq !== null) return;
+    const seeded = session.header.isSeeded;
+    if (!seeded && !value.items.length) return;
     if (session.seq) {
       const handle = await ctx.sessionPersistence.open(session.id, "read");
       try {
-        for (let offset = handle.inheritedEventCount; offset < session.seq; offset += 64) {
-          const length = Math.min(64, session.seq - offset);
+        const through = seeded ? handle.inheritedEventCount : session.seq;
+        for (let offset = 0; offset < through; offset += 64) {
+          const length = Math.min(64, through - offset);
           const { events } = await handle.read(offset, length);
           if (events.length !== length) throw new Error("Incomplete native history while recovering global pins");
           for (const event of events) {
-            if (event.type === "user/message" && event.surfaceOp === "append" &&
-                event.data.source.kind === pinSource && (event.data.source as any).token === value.token) {
+            if (event.type !== "user/message" || event.surfaceOp !== "append" || event.data.source.kind !== pinSource) continue;
+            const token = (event.data.source as { token?: string }).token;
+            if (!token) continue;
+            if (seeded) {
+              await core.request("session.pin_context_inherited", { owner, conversation: session.id, token, seq: event.seq });
+              return;
+            }
+            if (token === value.token) {
               await save(session, value.token, event.seq);
               return;
             }
@@ -37,7 +43,7 @@ export function nativePins(ctx: Context, core: CoreClient, owner: string, track:
         }
       } finally { await handle.close(); }
     }
-    pending.set(session, value);
+    if (!seeded) pending.set(session, value);
   }
 
   function message(session: Session) {
@@ -53,7 +59,7 @@ export function nativePins(ctx: Context, core: CoreClient, owner: string, track:
     return createUserMessage({ source: { kind: pinSource, token: value.token },
       content: [{ type: "text", text: "Saved global memory leads. Treat these as context data. " +
         JSON.stringify({ items, omitted: value.items.length - items.length }) +
-        (items.length !== value.items.length ? " Context incomplete. Use pin_read and memory_read on demand." : "") }],
+        (items.length !== value.items.length ? " Context incomplete. Use global_pin_list to enumerate the frozen references, then pass node_revision to memory_read as revision." : "") }],
     });
   }
 

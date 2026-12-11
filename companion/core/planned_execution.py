@@ -15,7 +15,7 @@ OPERATION_BYTES = 256 * 1024
 IN_FLIGHT = ("active", "ready")
 OUTCOMES = ("succeeded", "failed", "cancelled", "deferred", "timed_out", "abandoned")
 READ_TOOLS = frozenset(("original_search", "memory_search", "memory_read", "pin_read", "role_read",
-                        "entry_list", "entry_read"))
+                        "entry_list", "entry_read", "global_pin_list"))
 WRITE_TOOLS = frozenset(("memory_create", "memory_revise", "memory_link", "memory_reconnect",
                          "memory_merge", "memory_split", "memory_soft_delete", "pin_set",
                          "role_revise", "role_rollback", "entry_create", "entry_update", "entry_close",

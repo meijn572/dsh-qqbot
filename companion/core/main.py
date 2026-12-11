@@ -157,6 +157,10 @@ class Core:
             Tool("memory_soft_delete", "Retire an ordinary node, preserving its ID, revisions, evidence and organization edges. "
                  "Explicitly move or deactivate each active binding.",
                  {"node_id": NODE_ID, "reason": REASON, **STRUCTURE_VERSIONS}, dag.soft_delete),
+            Tool("global_pin_list", "Find node IDs and revisions of this session's frozen global pins, including omitted items. "
+                 "Use memory_read with the returned node_id and pass node_revision as revision. Follow next_after as after until null.",
+                 {"after": optional("string", "Last binding ID from the previous page."),
+                  "limit": optional("integer", "Page size, up to 30.")}, graph.frozen_pins, contextual=True),
             Tool("pin_read", "Read the node's persistent context bindings and recent lifecycle records.",
                  {"node_id": NODE_ID, "after": optional("string", "Last binding ID of the previous page.")}, dag.pin_read),
             Tool("pin_set", "Create, deactivate or reactivate a persistent context binding on an ordinary node. "
@@ -196,6 +200,10 @@ class Core:
     def mark_pin_context(self, owner, conversation, token, seq):
         self.caller(owner, conversation, 0)
         return self.cognition.mark_pin_context(conversation, token, seq)
+
+    def inherit_pin_context(self, owner, conversation, token, seq):
+        self.caller(owner, conversation, 0)
+        return self.cognition.inherit_pin_context(conversation, token, seq)
 
     def caller(self, owner, conversation, turn):
         self.verify_owner(owner)
@@ -278,6 +286,7 @@ class Core:
             "host.execution_finished": self.execution_finished,
             "session.open": self.open_session,
             "session.pin_context_saved": self.mark_pin_context,
+            "session.pin_context_inherited": self.inherit_pin_context,
             "memory.capture": self.capture,
             "memory.checkpoint": self.checkpoint,
             "memory.capture_state": self.restore_capture,

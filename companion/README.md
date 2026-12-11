@@ -1,6 +1,53 @@
-# Companion Phase 2
+# Companion
 
-Companion 使用 DSH 官方桌面入口。TypeScript Adapter 负责原生会话、事件和工具，独立 Python Core 通过 UTF-8 JSON-lines 持有 SQLite。已验证版本为 DSH Desktop 0.2.1-rc.3、Node 22 和 Python 3.14。
+Companion 在原生 DSH Web 中运行。TypeScript Adapter 接入原生会话、事件与工具，独立 Python Core 用 UTF-8 JSON Lines 管理 SQLite v9。Phase 5.3 专属试用已针对 DSH Desktop 安装包 0.2.1-rc.3、Node 22 和 Python 3.14 验证。
+
+## Windows 专属 Web 试用
+
+先在单独的目录检出试用分支。在已有该分支的检出目录时，直接从该目录开始。
+
+```powershell
+$code = Join-Path $env:LOCALAPPDATA 'CompanionTrialCode'
+git clone --single-branch --branch refactor-008-phase5 https://github.com/meijn572/dsh-qqbot.git $code
+Set-Location $code
+$install = 'D:\ds_harness'
+$python = 'D:\python\python.exe'
+$trialRoot = Join-Path $env:LOCALAPPDATA 'CompanionTrial'
+$state = Join-Path $trialRoot 'trial-01'
+$personaFile = Join-Path $trialRoot 'persona.txt'
+New-Item -ItemType Directory -Force -Path $trialRoot | Out-Null
+'请用中文陪我聊天，语气自然。' | Set-Content -LiteralPath $personaFile -Encoding UTF8
+node companion/scripts/host.mjs --trial --install "$install" --python "$python" --data-dir "$state" --persona-file "$personaFile" --review-timeout 300
+```
+
+按实际安装位置修改 `$install` 和 `$python`，把示例中文换成自己的人格。可用 `--initial-profile-file <UTF-8 文件>` 提供初始画像，默认空。初始值只在创建库时使用，之后的人格和画像沿用数据库中的历史与修订。
+
+浏览器打开原生 DSH。也可在同一终端复制 `dsh web:` 后的完整地址。地址使用本机 `127.0.0.1` 和每次分配的端口，首次进入用到地址中的本地登录信息。需要只打印地址时加 `--no-open`。会话、配置、工作区和 SQLite 都放在 `$state` 下。
+
+在 Web「设置 → 模型」配置试用所用的 DeepSeek 或支持的自定义模型路由，用聊天输入框的模型菜单选择。根据所选路由在本 profile 登录或保存自己的密钥。启动器隔离继承的模型凭据环境变量，DSH 只可使用该试用的本地凭据和试用目录下自行配置的 `.env`。支持思考强度的模型可在模型菜单调整，支持自定义预算的模型可在模型设置中填写上下文窗口与最大输出 token。
+
+聊几轮后在普通聊天框输入「请整理一下近期经历」。模型可用 `review_choose` 开始或暂缓。实际进入整理时会在同一会话出现独立回合。可用下面的只读命令按 Session、turn 和 attempt 核对是否真的结算。建议先用几轮可核对的经历观察原话、索引复用、证据和小本本，再开始日常试用。整理期间发出的普通消息会排队，包括浏览器的插话发送方式。保持单个试用 Host，先等待本轮结算再请求下一轮。整理超时默认 300 秒，可用 `--review-timeout 30` 到 `--review-timeout 1800` 调整。失败保留原批次供手动重试。标题走本地回退，自动整理和长期回顾关闭。
+
+在启动终端按 Ctrl+C 停止。在新 PowerShell 中重新设置 `$install`、`$python`、`$state`，从同一检出目录执行下面的命令继续。第二组独立实验用一个新的空数据目录，并再次提供 `--persona-file`。
+
+```powershell
+node companion/scripts/host.mjs --trial --install "$install" --python "$python" --data-dir "$state" --review-timeout 300
+```
+
+### 只读查看试用记忆
+
+```powershell
+& $python -B companion/tests/inspect_db.py (Join-Path $state 'companion.sqlite3') --summary
+& $python -B companion/tests/inspect_db.py (Join-Path $state 'companion.sqlite3')
+```
+
+第一条查看当前角色、开放和关闭入口、整理游标与最近 Review。状态 `active` 表示处理中，`ready` 表示已确认暂存计划，`completed` 与 `receipt` 对应实际提交。失败、超时、取消和暂缓有各自状态。第二条为完整本地视图，可查 `dialogue` 原话、`node` 与 `revision` 索引、`edge` 连边、`evidence` 证据、`pin_binding` 及会话冻结引用。原话出现只证明已捕获，是否纳入已提交的整理以前进后的 cursor 和对应回执为准。
+
+### 试用配置范围
+
+`companion` 原生 Profile 复用 `dsh-base` 和 `dsh-web-app`。默认 Companion Preset 只加原生上下文压缩，模型只看到 Companion 工具。启用同会话 Review 和 global pin。普通启动仍沿用原 Web Profile，Review 默认关闭。只读工具 `global_pin_list` 可分页找出预算外冻结索引，再按返回的 node ID 和 revision 读取。父历史含已注入的 pin 时，fork 继承同一条上下文和对应冻结引用。fork 早于注入点以及 compaction 后的持续索引仍待验证。
+
+本轮已用原生 Web 与确定性模型验证流程，并验证真实配置能启动到本机 Web。真实供应商的最终请求及实际认知质量由主人主动试用。Electron 窗口与 QQ 不属于此入口。
 
 ## 在隔离环境验证
 
@@ -26,7 +73,7 @@ Start-Process 'D:/ds_harness/DeepSeek Harness.exe'
 
 夹具依次输入 `TEST_FIRST I collect amber kites.`、`TEST_BUILD Organize what I collect.`、`TEST_OLD Continue this session.`，再创建新会话，输入 `TEST_NEXT amber kites`。用 `TEST_CANCEL` 检查停止。退出后用 `python -B tests/inspect_db.py .state/companion.sqlite3` 只读检查 SQLite。Electron 用户数据和单实例锁独立于 DSH Home，因此桌面验证需要独立 Windows 用户或 VM。
 
-启动实际试用需新建数据目录、去掉 `--fixture`，并通过 `--persona` 提供初始人格，`--initial-profile` 可提供画像起稿。未提供画像时为空。Core 可独立用 `python -B core/main.py --database <新路径> --subject companion --initial-persona <用户设定>` 运行。启动器生成 SQLite v5 新库。隔离的旧 Companion v3 依次迁移到 v4、v5，v4 可直接事务迁移到 v5。v2/v1 或陌生数据库继续拒绝。
+从仓库根目录设置 `COMPANION_TEST_TRIAL=1` 后执行 `node companion/tests/verify-native.mjs`，验证与实际试用同一套 Profile 和 Preset。Core 可独立用 `python -B core/main.py --database <新路径> --subject companion --initial-persona <用户设定>` 运行。当前创建 SQLite v9，支持 Companion v3–v8 的事务升级。v1、v2 或陌生数据库继续拒绝。
 
 ## Phase 2 图维护
 
@@ -86,6 +133,6 @@ SQLite v8 在事务中新增入口、长期 run、交付和暂存表，并为 Ph
 - Core 用本次会话、回合和实际读工具视图绑定证据。搜索结果仅预览，`original_read` 返回完整消息及有序上下文。证据可选择一个或多个已读片段，版本历史保存成员 ID，迟到消息不改变原引用。长片段可分次读取，现有对话上下文不自动作为证据。
 - 原话可独立全域或范围搜索及分页，索引使用同一数据上的有界 DAG 查询。首版以字面关键词查原话和索引。新回合少量自动索引召回允许为空，通过原生上下文一次进入模型历史。画像与人格的固定快照按逻辑会话持久保存；对当前认知的修订通过工具回执读取。角色、索引历史和原话都不产生外部动作权限。
 - 只保存真实用户入场记录和成功回合实际由宿主持久化的助手文本，排除推理、工具和纯合成/内部回合。顺序消费原生事件并在 Host flush 后原子保存已确认位置、当前回合所需数据及召回 ID/revision。恢复时直接读取 SQLite 状态，仅在状态欠缺时异步分页回补持久化事件。原 v3 会话首次初始化时也按页补建所需状态。没有宿主持久化副本的记录无法回放。源时间与 SQLite 摄取序各有职责。附件保存引用，不复制内容。原话记录不能证明用户已看到屏幕内容。
-- 自动短笔记已退出产品路径。现有静态模块、通用的主会话 followup 和独立执行请求仍可验证。独立请求按本次原生 Session 和输入事件收集结果，成功或失败由 Core 保留终态回执。重启后可查已提交回执。例行批次和绑定注入属于后续阶段。
+- 自动短笔记已退出产品路径。现有静态模块、通用的主会话 followup 和独立执行请求仍可验证。独立请求按本次原生 Session 和输入事件收集结果，成功或失败由 Core 保留终态回执。重启后可查已提交回执。同会话新增整理与 global pin 在 Phase 5.3 专属试用中启用。例行批次仍留待后续。
 
-阶段回退使用 REFACTOR-009 的代码和升级前的 v4 隔离数据库备份。退出测试 Host 后更换数据目录，保留 v5 副本用于定位问题。
+回退时先停止 Host，再使用目标版本的代码和对应版本的独立数据库备份。专属试用可以使用新的空数据目录。

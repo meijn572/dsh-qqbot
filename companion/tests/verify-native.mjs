@@ -32,7 +32,8 @@ async function until(check, description, timeout = 12000) {
 async function withHost(dataDir, activity, mockActivity, work, options = {}) {
   const host = await startHost({
     install, python, dataDir, activity, activityDelay: 0.25, initialPersona: "FIXTURE_PERSONA_V1",
-    subject: "fixture", fixture, mockActivity, ...options,
+    subject: "fixture", fixture: options.noFixture ? undefined : fixture,
+    captureOutput: options.noFixture, noOpen: options.noFixture, mockActivity, ...options,
   });
   const processHandle = host.processHandle;
   const entries = [];
@@ -56,17 +57,17 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
   });
   try {
     await Promise.race([
-      until(() => launchUrl && entries.some((entry) => entry.type === "fixture-ready"), "native host readiness", 30000),
+      until(() => launchUrl && (options.noFixture || entries.some(entry => entry.type === "fixture-ready")), "native host readiness", 30000),
       finished.then((exit) => { throw new Error("Host exited early: " + JSON.stringify(exit)); }),
     ]);
     const origin = new URL(launchUrl).origin;
     const authenticated = await fetch(launchUrl, { redirect: "manual", signal: AbortSignal.timeout(4000) });
     const cookie = authenticated.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
     assert.ok(cookie, "Native Web launch URL must issue the test cookie");
-    async function rpc(method, request) {
+    async function call(method, args) {
       const response = await fetch(origin + "/api/" + method, {
         method: "POST", headers: { "content-type": "application/json", cookie, origin, referer: origin + "/" },
-        body: JSON.stringify({ type: "client-request", rpcId: randomUUID(), method, payload: { args: { request } } }),
+        body: JSON.stringify({ type: "client-request", rpcId: randomUUID(), method, payload: { args } }),
         signal: AbortSignal.timeout(8000),
       });
       const { result } = await response.json();
@@ -75,9 +76,14 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
       }
       return result.value;
     }
+    const rpc = (method, request) => call(method, { request });
     const observe = (pred, description) => until(() => entries.find(pred), description);
-    const create = async () => (await rpc("session/create", { cwd: host.workspace,
-      ...(options.reviewProbe && !options.reviewProbeStock ? { agentPreset: "companion-review-probe" } : {}) })).sessionId;
+    const create = async () => {
+      const created = await rpc("session/create", { cwd: host.workspace,
+        ...(options.reviewProbe && !options.reviewProbeStock ? { agentPreset: "companion-review-probe" } : {}) });
+      if (options.trial) assert.equal(created.agentPreset, "companion");
+      return created.sessionId;
+    };
     async function submit(sessionId, text, requestId = randomUUID()) {
       const value = await rpc("session/prompt", {
         requestId, sessionId, mode: "queue", content: [{ type: "text", text }],
@@ -95,15 +101,21 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
       assert.equal(end.reason, "completed");
       return end;
     }
-    await assert.rejects(startHost({ dataDir }), /already has a Companion host lock/);
-    await work({ entries, observe, create, submit, settle, talk, rpc, database: host.database });
+    await assert.rejects(startHost({ dataDir, trial: options.trial }), /already has a Companion host lock/);
+    if (options.trial) {
+      assert.equal(host.profileName, "companion");
+      assert.equal(new URL(origin).hostname, "127.0.0.1");
+      await assert.rejects(startHost({ dataDir }), /Choose an empty directory/);
+    }
+    await work({ entries, observe, create, submit, settle, talk, rpc, call, origin, cookie, authenticated, database: host.database });
   } catch (error) {
     if (diagnostics) console.error(diagnostics);
     if (options.nativeReview) console.error(entries.filter(e => ["claim", "end", "tool", "native-flush-fault"].includes(e.type)).slice(-20));
     if (options.reviewProbe) console.error(entries.filter(e => e.type.startsWith("probe-")).slice(-15));
     throw error;
   } finally {
-    if (options.desktop && processHandle.connected) processHandle.send({ type: "shutdown" });
+    if (options.noFixture) processHandle.kill();
+    else if (options.desktop && processHandle.connected) processHandle.send({ type: "shutdown" });
     else processHandle.stdin.end("stop\n");
     const exit = await Promise.race([finished, delay(5000, null, { ref: false })]);
     if (!exit) {
@@ -111,7 +123,7 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
       await finished;
       throw new Error("Companion DSH host did not shut down cooperatively");
     }
-    assert.equal(exit.code, 0, JSON.stringify(exit));
+    if (!options.noFixture) assert.equal(exit.code, 0, JSON.stringify(exit));
     if (options.desktop) assert.equal(desktopShutdown, true, "Desktop Host shutdown acknowledgement");
   }
   return databaseState(host.database);
@@ -350,10 +362,10 @@ async function nativeRecoveryIntegration() {
   report.push({ case: "Web Host cold recovery: replay recorded native terminal, abandon unknown outcome" });
 }
 
-async function nativePinIntegration() {
-  const persistent = join(scratch, "native-pins");
+async function nativePinIntegration(trial = false) {
+  const persistent = join(scratch, trial ? "trial-pins" : "native-pins");
   let firstId, secondId, childId, database;
-  const options = { nativeReview: true };
+  const options = { nativeReview: true, trial };
   const readPins = (native, id) => {
     const requests = native.entries.filter(e => e.type === "model" && e.sessionId === id);
     assert.ok(requests.length);
@@ -379,13 +391,31 @@ async function nativePinIntegration() {
     await native.talk(childId, "TEST_FORK");
     assert.deepEqual(readPins(native, childId), [["DAG midpoint fixture"]]);
     assert.equal(native.entries.filter(e => e.type === "pin-admitted" && e.sessionId === childId && e.own).length, 0);
+    if (trial) {
+      const roleEditor = await native.create();
+      await native.talk(roleEditor, "TEST_FIRST I collect amber kites.");
+      await native.talk(roleEditor, "TEST_BUILD Organize what I collect.");
+    }
     secondId = await native.create();
     await native.talk(secondId, "TEST_FIRST");
     assert.deepEqual(readPins(native, secondId).map(pins => pins.sort()), [["DAG survivor only", "Fixture near"]]);
+    if (trial) {
+      assert.ok(native.entries.some(e => e.type === "model" && e.sessionId === secondId && e.profile === 2 && e.profileText));
+      await native.talk(editor, "TEST_SEED_PINS");
+      const overflowId = await native.create();
+      await native.talk(overflowId, "TEST_ENUMERATE_PINS");
+      const proof = await native.observe(e => e.type === "trial-pin-enumeration" && e.sessionId === overflowId, "frozen pin navigation");
+      assert.ok(proof.omitted > 0 && proof.found);
+      assert.equal(proof.visible + proof.omitted, proof.total);
+    }
   }, options);
   assert.ok(first.session_pin_context.find(e => e.conversation === firstId).injected_seq >= 0);
   assert.ok(first.session_pin_context.find(e => e.conversation === secondId).injected_seq >= 0);
-  assert.equal(first.session_pin_context.find(e => e.conversation === childId).injected_seq, null);
+  const firstPin = first.session_pin_context.find(e => e.conversation === firstId);
+  assert.equal(first.session_pin_context.find(e => e.conversation === childId).injected_seq, firstPin.injected_seq);
+  const refs = id => first.session_pin_item.filter(e => e.conversation === id)
+    .map(({ conversation, ...reference }) => reference);
+  assert.deepEqual(refs(childId), refs(firstId));
   // Reproduce a flushed native context whose Core receipt was lost on shutdown.
   execFileSync(python, ["-B", "-c", [
     "import sqlite3,sys",
@@ -396,7 +426,7 @@ async function nativePinIntegration() {
     await native.talk(firstId, "TEST_RESTART");
     assert.deepEqual(readPins(native, firstId), [["DAG midpoint fixture"]]);
     assert.equal(native.entries.filter(e => e.type === "pin-admitted" && e.sessionId === firstId && e.own).length, 0);
-  }, options);
+  }, { ...options, ...(trial ? { initialPersona: undefined } : {}) });
   assert.deepEqual(restarted.session_pin_context, first.session_pin_context);
   assert.ok(restarted.dialogue.every(e => !e.text.includes("Saved global memory leads")));
   report.push({ case: "Web Host global pins: first admission, revisions, fork inheritance, restart and no capture" });
@@ -404,7 +434,8 @@ async function nativePinIntegration() {
 
 async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_CASES?.split(",") ??
     ["write", "zero", "missing", "unconfirmed", "cancel", "timeout", "flush", "defer", "lost_reply"], suite = "native") {
-  const desktop = process.env.COMPANION_TEST_REVIEW_DESKTOP === "1";
+  const trial = suite === "trial";
+  const desktop = !trial && process.env.COMPANION_TEST_REVIEW_DESKTOP === "1";
   for (const scenario of scenarios) {
     let first;
     let id;
@@ -417,6 +448,18 @@ async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_C
       assert.equal(aEnd.reason, "completed");
       const request = await native.observe(e => e.type === "native-review-request" && e.sessionId === id, "real Review model request");
       assert.equal(request.hasA, true);
+      if (trial && scenario === "write") {
+        const ordinary = native.entries.find(e => e.type === "model" && e.sessionId === id);
+        console.log("TRIAL_PROMPT " + JSON.stringify({ system: ordinary.system, tools: ordinary.names,
+          ordinarySources: ordinary.userSources,
+          runtimeContext: ordinary.runtimeContext.map(line => line.replace(/Current working directory:.*/, "Current working directory: <trial workspace>.")),
+          reviewTools: request.names }));
+        assert.match(ordinary.system, /FIXTURE_PERSONA_V1/);
+        assert.doesNotMatch(ordinary.system, /coding agent|DeepSeek Harness|working directory|AGENTS\.md|skill instructions|harness development/i);
+        assert.ok(ordinary.runtimeContext.every(line => !/file policy|approval policy|skills/i.test(line)));
+        assert.deepEqual([...ordinary.names].sort(), [...request.names].sort());
+        assert.ok(ordinary.names.every(name => /^(original_|memory_|role_|pin_|entry_|review_|global_pin_list)/.test(name)));
+      }
       const reviewEnd = () => native.observe(e => e.type === "end" && e.sessionId === id && e.turn === aEnd.turn + 1, "real Review end");
       const submitB = () => native.submit(id, "TEST_NATIVE_B queue", queued);
       if (scenario === "write" || scenario === "cancel") await submitB();
@@ -449,10 +492,20 @@ async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_C
         assert.equal(steerClaim.turn, bEnd.turn + 1);
         await native.observe(e => e.type === "end" && e.sessionId === id && e.turn === steerClaim.turn, "steered turn end");
         const reviewRequests = native.entries.filter(e => e.type === "native-review-request" && e.sessionId === id);
-        assert.ok(reviewRequests.every(e => !e.hasB && e.names.includes("subagent")));
-        assert.ok(reviewRequests.some(e => e.denied?.includes("unavailable in a Companion Review")), JSON.stringify(reviewRequests.at(-1)));
+        assert.ok(reviewRequests.every(e => !e.hasB));
         assert.ok(reviewRequests.some(e => /snapshot/.test(e.outside)));
-        assert.ok(reviewRequests.some(e => e.outboundDenied?.includes("unavailable in a Companion Review")));
+        if (trial) {
+          const inserts = native.entries.filter(e => e.type === "admitted" && e.rpcId === steered);
+          assert.deepEqual(inserts.map(e => e.target), ["next-turn"]);
+          assert.ok(!native.entries.some(e => e.type === "claim" && e.rpcId === steered && e.turn === rEnd.turn));
+          const largestMaterial = Math.max(...reviewRequests.map(e => e.largestMaterial));
+          assert.ok(largestMaterial > 8192);
+          console.log("TRIAL_MATERIAL " + largestMaterial);
+        } else {
+          assert.ok(request.names.includes("subagent"));
+          assert.ok(reviewRequests.some(e => e.denied?.includes("unavailable in a Companion Review")));
+          assert.ok(reviewRequests.some(e => e.outboundDenied?.includes("unavailable in a Companion Review")));
+        }
       }
       first = await until(() => {
         const state = databaseState(native.database);
@@ -464,6 +517,14 @@ async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_C
       })[scenario],
         JSON.stringify({ scenario, review: first.native_review, attempt: first.review_attempt, delivery: first.review_delivery }));
       const committed = ["write", "zero", "lost_reply"].includes(scenario);
+      if (trial) {
+        const summary = JSON.parse(execFileSync(python, ["-B", databaseInspector, native.database, "--summary"],
+          { encoding: "utf8", windowsHide: true }));
+        assert.equal(summary.recent_reviews[0].state, first.review_attempt[0].state);
+        assert.equal(summary.recent_reviews[0].turn, rEnd.turn);
+        assert.equal(summary.recent_reviews[0].staged_operations, 0);
+        assert.equal(Boolean(summary.recent_reviews[0].receipt), committed);
+      }
       assert.equal(first.review_cursor[0].through_row, committed ? 2 : 0);
       const foreground = native.entries.find(e => e.type === "native-foreground" && e.sessionId === id);
       assert.equal(foreground.sawCommit, scenario === "write");
@@ -493,7 +554,7 @@ async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_C
         assert.equal(first.dialogue.filter(e => e.event_id === id + ":user:" + steered).length, 1);
       }
       assert.equal(first.dialogue.filter(e => e.event_id === id + ":user:" + queued).length, 1);
-    }, { nativeReview: true, reviewTimeoutMs: scenario === "timeout" ? 250 : 15000, desktop,
+    }, { nativeReview: true, reviewTimeoutMs: scenario === "timeout" ? 250 : 15000, desktop, trial,
       ...(scenario === "lost_reply" ? { coreEntry: fileURLToPath(new URL("lost_review_reply.py", import.meta.url)) } : {}) });
     assert.ok(db.dialogue.every(e => !/PRIVATE_NATIVE_REVIEW|Companion Review of newly captured|Notebook data/.test(e.text)));
     report.push({ case: suite === "stock" ? "Stock preset actual authorization" : "Adapter native Review", scenario, desktop, id,
@@ -502,8 +563,35 @@ async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_C
   }
 }
 
+async function realTrialStartup() {
+  const previous = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "synthetic-trial-isolation-test";
+  try {
+    await withHost(join(scratch, "trial-real-startup"), false, "silence", async ({ call, origin, cookie, authenticated }) => {
+      assert.equal(authenticated.status, 303);
+      const page = await fetch(new URL(authenticated.headers.get("location"), origin),
+        { headers: { cookie }, signal: AbortSignal.timeout(4000) });
+      assert.equal(page.status, 200);
+      assert.match(await page.text(), /<html/i);
+      assert.ok(await call("settings/describe", {}));
+      const refs = await call("credentials/describe", { refs: ["DEEPSEEK_API_KEY"] });
+      assert.equal(refs.DEEPSEEK_API_KEY.configured, false);
+      assert.equal(refs.DEEPSEEK_API_KEY.writable, true);
+    }, { trial: true, noFixture: true, initialPersona: "隔离启动验收" });
+  } finally {
+    if (previous === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = previous;
+  }
+  report.push({ case: "Real trial startup: loopback Web, local settings and isolated credentials, no model request" });
+}
+
 try {
-  if (!["only", "pins", "recovery"].includes(process.env.COMPANION_TEST_NATIVE_REVIEW) && process.env.COMPANION_TEST_REVIEW_PROBE !== "only") await baseline();
+  if (process.env.COMPANION_TEST_TRIAL) {
+    await realTrialStartup();
+    await nativeIntegration(["write", "missing"], "trial");
+    await nativePinIntegration(true);
+  }
+  if (!process.env.COMPANION_TEST_TRIAL && !["only", "pins", "recovery"].includes(process.env.COMPANION_TEST_NATIVE_REVIEW) && process.env.COMPANION_TEST_REVIEW_PROBE !== "only") await baseline();
   if (process.env.COMPANION_TEST_NATIVE_REVIEW === "pins") await nativePinIntegration();
   else if (process.env.COMPANION_TEST_NATIVE_REVIEW === "recovery") await nativeRecoveryIntegration();
   else if (process.env.COMPANION_TEST_NATIVE_REVIEW) {
@@ -603,7 +691,9 @@ try {
         fragments: db.review_delivery.length, cursor: db.review_cursor[0].through_row, claimBeforeSettlement });
     }
   }
-  console.log(JSON.stringify({ phase: process.env.COMPANION_TEST_NATIVE_REVIEW ? "5.2" : process.env.COMPANION_TEST_REVIEW_PROBE ? "5.1" : 4, report }, null, 2));
+  const phase = process.env.COMPANION_TEST_TRIAL ? "5.3" :
+    process.env.COMPANION_TEST_NATIVE_REVIEW ? "5.2" : process.env.COMPANION_TEST_REVIEW_PROBE ? "5.1" : 4;
+  console.log(JSON.stringify({ phase, report }, null, 2));
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 }

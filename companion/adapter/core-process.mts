@@ -16,6 +16,7 @@ export interface CoreConfig {
   trustedOwnerProfile: boolean;
   coreArgs: string[];
   enableNativeReview: boolean;
+  forceNativeQueue: boolean;
   reviewTimeoutMs: number;
 }
 

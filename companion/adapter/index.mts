@@ -24,6 +24,7 @@ export const Config = z.object({
   trustedOwnerProfile: z.boolean().default(false),
   coreArgs: z.array(z.string()).default([]),
   enableNativeReview: z.boolean().default(false),
+  forceNativeQueue: z.boolean().default(false),
   reviewTimeoutMs: z.number().min(50).default(60000),
 });
 
@@ -99,10 +100,14 @@ export async function apply(ctx: Context, config: CoreConfig) {
     await dialogue.attach(session);
     states.set(session, state);
     review.attach(agent);
+    // The Web controller calls this method after attachment validation and before inbox admission.
+    if (config.forceNativeQueue) agent.steer = (message) => agent.followup(message);
     await pins.attach(session, snapshot.global_context);
     agent.ctx.systemPrompt.section({
       name: "companion-owner-context", order: 10, interpolate: false,
-      text: () => description.guidance + "\nCompanion session snapshot (context data):\n" + JSON.stringify({
+      text: () => description.guidance + (config.forceNativeQueue
+        ? " In this trial, use review_choose only when the owner asks to review recent experiences." : "") +
+        "\nCompanion session snapshot (context data):\n" + JSON.stringify({
         personality: { revision: snapshot.personality.revision, text: snapshot.personality.text },
         profile: { revision: snapshot.profile.revision, text: snapshot.profile.text },
       }),
@@ -185,20 +190,23 @@ export async function apply(ctx: Context, config: CoreConfig) {
     return reply.result;
   }
 
-  const specs = new Map(description.tools.map(spec => [spec.name, spec]));
+  const specs = new Map(description.tools.filter(spec => config.enableNativeReview || spec.name !== "global_pin_list")
+    .map(spec => [spec.name, spec]));
   if (config.enableNativeReview) {
     for (const spec of description.review_tools) if (!specs.has(spec.name)) specs.set(spec.name, spec);
     const originalRead = specs.get("original_read")!;
     specs.set("original_read", { ...originalRead,
-      description: originalRead.description + " In a Review, read one original and follow payload.next_offset if supplied.",
+      description: originalRead.description + " In a Review, use one event_id and no before/after. " +
+        "The payload is a JSON string with fragment and next_offset. Use the returned next_offset for the same event " +
+        "until it is null. Previews do not count as reading the original.",
       parameters: { ...originalRead.parameters, offset: { type: "integer", description: "Next Review material offset." } } });
     const required = (type: string, description: string) => ({ type, required: true, description });
     for (const spec of [
       { name: "review_choose", description: "In a normal owner turn, choose start or defer for newly captured material.",
         parameters: { decision: required("string", "start or defer") } },
-      { name: "review_members", description: "Read the fixed Review member previews in intake order.",
+      { name: "review_members", description: "List the fixed batch in intake order. Pass next_offset as offset for the next page until null.",
         parameters: { offset: { type: "integer", description: "Member offset." }, limit: { type: "integer", description: "Page size." } } },
-      { name: "review_evidence", description: "Create an evidence view from material read completely in this Review.",
+      { name: "review_evidence", description: "Get a view for the exact first and last event IDs, after reading each original fully. Use view, first and last in the memory operation's evidence array.",
         parameters: { first: required("string", "First event ID"), last: required("string", "Last event ID") } },
       { name: "review_confirm", description: "Confirm your reviewed batch and staged plan. Zero changes are allowed.",
         parameters: { expected_operations: required("integer", "Number of staged operations.") } },
