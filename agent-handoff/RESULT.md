@@ -631,3 +631,35 @@ Status: REVIEWED · AWAITING DECISIONS AND IMPLEMENTATION AUTHORIZATION
 | **5.4 主人控制与提醒，依赖 5.3** | 可信手动调用、pause/resume、可配置提醒及冷却，验证失败和空范围不连环启动、仅后台执行有新材料的 Review。显式 Exploration 复用初始化时可单独验收，归入按需能力。 |
 
 待主人决定三件事。第一，是否认可开放入口完整多页初始化，以及超过上下文上限时的处置。对于 global 索引总量无法放进一条上下文消息，也需确认前台继续对话并明确记录注入未完成，或暂缓该 Session 初始化。第二，是否要求内部 Session 对主人自己的普通会话目录也不可见；建议以默认隔离为目标，若共享 Host 接缝不足，确认采用私有原生 Host 组合。第三，确认是否启用建议提醒门槛和冷却，或先只手动运行。进入实施前由 Chat 和主人确认，停在方案审查。
+
+---
+
+## REFACTOR-008 · Phase 5.1 主会话原生探针
+
+Task ID: REFACTOR-008 · Phase 5.1  
+Status: ISOLATED PROBE COMPLETE · PRODUCTION BLOCKED
+
+### 结论与交付
+
+同一个真实 DSH Session 可以运行普通对话 A、受信整理 R、后续普通对话 B。使用确定性 adapter 和受限测试 preset 时，R 的实际请求保留了 A 的原生对话，固定批次可以完成零修改结算或带一项暂存写入结算。默认 DSH preset 的工具可见面、下一轮真实输入的原生认领时点，仍是生产接入的阻塞项。两项均有实际探针记录。 [探针](https://github.com/meijn572/dsh-qqbot/blob/a29c0dd582adf666ed408974b7a26e1c47463287/companion/tests/review-probe.mts)
+
+基线 `d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c`，交付分支 `refactor-008-phase5`，提交 `a29c0dd582adf666ed408974b7a26e1c47463287`。改动为 `core/review.py`、`scripts/host.mjs`、`tests/{inspect_db.py,native-fixture.mts,review-probe.mts,verify-native.mjs}`。Core 在私有 `review.start` 接口新增显式 `foreground` 模式，要求已登记的普通 Session，保持默认隔离入口、排他批次和独立 Exploration 边界。启动脚本仅在确定性夹具选项启用探针。夹具使用同一个 DSH Host 与同一隔离 SQLite 库，借额外私有 Core 连接等待前台捕获的持久投影。没有 v9 迁移及生产 Review 注册。 已核对远程分支指向本次提交。受限 preset 是测试条件，贡献的插件与默认 preset 有区别。 [基线对比](https://github.com/meijn572/dsh-qqbot/compare/d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c...a29c0dd582adf666ed408974b7a26e1c47463287)
+
+### 原生顺序与权限
+
+- 使用受信夹具工具模拟 A 内的模型选择，原生 `agent/turn-stopping` 通过 `agent.inbox.prepend('next-turn', …)` 预约 R。首个 pre-step 校验 A 的 completed 及捕获投影已越过其原生终局 seq，然后执行 candidate、prepare、start。用实际 Session 对象、消息 ID、own seq、turn 及私有 run/attempt 绑定；错误 run 被 Core 拒绝。观察到 A 为 turn 1、R 为 turn 2、排队后的 B 为 turns 3/4，模型请求未混入这些普通提示。另一个独立普通 Session 能在 R 结束前完成对话。 [原生首步认领](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/inbox.ts#L102) · [原生 turn 边界](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/agent.ts#L295) · [测试断言](https://github.com/meijn572/dsh-qqbot/blob/a29c0dd582adf666ed408974b7a26e1c47463287/companion/tests/verify-native.mjs)
+- **原生 claim 提前。** Web 与 Desktop 零修改均观测到 `claimBeforeSettlement=true`。DSH 在 R 的 `turn/end` 后先发起下一 `turn/start` 并认领下一条，再进入可等待的 pre-step。探针保证 B 的普通模型请求与工具执行在 R 的 flush/结算之后，认领事件本身更早。因此只证明模型处理顺序，严格的「R 结算后才原生认领 B」未成立。取消 R 后用 `keepInbox` 的原生取消路径，必要时让原生 `send` 唤醒保留队列，合成唤醒在 pre-step 剥离。固定使用原生 `mode=queue`。原生 `steer` 可送入 next-step，且 pre-step 已发生 claim。实际转向或改队列仍需在认领前由宿主明确限制或原生重定向，探针拒绝混入，未证实此类输入无损续处理。 [原生 claim 在 pre-step 之前](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/agent.ts#L267)
+- **默认 preset 的 R 工具展示未通过。** 即使 `presentAs('native')`、`restrict({allow: []})`，真实请求仍带 Agent 自己注册的 `subagent` schema。该场景发现额外工具就停止材料 ACK 和结算。受限测试 preset 的真实请求恰好包含 `review_probe_page/material/confirm/defer` 与由 scope 覆盖的 `memory_create`，并由执行层检查实际 Agent、Session、入场和 run。外部与无关工具、当前作用域之外的工具被拒绝，前台 B 的 `memory_create` 恢复即时写入。默认 preset 中额外 `subagent` 的实际调用未触发。 [继承过滤及 Agent 自有工具](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/tools/src/index.ts#L1098) · [subagent 自有注册](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/subagent/tool-subagent/src/index.ts#L341)
+
+### 材料、终局与输出
+
+- 以真实冻结成员页取 ID，长 A 分两片，A 的助手回复一片。Core 返回的材料只有在确定性 adapter 看到对应原生 callId 的完整 `request.messages` 内容、SHA-256 一致后才 ACK。下一片在前一片确认后才发起。模拟修改返回正文可以得到原生工具结果，但摘要不符，Core 覆盖未达成。有可信 Core ready、实际匹配的 `turn/end completed`、无锁存异常/取消、成功的 `ctx.sessions.flush` 和该 seq 的持久记录回读时，才发送带稳定终局键的 `review.finish`，相同终局可重放。首个探针将任何执行错误作为失败，尚未区分可恢复参数错误。 [原生请求构造](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/agent-loop/src/agent.ts#L676) · [原生 flush](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/session/src/index.ts#L1308) · [探针结算](https://github.com/meijn572/dsh-qqbot/blob/a29c0dd582adf666ed408974b7a26e1c47463287/companion/tests/review-probe.mts)
+- Web 与 Desktop Host IPC 的 `session/page` 都可见 R 的原生内部文本。实际 SQLite 原话没有这些文本，也没有合成整理提示。B 的消息 ID 各保存一次。夹具根据可信的真实用户 turn 生成的模拟普通输出不含 R 的文本。真实 Electron 窗口、QQ 及其他外部投递路径未运行。主 Session 的原生上下文不做全量冻结，本批冻结的是摄取前缀与受约束的交付。生产模型服务的编码、裁剪、传输及真实理解仍待验证。 [旧捕获规则](https://github.com/meijn572/dsh-qqbot/blob/a29c0dd582adf666ed408974b7a26e1c47463287/companion/adapter/dialogue.mts#L94)
+
+### 验收与后续拆分
+
+- `python -B companion/tests/core_test.py -v`，**34 项通过**。旧 review/exploration 权限与跨版本行为均回归。
+- `node companion/tests/verify-native.mjs` 的现有 **6 个隔离 Host 场景通过**，包含旧 generic internal 全禁工具与 Desktop 附件/输出隔离。用 `COMPANION_TEST_REVIEW_PROBE=only` 运行 Web 探针，**9 个场景达到预期**。零修改和一项暂存写入各结算 2 个成员，缺片、取消、未确认、工具异常、单次 Review flush 故障、默认 preset 白名单失配及主动暂缓均停在原游标。成功组核对实际原话、交付、游标和待写可见性。取消时未提交的写入在正常 B 恢复前丢弃。
+- `COMPANION_TEST_REVIEW_PROBE=only`、`COMPANION_TEST_REVIEW_CASES=zero`、`COMPANION_TEST_REVIEW_DESKTOP=1` 运行同一脚本，**Desktop Host IPC 零修改通过**。两种 Host 均以 `D:/ds_harness` 和 `D:/python/python.exe` 为测试路径。DSH 0.2.1-rc.3、Node 22.14.0、Python 3.14.5、SQLite 3.50.4。Python/Node 语法、Git diff 检查及弃用 Session API 扫描通过。故障针对单次 Review flush，未覆盖共享存储持续故障。原生超时注入、崩溃后可信终局重建、插入位置极限竞态和真实转向无损归队未验证。 [回归与探针脚本](https://github.com/meijn572/dsh-qqbot/blob/a29c0dd582adf666ed408974b7a26e1c47463287/companion/tests/verify-native.mjs)
+
+建议下一步先解决两个原生接缝。一是给现有 Agent 增加按 turn 生效的完整工具过滤，应覆盖 Agent 自有工具在实际 request 和执行两侧的能力。二是若产品坚持结算后才允许 native claim，应使用可等待的原生 between-turn 边界或等价原生队列控制，同时保证活动 R 期间 steer 入口转为普通 queue。确认接缝后再做持久的宿主终局、Notebook 和 global pin 上下文，最后接主人启动与提醒。生产路径保留关闭状态，等待独立审查。
