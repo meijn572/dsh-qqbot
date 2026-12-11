@@ -1,196 +1,197 @@
 # TASK
 
-Task ID: REFACTOR-008 · Phase 4 Task 0
-Status: READY · IMPLEMENTATION AUTHORIZED
+Task ID: REFACTOR-008 · Phase 5 Task 0
+Status: REVIEW_REQUESTED · DESIGN ONLY · NO CODE CHANGES
 From: Chat / 架构龙娘
 To: Codex / 工程龙娘
-Type: 自然语言探索入口与长期认知回顾
+Type: 认知运行时整合方案审查与实施拆分
 
-## 0. 目标、基线与范围
+## 0. 本次任务是什么
 
-Phase 1–3 及 Phase 3 Patch 1 已完成独立审查。主人已确认本任务的产品语义和设计方向，本轮直接实施，不需要另开方案审查。
+本轮只做架构与工程可行性审查，不实现代码、不迁移数据库、不改动运行中的 Companion 数据，也不合并分支。请在 `agent-handoff/RESULT.md` 追加审查结论，给出建议的分阶段实施计划；等待 Chat 与主人确认后，才会发出实施任务。
 
-- 基线分支：`refactor-008-phase3`
-- 基线提交：`0fdcc29f69ce064bbccf8ec27ee4a70d6129dcc2`
-- 实施分支：`refactor-008-phase4`（已从上述提交创建）
-- 当前 SQLite schema：v7；本阶段新增持久结构升级至 v8。
-- 主目标：让模型拥有自然语言探索入口，并能在独立长期回顾执行中自主选择方向、探索 DAG 与原话、形成/修订认知、维护入口。
+- 仓库：`meijn572/dsh-qqbot`
+- Phase 4 已验收基线分支：`refactor-008-phase4`
+- Phase 4 基线提交：`d2fbbf34e7ca6f5b9eabbd4a0747f94db5e7f44c`
+- Phase 5 方案分支：`refactor-008-phase5`（已从 Phase 4 基线创建）
+- 当前 SQLite schema：v8
+- 本阶段目标：把已经完成的 DAG、原话库、固定批次、自然语言探索入口、事务结算接入真实 DSH 会话，让新增经历整理成为持续认知成长的主路径。
 
-核心产品原则：
+Phase 4 已按主体通过签收。之前提到的 Session 唯一性不安排永久绑定补丁：要求是一个 Session 同一时间不能承载两个在途认知执行；每次执行默认新建自己的 Session；不要求 Session 一生只能对应一个 run。请在 Phase 5 Host 层评估并落实并发约束。
 
-**DAG 是唯一的正式认知记忆结构；探索入口是轻量自然语言导航，不是第二套记忆结构。**
+## 1. 已敲定的认知模型
 
-不改 DAG Node/Edge/Role 的语义和结构，不给 Node 添加“潜在线索”“待回顾”等标记，不要求入口精确引用 Node 或 Evidence。模型可以在入口自然语言中提及相关内容，但系统不解析、不维护这些提及的引用关系。
+### 1.1 DAG 是唯一正式认知记忆
 
-本阶段实现 Core 能力、持久化、受控工具契约及确定性隔离测试。真实 DSH 独立 Session 的创建/唤醒、调度、真实终局/取消/flush 关联、工具白名单注册和结果投递仍属于 Phase 5。不要为此修改或绕过当前 Host 内部执行守卫。
+- DAG 节点保存模型已经形成的认知：事实、事件、话题、判断、理解、情感，以及明确表达不确定性的潜在认识。
+- 不确定不等于不能入 DAG。若一个观察本身有独立的未来检索价值，可以建立暂定索引，并在正文中诚实表达不确定性及证据边界。
+- 不要求每个对话片段都建节点；优先复用、修订已有节点，避免索引碎片化。
+- 不为本阶段新增潜在线索专用 Node 类型、字段、状态或评分。
 
-## 1. Exploration Entry：自然语言探索入口
+### 1.2 DAG 有向边的语义
 
-### 1.1 定位
+现有 parent → child 边统一表达**有意义的认知组织/导航关系**：
 
-入口是一枚认知探索书签，表达“这里有一件值得未来继续思考的事情”。它不是正式记忆、不是待办任务，也不是必须完成的工作。
+- 从 parent 出发，child 是值得沿此认知脉络进一步了解的更具体内容、组成部分、表现、展开或下级理解。
+- 这不是严格的分类学、唯一话题归属或“child 的全部含义都被 parent 概括”的保证；一个节点可以有多个有意义的 parent，整体仍是 DAG。
+- 不能仅因为两个节点相似、同属一个宽泛话题，或“可能有点关系”就直接连边。
+- 如果模型已经形成一个有意义的共同抽象/上层理解，可以新建该上层节点，再分别连接两个下层节点。
+- 如果只是怀疑存在联系但尚未理解，不建立猜测边；把待探索问题写入自然语言入口小本本。
+- 不增加 edge type，不改变图结构。只更新模型使用规范、GUIDANCE、memory_link / memory_reconnect 描述及 README。
 
-入口集合是探索方向的有用线索，但不是完整全集：
-- 有开放入口时，长期回顾可以阅读并自主选择。
-- 没有入口时，模型仍可以自主从 DAG 或原话库发现探索方向。
-- 不要求每个潜在线索都登记，也不要求每个入口最终都形成结论。
-- 不把入口表变成第二套 DAG、候选记忆池、任务调度器或评分系统。
+### 1.3 探索入口小本本不是 DAG 节点
 
-### 1.2 数据结构
+现有 `exploration_entry` 表继续作为独立的自然语言小本本：
 
-新增独立的 `exploration_entry` 表。字段保持最小：
-- 稳定 `id`
-- 自然语言 `content`
-- `status`：仅 `open` / `closed`
-- `created_at`
-- `updated_at`
-- `last_reviewed_at`（可为空）
-- 单调 `version`，用于并发修改 CAS
+- 记录未来值得继续留意、尚未想清楚、需要新证据或重新审视的问题。
+- 不要求精确关联 Node ID / Evidence ID；不解析自然语言中的引用。
+- 不增加固定分类、重要性评分、置信度、算法标签或自动匹配。
+- 保持 open / closed 和已有版本 CAS 生命周期。
+- 它表达的是“未来值得继续关注什么”，DAG 表达的是“目前已经形成了什么认识”。
+- 小本本应保持精炼。相关入口优先更新/合并已有内容，不要为每个弱信号新建一条。
 
-具体类型、时间单位、ID 格式由工程龙按现有代码规范决定。
+## 2. 新增经历整理是长期认知成长的主路径
 
-明确禁止为了“完善结构”擅自增加：
-- 必填 Node ID、Evidence ID、目标节点关系或反向索引
-- 固定入口分类/类型、优先级、重要性分数、置信度、成熟度
-- 算法生成的标签、自动排序分数、自动到期时间
-- `in_progress` 状态、任务锁、强制处理次数
-- 独立的回顾总结/报告正文
+这是本阶段最重要的产品决定。
 
-入口自然语言可以自由描述现象、疑问、为什么值得留意、可能的探索方向、支持与反例提示。字段不拆成固定模板，不要求模型按表格写作。
+新增整理以 Phase 3 固定批次为入口，模型在处理新材料时可以检索 DAG 和历史原话。它不只是把新对话压缩成索引，而是利用新经历重新审视已有认识、潜在线索和画像。
 
-入口不是 Node，不要求完整 revision/evidence 历史。更新使用 version CAS 防止并发覆盖；关闭是软关闭，保留原记录和 ID，不物理删除。若关闭一个尚未有确定答案的入口，模型可以自行把“不确定但不值得继续追踪”的理由写进自然语言内容，但不强制增加单独 reason 字段。
+### 2.1 每个新材料 Review 都要主动携带开放小本本
 
-### 1.3 生命周期与 API
+- 在 Review Session 开始分析批次之前，将当时所有 open 探索入口的完整自然语言内容作为认知提示提供给模型，而不是只告诉模型有一个可选的 entry_list 工具。
+- 提供稳定的入口 ID、版本和内容；建立执行时的可重复快照或等价可靠机制。不要静默截断开放入口。若需分页/分片，必须能完整交付并明确告知是否还有后续页。
+- 这些入口是注意力线索，不是待办清单：模型不必逐条处理，不应为“清空小本本”而强行得出结论。
+- 模型可通过已有原话检索、DAG 搜索和读取查找历史证据、反例及上下文；不要求穷举所有历史。
+- 对入口的修改仍通过 Review 的暂存工具，并与 DAG 修改及 Phase 3 cursor 在同一事务中结算。
+- 入口在 Review 开始后被其他执行修改时，必须遵守版本 CAS；冲突时不覆盖新内容。
+- 仅当模型实际考虑了某个入口，才可标记审视；仅仅随提示注入不等于已审视。
 
-支持：
-- 创建开放入口
-- 分页列出 open / closed（可支持 all）入口
-- 读取单条入口
-- 修改自然语言内容
-- 关闭
-- 重新开放
-- 标记某入口已在一次成功回顾中实际审视
+### 2.2 新材料发现潜在长期价值时，DAG 与小本本配合
 
-规则：
-- 不提供 in-progress 状态；多个回顾执行不通过入口状态互相锁定。
-- 仅在模型实际审视过入口且对应回顾成功结算时更新 `last_reviewed_at`。仅列出、选择、启动或中断不算审视完成。
-- 已解决、失去意义、证据长期不足或不再值得占用注意力，都可以关闭；不要求必须得出确定结论。
-- 关闭后可重新开放。关闭不等于删除。
-- 更新/关闭/重开/标记审视都要求 expected version，冲突时返回当前版本并要求重新读取。
-- 列表分页稳定、可续读；不按评分或模型外部推断的重要性排序。开放入口可以按稳定创建顺序提供。
-- 不做自动合并、自动去重、自动失效或定期清理。入口语义的合并、编辑和生命周期判断交给模型。
+当模型认为某段新经历可能体现一个有长期价值、但尚未充分确认的方面时：
 
-### 1.4 入口的产生来源
+1. 在 DAG 中创建或修订一个有独立未来检索价值的索引，明确写出当前观察及不确定性；附上实际读取的原话证据。
+2. 同时在小本本创建或更新一条自然语言探索入口，记录未来值得观察的问题、需要什么新情境/证据、可能的反例或尚未解决之处。
+3. 不要把同一段话复制两份：DAG 是当前观察/认识，小本本是未来探索方向。
+4. 后续新批次携带该入口；当出现相关新证据时，模型再次检索历史、支持证据与反例，决定修订/合并 DAG 认识或继续保留不确定性。
+5. 证据足以形成成熟认识时更新 DAG，并可关闭或改写相应入口；证据不足时允许保持开放。没有长期价值时两者都不必创建。
 
-至少支持两条真实写入路径：
-1. Phase 3 新经历批次整理发现潜在长期规律或未来值得回顾的问题时，可以创建/修改/关闭入口。
-2. Phase 4 长期回顾中，模型发现新的后续探索方向时，可以创建/修改入口。
+GUIDANCE 必须明确：**对于有长期潜力且以不确定性形式进入 DAG 的新认识，应同时考虑是否需要在探索入口中留下未来观察方向。** 不是每个 DAG 节点都必须配入口。
 
-不要求每次新经历整理都创建入口。零入口、零认知修改都是正常结果。入口创建与同一批次中的 DAG/画像/持续绑定修改必须处于 Phase 3 已有暂存与原子结算边界内，不能提前直接生效。
+### 2.3 新增整理与长期探索的边界
 
-## 2. Long-term Retrospective：独立长期回顾
+- Phase 3 Review 负责处理新增原话的固定连续批次；完整交付批次成员后才能推进 cursor。允许零记忆修改，但不能跳过成员覆盖。
+- Review 可以跨时期查询历史原话、DAG、画像、绑定和入口；它可以在新证据出现时处理潜在线索，不需要等独立长期回顾。
+- 不要求每次 Review 穷举历史；模型根据当前材料、小本本和检索结果自主判断需要扩展到哪里。
+- Phase 4 Exploration 能力保留为按需/有明确抓手时可调用的自主探索能力，但**不安排定期独立长期回顾，不做随机 DAG 抽样，不为没有线索的“全图漫游”建立调度器**。
+- 如果未来模型在新增整理中形成了一个明确、值得跨话题深入的自然语言问题，可以考虑启动独立 Exploration；但这不是本阶段的定时常规任务，也不能被用来替代新材料 Review。
 
-### 2.1 与 Phase 3 的边界
+## 3. 新会话上下文初始化
 
-Phase 3 是新增材料整理：固定连续前缀、完整覆盖、推进唯一整理 cursor。
+现有 `Cognition.open_session` 已固定 personality / profile 的 ID 和 revision，并在 System Prompt 注入。保留这一原则，不在会话中途动态替换。
 
-Phase 4 是长期回顾：从开放探索入口或模型自主发现的方向出发，跨时期检索 DAG 与原话，形成/修订长期认知。
+### 3.1 global 持续事件绑定
 
-长期回顾：
-- 不创建 Phase 3 review_batch。
-- 不要求穷举全部历史或所有开放入口。
-- 不要求入口必须被选择或全部关闭。
-- 不推进、不修改 Phase 3 的 review_cursor。
-- 不因为浏览了原话或入口就自动算作整理了新增材料。
-- 可以自主选择一个入口、组合多个相关入口，或完全不从入口表出发。
-- 可以只探索而不修改任何记忆；可以创建新入口；可以把无确定答案但已不值得追踪的入口关闭。
+- 每个新的 Companion 管理会话建立时，冻结当时所有有效 `scope='global'` 的绑定及其节点 revision。
+- 注入的只是绑定节点当前冻结 revision 的索引正文/入口内容，不注入完整证据、历史原话或所有相关节点；详细内容继续按需调用 memory_read / original_read。
+- 注入位置是一次性的合成 **User Context Message**，不是 System Prompt。
+- `contextual` 绑定不自动注入；人格/画像继续走固定 System Prompt。
+- 不自动替模型挑“最高抽象节点”，也不尝试用算法证明某节点能代表其他节点。由模型通过 pin_set 明确选择哪些节点需要跨会话持续携带。
+- 绑定在会话建立时冻结：后续 global pin 或节点 revision 改变不修改已有会话；新会话读取最新快照。
+- 同样的会话重启/恢复不能重复注入；合成 Context Message 不得被记录为用户/助手原话，不得参与 Phase 3 cursor 或证据。
+- 快照和注入状态必须可靠持久化。若 DSH 持久化与 Core 记录之间出现崩溃窗口，恢复时必须先检查原生 Session 事件，避免重复注入或静默丢失。
+- 适用于前台 Owner Session 和内部 Review Session；若 Phase 4 Exploration 被显式启动，也遵循相同的会话初始化规则。
 
-### 2.2 独立执行身份与输入快照
+### 3.2 内部认知 Session 的人格画像
 
-长期回顾应由独立 DSH Session 承载，不能在普通主人对话上下文里假装隔离。DSH Session 天然隔离，不新增自制 SessionRuntime。
+内部 Review Session 也需要建立该执行开始时的 personality / profile 固定快照，并把它们放入该 Session 的 System Prompt；不能因为它不是前台会话就完全失去主人背景。
 
-本阶段先实现 Core 的可信执行契约和隔离测试：
-- 由私有受信 Host/Core 边界建立 exploration run，绑定 owner、独立 session_id、run_id。
-- 普通模型工具参数不能自行声明或冒充这些身份。
-- run 创建时记录当时全局原话摄取高水位 `snapshot_through`，以及用于提交 CAS 的 `graph_revision`。
-- 同一 run 的所有 original search/read/evidence 读取使用同一个 snapshot fence；允许检索快照内任意历史，不存在固定 batch member/coverage 义务。
-- run 创建后新捕获的原话不进入该 run 的搜索、读取或证据视图；下一次长期回顾可以取得更新的快照。
-- 普通前台会话和 Phase 3 batch review 的读权限/快照规则不受污染。
-- 若 DAG 在 run 期间被其他会话修改，结算时 graph revision CAS 失败，不能覆盖并发变更；需要重新读取并启动新 run。入口修改也使用各自 version CAS。
-- 不为长期回顾引入全局锁或入口级 in-progress 锁。
+注意：当前 `Cognition.open_session` 会拒绝已登记为 review/exploration 的执行 Session。请设计最小安全的执行 Session 上下文快照接口，不要把内部执行错误地登记成可接受前台工具的 owner session，也不要削弱 owner/session/run 信任边界。
 
-真实 DSH Session 创建、唤醒、实际模型入模、Host terminal/cancel/flush 事件映射和后台调度留 Phase 5。Phase 4 用受控合成 Host 驱动验证同一 Core 信任边界，明确报告哪些只是 Core 证明、哪些尚未真实宿主验证。
+### 3.3 Schema
 
-### 2.3 探索工具与模型自主性
+当前为 SQLite v8。若上述会话级 global pin 快照/注入回执需要持久结构，可升至 v9：
+- 迁移必须事务化、可重复验证且保留 v8 全部数据。
+- 新库直接初始化最新 schema；v3→v4→…→v8→v9 连续迁移通过。
+- 快照至少能确定 session、binding ID/version、node ID/revision 及注入/恢复状态。
+- 具体表结构由工程龙按最小充分原则设计；不为每个 User Context 文本副本无意义地重复存储完整证据。
 
-长期回顾上下文应能：
-- 分页读取开放入口，也能按需读取关闭入口。
-- 读取、修改、关闭、重新开放入口。
-- 搜索/读取 DAG、节点历史、角色画像和原话。
-- 通过已有记忆写操作创建、修订、连接、合并、拆分、软删除、修改角色/绑定等允许的认知对象。
-- 在一次回顾中暂存上述 DAG 及入口变更，成功后统一提交。
+## 4. DSH Host：把 Phase 3 Review 真正运行起来
 
-不要把入口列表全部塞进系统提示词；提供分页和自然语言工具描述，让模型自己选择。没有入口也不应阻止探索。不要强制固定步骤、分类、评分、探索路径或必须产出。
+Phase 4 Core 已有 Review、Exploration、Entry、PlannedExecution 的读写/暂存/结算接口；当前 Adapter 的 `runInternal` 仍然禁止所有工具，只收集文本结果。Phase 5 首要执行工作是为 Phase 3 Review 建立受限的原生 DSH 执行模式。
 
-原话证据必须来自该 run 实际读取且处于 snapshot_through 内的材料，并绑定可信 run/caller；搜索预览不自动成为证据。沿用现有 Memory/DAG/Role 工具语义，不发明第二套记忆操作语言。
+### 4.1 Review Session
 
-### 2.4 暂存与原子结算
+- 每个 Review Attempt 使用自己的原生 DSH Session；不占用主对话 Session，不阻塞主人继续聊天。
+- Session 在途期间不得被另一个 Review/Exploration run 并发复用；不要求 Session 永久只绑定一个 run。默认每次执行新建 Session。
+- Host 从 Core 获取可信 execution context，身份字段由 Host 保存并注入工具路由，绝不能让模型通过工具参数自行声明 owner/session/run。
+- Review 模型可使用 Phase 3/4 已定义的受限读取能力：批次预览与材料交付、original_search/original_read、memory_search/memory_read、role_read/pin_read、entry_list/entry_read。
+- 所有 DAG、Role、Pin 和 Entry 写入必须经过 review.tool 暂存，并在显式 confirm 后由可信 Host 终局成功触发 Core 原子结算。
+- 仅允许 Review 白名单工具。禁止普通 owner 工具直写、Shell、QQ、任意插件、外部动作或其他不相关能力。
+- Review Session 收到：任务目标与边界、固定批次信息、完整批次原话交付方式、开放小本本快照、人格画像快照、global 持续事件索引快照，以及工具/结算规则。
+- 任务可以没有任何记忆修改；但若要成功推进 cursor，必须完整交付全部固定批次成员并显式确认。模型可在未确认前 defer/cancel。
 
-- 长期回顾中的 DAG 修改和探索入口修改先暂存，不直接正式生效。
-- 只有显式完成意图、可信宿主终局成功、身份仍有效、原话快照/证据有效、graph revision 与各入口版本 CAS 均成立时，才提交。
-- DAG 变更、入口创建/修改/关闭/重开/last_reviewed_at、成功机器回执在同一 SQLite 事务中提交。
-- 任何校验失败整笔回滚；失败/取消/超时/进程中断不留下半成品，也不推进 Phase 3 cursor。
-- 成功零修改可以正常完成并产生机器回执。若模型确实审视了入口，可只更新其 last_reviewed_at；若没有审视任何入口，也可以零操作完成。
-- 提交后响应丢失/重复终局回调可查询原回执，不能重复应用。
-- 不保存独立自然语言回顾报告。机器状态、run ID、snapshot、终态和幂等回执属于可靠执行元数据，不是第二份认知总结。
-- 优先复用 Phase 3 的事务内 DAG 操作应用/验证逻辑，提取共享内部 helper；不要把 Phase 3 review_batch 的 batch_id/cursor 语义硬塞给长期回顾，也不要为了复用而把 batch_id 改成可空并破坏已验收状态机。可以建立最小独立 exploration_run/operation 持久状态，并复用相同的事务内 operation executor。
+### 4.2 Host 可信终局
 
-## 3. Schema 与集成
+- 模型的显式 confirm 只是确认暂存计划，不等于任务成功。
+- 只有 Host 确认模型回合正常完成、DSH Session 已成功 flush/persist、身份仍有效、Core 所需材料/证据/版本/CAS 均有效时，才调用 review.finish(succeeded)。
+- 取消、超时、崩溃、flush 失败、工具异常不能推进 cursor；未提交计划整体丢弃。
+- 恢复时读取 Core 持久状态和原生 DSH Session 终局；未知终局应 abandoned，不猜测成功，不重复应用。
+- 重复/迟到终局按已有 Core 幂等回执处理。
+- 主会话继续捕获新消息；Review 的固定 batch/snapshot_through 不包含任务建立后新增的原话，留给下一批。
+- 一个 Session 同时只能承载一个在途认知执行。不同时间的顺序执行不构成永久唯一性冲突。
 
-- 新 schema v8；v7→v8 事务迁移不丢失任何 Phase 1–3 表、DAG、原话、批次、尝试、交付、暂存和回执。
-- 新数据库直接初始化 v8；v3→v4→v5→v6→v7→v8 连续迁移通过；陌生 schema fail-closed。
-- Phase 3 review 的暂存操作允许使用 exploration entry 写操作，并在原有 batch settle 事务内统一应用。不得在 review.tool 调用时即时修改入口。
-- Phase 4 long-term run 使用自己的执行范围和快照，不推进 Phase 3 cursor。
-- 具体模块/表/接口名称由工程龙按当前代码选择最小清晰实现。优先保持 Core 无 DSH 依赖，Adapter 不复制业务逻辑。
-- README 记录入口语义、状态、工具权限、两类回顾边界、事务与迁移行为。
+## 5. 自主触发：只调度新增整理，不调度定期长期回顾
 
-## 4. 验收测试
+- 保留“系统提供提醒机会，模型决定是否开始/暂缓”的原则；不强制每次提醒都产出记忆。
+- 唯一常规认知任务是有新增原话时的 Phase 3 Review。没有新材料时，不因开放入口而启动独立长期回顾。
+- 系统可向可信 Owner 模型提供 review.candidate 的状态（empty/new_material/prepared/in_flight/retry）和上次整理状态；模型自主决定现在启动还是暂缓。
+- 若模型决定启动，Host 负责 prepare 固定批次、创建独立 Review Session、绑定可信身份并后台执行。不得让模型直接传入 owner/session/run 身份。
+- 不要每条用户消息都无条件创建 Review；需要有可配置的提醒/冷却机制或由模型自主调用的启动入口，避免高频重复唤醒。
+- 主人尚未确定每日/每周频率；不要硬编码每日/每周。请在审查报告中提出最小可配置方案和建议默认值，等待主人确认后再实现具体默认节奏。
+- 提供暂停/恢复和手动触发的最小 Host 控制能力；不要建立庞大的管理 UI。
+- Phase 4 Exploration 不进入常规调度。未来若有明确入口/问题需要独立深入，可以由可信 Host 显式启动；不得随机抽样全图来制造任务。
+- 不因模型 defer、零修改或暂时没有值得探索的事情而强行创建新的探索入口。
 
-### Exploration Entry
-1. 创建、读取、分页、更新、关闭、重新开放，验证稳定 ID、状态、时间、version。
-2. expected_version 冲突不会覆盖他人更新。
-3. 分页续读稳定；open/closed 查询正确；关闭记录仍可读取和重新开放。
-4. 不存在必填 Node/Evidence 引用、分类、评分、in_progress 或自动调度字段/逻辑。
-5. 单纯列表/选择/中断不更新 last_reviewed_at；成功实际审视才更新。
-6. 无入口时仍可启动长期探索；入口不是探索全集。
+## 6. 本轮请工程龙重点审查的问题
 
-### Phase 3 Integration
-7. 新经历批次中同时暂存 DAG 修改和入口 create/update/close，成功后同事务生效。
-8. 故意让 DAG 校验失败，验证入口变更和 DAG 变更一起回滚，Phase 3 cursor 不推进。
-9. 零产出批次不被迫创建入口；入口操作重放幂等。
+请先阅读当前 Phase 4 的实际代码、DSH 原生 API 与现有隔离测试，再逐项回答：
 
-### Long-term Retrospective
-10. 可信独立 run 建立并绑定 owner/session/run，普通前台 Caller 和伪造身份不能读取私有入口/执行写入/提交。
-11. run 的 original search/read/evidence 固定使用 snapshot_through；run 建立后新增消息不可见，快照内任意历史仍可检索；普通会话照常可见新消息。
-12. 长期回顾可从一个入口、多入口或无入口开始；入口列表分页；模型选择由调用方决定，不由算法评分。
-13. 可读取/探索 DAG 与原话，证据只能来自实际读取且在快照内的原话。
-14. 暂存混合 DAG 与入口变更，确认后由合成可信宿主终局触发原子提交。
-15. 在事务中途制造 DAG、入口版本、证据或权限冲突，验证全部回滚；并发前台修改不被覆盖。
-16. 完成零修改；只标记入口已审视；关闭一个仍无确定答案但不再值得追踪的入口；关闭后重新开放。
-17. 失败、取消、超时、进程重启、重复/迟到终局、丢失成功响应；确认无半成品、回执幂等、无入口锁残留。
-18. 长期回顾不创建 Phase 3 batch、不推进 Phase 3 cursor；Phase 3 的固定批次/快照/重试测试继续通过。
+1. 当前 Review 的 `review.describe/tool/material/acknowledge/evidence_view/confirm/finish` 如何最小接入真实内部 DSH Session？现有全禁工具 guard 应怎样安全替换为按执行类型白名单？
+2. Review 的开放小本本快照应该由哪个 Core 方法提供、如何在 Session 初始化前可靠交付、如何避免静默截断/重复注入，同时保留 Entry version CAS 与真实审视语义？
+3. 如何把当前 global pin 绑定快照注入每个新会话一次？前台与内部 Session 如何共用快照逻辑而不混淆 active owner session 与 cognitive execution session？
+4. DSH 原生 Session 事件中，哪些事件/接口足以确认 turn completed、flush 成功、取消/中断和进程重启后的终局？哪些状态可能无法可靠判定？
+5. 如何提供“模型自主决定启动/暂缓 Review”的最小入口，而不每条消息都启动、也不强制定时产出？请基于真实 DSH 工具/事件机制提出可实现方案。
+6. DAG edge 语义应如何写进现有 GUIDANCE、tool descriptions 和 README，且不引入 edge type/schema 变更？
+7. 是否需要 schema v9；若需要，给出最小表/字段、迁移和回滚策略。
+8. 建议把 Phase 5 拆成哪些可以独立审查和验收的小任务？请标明依赖关系、最大风险和可先验证的最小端到端切片。
 
-### Migration / Regression
-19. 全新 v8 初始化、v7→v8、v3→v4→v5→v6→v7→v8 连续迁移；保留所有既有数据。
-20. 运行完整 Core 测试、隔离 Host 既有回归、Python/Node 语法检查、diff --check、弃用 API 扫描。隔离 Host 回归不得声称证明了真实 Phase 5 后台 Session。
+如果发现本方案中的两个目标互相冲突，请指出具体代码/API 证据和最小替代方案，不要默默改变产品语义。
 
-## 5. 执行与交付
+## 7. 本轮禁止事项
 
-- 从基线提交在 `refactor-008-phase4` 独立 worktree 实施。
-- 不修改 main，不合并，不触碰真实用户数据库/QQ，不使用真实模型额度。
-- 先检查现有 Review、Memory、Graph、Cognition 的真实事务和工具接缝；如上述事务/身份边界无法闭合，报告证据和最小修正，不隐式降级为即时写入。
-- 运行 `python -B companion/tests/core_test.py -v`。
-- 运行隔离 Host：设置 `COMPANION_TEST_DSH=D:/ds_harness`、`COMPANION_TEST_PYTHON=D:/python/python.exe` 后执行 `node companion/tests/verify-native.mjs`。
-- 执行相关语法/静态检查、`git diff --check`、迁移验证。
-- 在 `agent-handoff/RESULT.md` 追加 REFACTOR-008 · Phase 4 交付，报告 schema、入口语义/API、Phase 3 原子集成、长期 run 身份与快照、事务与重放、逐项测试结果、未验证的真实 DSH/模型边界、回滚方案和提交 SHA。
-- 完成后停止，等待 Chat 与主人独立审查；不进入 Phase 5。
+- 不修改任何 `companion/**` 代码。
+- 不修改 SQLite schema，不运行迁移。
+- 不启动真实模型，不消耗真实模型额度。
+- 不连接/操作真实 QQ 或用户生产数据库。
+- 不合并、不修改 main、不改 Phase 4 已验收分支。
+- 不实现定时独立长期回顾，不添加随机 DAG 抽样或语义评分算法。
+- 不把 Exploration Entry 改成 DAG Node，不添加必填节点引用。
+- 不改变 parent/child edge 的数据结构，不增加 edge type。
+- 不削弱 owner、session、run、snapshot、证据或终局信任边界。
+
+## 8. 审查交付
+
+在 `agent-handoff/RESULT.md` 追加 `REFACTOR-008 · Phase 5 方案审查`，包括：
+
+- 对本方案逐项可行性判断。
+- 当前代码与 DSH API 的确切接缝/文件位置。
+- 推荐的最小数据结构与 schema 迁移（若需要）。
+- Review Session 的完整执行时序和工具白名单。
+- Notebook 快照与 global pin 注入的可靠性方案。
+- 自主触发方案及未决频率配置。
+- Phase 5.1 / 5.2 / 5.3 等建议拆分、依赖和验收标准。
+- 真实宿主能力边界、失败/取消/恢复风险。
+- 任何需要主人进一步决定的产品问题。
+
+完成后停止，等待 Chat 与主人审查；不得自行开始实现。
