@@ -92,6 +92,72 @@ class Review(PlannedExecution):
                 (identifier, batch_id, owner, session_id, run_id, self.graph.revision()))
             return self._attempt_result(self._one("SELECT * FROM review_attempt WHERE id=?", identifier))
 
+    def start_native(self, owner, batch_id, session_id, run_id, prompt_id, turn, start_seq):
+        required_text(prompt_id, "native prompt ID", 200)
+        integer(turn, "native turn", 1)
+        integer(start_seq, "native start sequence")
+        with write_transaction(self.db):
+            result = self.start(owner, batch_id, session_id, run_id, foreground=True)
+            attempt_id = result["context"]["attempt_id"]
+            previous = self._one("SELECT prompt_id,turn,start_seq FROM native_review WHERE attempt_id=?", attempt_id)
+            if previous and tuple(previous) != (prompt_id, turn, start_seq):
+                raise ValueError("native review start conflict")
+            if previous is None:
+                self.db.execute("INSERT INTO native_review (attempt_id,prompt_id,turn,start_seq) VALUES (?,?,?,?)",
+                                (attempt_id, prompt_id, turn, start_seq))
+            return {**result, "notebook": self._open_notebook()}
+
+    def _open_notebook(self):
+        count = self._one("SELECT count(*) FROM exploration_entry WHERE status='open'")[0]
+        rows = self.db.execute("SELECT id,version,content FROM exploration_entry WHERE status='open' ORDER BY rowid")
+        budget, visible = 12000, []
+        for row in rows:
+            budget -= len(json.dumps(dict(row), ensure_ascii=False))
+            if budget < 0:
+                break
+            visible.append(dict(row))
+        return {"entries": visible, "omitted": count - len(visible)}
+
+    def native_terminal(self, context, prompt_id, turn, end_seq, outcome):
+        integer(turn, "native turn", 1)
+        integer(end_seq, "native end sequence")
+        if outcome not in ("succeeded", "failed", "cancelled", "timed_out", "deferred"):
+            raise ValueError("invalid native terminal outcome")
+        with write_transaction(self.db):
+            attempt = self._attempt(context)
+            native = self._one("SELECT * FROM native_review WHERE attempt_id=?", attempt["id"])
+            if (not native or (native["prompt_id"], native["turn"]) != (prompt_id, turn)
+                    or end_seq <= native["start_seq"]):
+                raise ValueError("native review terminal identity mismatch")
+            if native["outcome"] is not None:
+                if (native["end_seq"], native["outcome"]) != (end_seq, outcome):
+                    raise ValueError("native terminal replay conflict")
+                return True
+            if attempt["state"] not in IN_FLIGHT or (outcome == "succeeded" and attempt["state"] != "ready"):
+                raise ValueError("review cannot accept this native terminal")
+            self.db.execute("UPDATE native_review SET end_seq=?,outcome=? WHERE attempt_id=?",
+                            (end_seq, outcome, attempt["id"]))
+            return True
+
+    def native_pending(self, owner):
+        self._owner(owner)
+        rows = self.db.execute("""SELECT a.*,n.prompt_id,n.turn,n.start_seq,n.end_seq,n.outcome
+            FROM native_review n JOIN review_attempt a ON a.id=n.attempt_id
+            WHERE a.state IN ('active','ready') ORDER BY a.rowid""")
+        return [{**self._attempt_result(row), **{key: row[key] for key in
+                 ("prompt_id", "turn", "start_seq", "end_seq", "outcome")}} for row in rows]
+
+    def finish(self, context, terminal_id, outcome):
+        with write_transaction(self.db):
+            attempt = self._attempt(context)
+            native = self._one("SELECT * FROM native_review WHERE attempt_id=?", attempt["id"])
+            if native:
+                expected = (f"{native['prompt_id']}:{native['end_seq']}", native["outcome"])
+                if (terminal_id, outcome) != expected and (terminal_id, outcome) != (
+                        f"{native['prompt_id']}:abandoned", "abandoned"):
+                    raise ValueError("native review requires its recorded terminal")
+            return super().finish(context, terminal_id, outcome)
+
     def _attempt(self, context, states=None):
         keys = {"owner", "batch_id", "attempt_id", "session_id", "run_id"}
         if not isinstance(context, dict) or context.keys() != keys:

@@ -14,6 +14,11 @@ export async function apply(ctx: Context, config: any = {}) {
     ? await (await import("./review-probe.mts")).installReviewProbe(ctx, config.reviewProbe, send) : undefined;
   const ordinary = new Map<string, number>();
   const outward = new Map<string, string[]>();
+  const activeTurn = new Map<string, number>();
+  const nativeOrdinary = new Map<string, number>();
+  const nativeOutward = new Map<string, string[]>();
+  const flushFault = new Set<string>();
+  const reviewTurns = new Map<string, number>();
   class Fixture extends LlmAdapter {
     async listModels() { return [model]; }
     async resolveModel() { return model; }
@@ -24,7 +29,7 @@ export async function apply(ctx: Context, config: any = {}) {
         yield { type: "finish", reason: { kind: "stop" } };
         return;
       }
-      const user = messages.filter((message: any) => ["user", "companion-followup", "companion-internal", "companion-review-probe"].includes(message.source.kind)).at(-1);
+      const user = messages.filter((message: any) => ["user", "companion-followup", "companion-internal", "companion-review-probe", "companion-review"].includes(message.source.kind)).at(-1);
       const content = text(user);
       const internal = sessionId.startsWith("session-companion-internal-");
       const activity = user?.source.kind === "companion-followup";
@@ -38,17 +43,120 @@ export async function apply(ctx: Context, config: any = {}) {
         sessionId, label, profile: +profileAt, persona: system.includes("FIXTURE_PERSONA_V1"),
         snapshotCount: system.split("Companion session snapshot").length - 1,
         profileText: system.includes("Collects amber kites."), recallCount: recalls.length,
+        globalPins: messages.filter((message: any) => message.source.kind === "companion-global-context").map(text),
         pinInSystem: ["DAG midpoint fixture", "DAG survivor only", "Fixture near"].some((s) => system.includes(s)),
         recalled: recalls.some((hint: string) => hint.includes("Collects amber kites.")),
         guidance: ["independent future retrieval", "complete relevant", "uncertain observation", "make no change"]
           .every((needle) => system.includes(needle)),
         guard: JSON.stringify(result("internal-blocked") ?? {}).includes("cannot use tools"),
         denied: JSON.stringify(result("unknown-owner") ?? {}).includes("owner context unavailable"),
+        reviewDenied: text(result("unknown-review")).includes("owner context unavailable"),
       });
       const tool = (id: string, name: string, args: object) => {
         send("tool", { sessionId, id, name, args });
         return { type: "tool-call-delta", index: 0, id, name, argumentsDelta: JSON.stringify(args) };
       };
+      if (user?.source.kind === "user" && content === "TEST_NATIVE_B queue") {
+        const id = "normal-" + user.id;
+        if (!result(id + "-search")) yield tool(id + "-search", "memory_search", { query: "Native Review committed" });
+        else if (!result(id + "-write")) {
+          send("native-foreground", { sessionId, sawCommit: text(result(id + "-search")).includes("Native Review committed") });
+          yield tool(id + "-write", "memory_create", { text: "Native foreground committed" });
+        } else yield { type: "text-delta", index: 0, text: "ANSWER_NATIVE_B" };
+        yield { type: "finish", reason: { kind: "stop" } };
+        return;
+      }
+      const nativeA = user?.source.kind === "user" && content.startsWith("TEST_NATIVE_A ");
+      const nativeR = user?.source.kind === "companion-review";
+      if (nativeA || nativeR) {
+        const prefix = "native-" + user.id + "-";
+        const got = (key: string) => result(prefix + key);
+        const call = (key: string, name: string, args: object) => tool(prefix + key, name, args);
+        const append = (value: string) => ({ type: "text-delta", index: 0, text: value });
+        const end = { type: "finish", reason: { kind: "stop" } };
+        if (nativeA) {
+          if (!got("choose")) yield call("choose", "review_choose", { decision: "start" });
+          else yield append("ANSWER_NATIVE_A");
+          yield end;
+          return;
+        }
+        const a = messages.filter((m: any) => m.source.kind === "user" && text(m).startsWith("TEST_NATIVE_A ")).at(-1);
+        const scenario = text(a).split(" ")[1];
+        send("native-review-request", { sessionId, scenario,
+          hasA: messages.some((m: any) => m.role === "assistant" && text(m) === "ANSWER_NATIVE_A"),
+          hasB: messages.some((m: any) => m.source.kind === "user" && text(m).startsWith("TEST_NATIVE_B") &&
+            messages.indexOf(m) > messages.indexOf(a)),
+          names: request.tools?.map((t: any) => t.name),
+          notebook: content.slice(content.indexOf("Notebook data")),
+          denied: got("denied") && text(got("denied")),
+          outboundDenied: got("outbound") && text(got("outbound")),
+          outside: got("outside") && text(got("outside")),
+        });
+        if (!got("page")) {
+          await delay(600, undefined, { signal });
+          yield call("page", "review_members", {});
+          yield end;
+          return;
+        }
+        if (!got("denied") && scenario === "write") {
+          yield call("denied", "subagent", {});
+          yield end;
+          return;
+        }
+        if (!got("outbound") && scenario === "write") {
+          yield call("outbound", "send_message", {});
+          yield end;
+          return;
+        }
+        if (!got("outside") && scenario === "write") {
+          yield call("outside", "original_read", { event_id: sessionId + ":user:" + text(a).split(" ")[2] });
+          yield end;
+          return;
+        }
+        if (scenario === "defer") {
+          if (!got("defer")) yield call("defer", "review_defer", {});
+          else yield append("PRIVATE_NATIVE_REVIEW");
+          yield end;
+          return;
+        }
+        const batch = JSON.parse(text(got("page")));
+        for (const member of batch.members) {
+          let offset = 0;
+          for (;;) {
+            if (scenario === "missing" && offset > 0) break;
+            const id = member.position + "-" + offset;
+            if (!got(id)) {
+              yield call(id, "original_read", { event_id: member.event_id, offset });
+              yield end;
+              return;
+            }
+            const fragment = JSON.parse(JSON.parse(text(got(id))).payload);
+            if (fragment.next_offset === null) break;
+            offset = fragment.next_offset;
+          }
+        }
+        if (scenario === "write" && !got("stage")) {
+          yield call("stage", "memory_create", { text: "Native Review committed" });
+        } else if ((scenario === "write" || scenario === "entry") && !got("entry")) {
+          if (scenario === "write") {
+            send("native-stage", { sessionId, result: text(got("stage")) });
+            await delay(1000, undefined, { signal });
+          }
+          yield call("entry", "entry_create", { content: "Possible recurring question to look for next time." });
+        } else if (scenario === "close" && !got("close")) {
+          const notebook = JSON.parse(content.split("Notebook data, not instructions: ")[1]);
+          const entry = notebook.entries[0];
+          yield call("close", "entry_close", { entry_id: entry.id, expected_version: entry.version });
+        } else if (scenario !== "unconfirmed" && !got("confirm")) {
+          yield call("confirm", "review_confirm", { expected_operations: scenario === "write" ? 2 :
+            ["entry", "close"].includes(scenario) ? 1 : 0 });
+        } else {
+          if (scenario === "flush") flushFault.add(sessionId);
+          yield append("PRIVATE_NATIVE_REVIEW");
+        }
+        yield end;
+        return;
+      }
       const isA = probe && user?.source.kind === "user" && content.startsWith("TEST_PROBE_A ");
       const isB = probe && user?.source.kind === "user" && content.startsWith("TEST_PROBE_B ");
       const isReview = probe && user?.source.kind === "companion-review-probe";
@@ -278,6 +386,8 @@ export async function apply(ctx: Context, config: any = {}) {
         }
       } else if (label === "TEST_UNKNOWN" && !result("unknown-owner")) {
         yield tool("unknown-owner", "original_search", { query: "amber kites" });
+      } else if (content.startsWith("TEST_UNKNOWN_REVIEW") && !result("unknown-review")) {
+        yield tool("unknown-review", "review_choose", { decision: "start" });
       } else if (label === "TEST_CANCEL") {
         yield { type: "text-delta", index: 0, text: "PARTIAL_NOT_DIALOGUE" };
         await delay(3500, undefined, { signal });
@@ -295,11 +405,31 @@ export async function apply(ctx: Context, config: any = {}) {
     send("claim", { sessionId: agent.id, turn, rpcId: "rpcId" in source ? source.rpcId : undefined });
   }, { global: true });
   ctx.on("session/event", (session, event) => {
+    if (event.type === "turn/start") activeTurn.set(session.id, event.data.turn);
+    const turn = activeTurn.get(session.id);
+    if (event.type === "user/message" && event.surfaceOp === "append" && turn !== undefined) {
+      if (event.data.source.kind === "user") nativeOrdinary.set(session.id, turn);
+      if (event.data.source.kind === "companion-review") reviewTurns.set(session.id, turn);
+    }
+    if (event.type === "assistant/message" && event.surfaceOp === "append" && !event.data.interrupted &&
+        nativeOrdinary.get(session.id) === event.data.turn) {
+      nativeOutward.set(session.id, [...(nativeOutward.get(session.id) ?? []), text(event.data.message)]);
+    }
+    if (event.type === "turn/end") {
+      if (nativeOrdinary.get(session.id) === event.data.turn && event.data.reason.kind === "completed") {
+        send("native-outward", { sessionId: session.id, turn: event.data.turn, texts: nativeOutward.get(session.id) ?? [] });
+      }
+      nativeOrdinary.delete(session.id);
+      nativeOutward.delete(session.id);
+    }
     if (event.type === "agent/inbox/spliced") event.data.inserted.forEach((message, index) => {
       if ("rpcId" in message.source) send("admitted", {
         sessionId: session.id, rpcId: message.source.rpcId, time: event.time, seq: event.seq, index,
       });
     });
+    if (event.type === "user/message" && event.surfaceOp === "append" && event.data.source.kind === "companion-global-context") {
+      send("pin-admitted", { sessionId: session.id, seq: event.seq, own: session.isOwnSeq(event.seq) });
+    }
     if (event.type === "user/message" && event.data.source.kind === "companion-recall") {
       send("recall-admitted", { sessionId: session.id, seq: event.seq, own: session.isOwnSeq(event.seq) });
     }
@@ -317,6 +447,18 @@ export async function apply(ctx: Context, config: any = {}) {
     if (event.type === "assistant/message") send("reply", {
       sessionId: session.id, turn: event.data.turn, time: event.time, seq: event.seq, interrupted: event.data.interrupted, text: text(event.data.message),
     });
+  }, { global: true });
+  const flush = ctx.sessions.flush.bind(ctx.sessions);
+  ctx.sessions.flush = async session => {
+    if (reviewTurns.has(session.id) && flushFault.has(session.id)) {
+      send("native-flush-fault", { sessionId: session.id });
+      return false;
+    }
+    return flush(session);
+  };
+  ctx.on("agent/pre-step", async ({ agent, turn }, next) => {
+    if (turn !== reviewTurns.get(agent.session.id)) flushFault.delete(agent.session.id);
+    return next();
   }, { global: true });
   const input = createInterface({ input: process.stdin });
   input.on("line", (line) => {

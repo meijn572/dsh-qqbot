@@ -64,7 +64,7 @@ interface LiveCapture {
 
 function admission(session: Session, message: UserMessage, event: { time: number; seq: number }, index: number): Entry | undefined {
   const event_id = userIdentity(session, message);
-  if (!event_id) return;
+  if (!event_id || (message.source as any).companionRequeued === true) return;
   const text = plainText(message);
   const attachments = message.content.flatMap((part) => {
     if (part.type !== "file" && part.type !== "image") return [];
@@ -142,10 +142,7 @@ export function observeDialogue(
   const captures = new WeakMap<Session, LiveCapture>();
   const chains = new WeakMap<Session, Promise<void>>();
   const userTurns = new WeakMap<Session, number>();
-
-  ctx.on("agent/inbox/claimed", ({ agent, turn, message }) => {
-    if (captures.has(agent.session) && userIdentity(agent.session, message)) userTurns.set(agent.session, turn);
-  }, { global: true });
+  const liveTurns = new WeakMap<Session, number>();
 
   async function save(session: Session, state: LiveCapture, flushed: boolean) {
     if (state.pendingWrite) {
@@ -215,6 +212,12 @@ export function observeDialogue(
     // A gap, including delivery during a recovery page, is recovered from the
     // durable source on the next reconciliation. No raw event queue is kept.
     if (!state.reading && event.seq === state.next) applyEvent(session, state, event);
+    if (event.type === "turn/start") liveTurns.set(session, event.data.turn);
+    if (event.type === "user/message" && event.surfaceOp === "append" && userIdentity(session, event.data)) {
+      const turn = liveTurns.get(session);
+      if (turn !== undefined) userTurns.set(session, turn);
+    }
+    if (event.type === "turn/end") liveTurns.delete(session);
     if (event.type === "agent/inbox/spliced" && event.data.inserted.some((msg) => userIdentity(session, msg))
       || event.type === "user/message" && event.data.source.kind === "companion-recall") {
       track(reconcile(session));

@@ -59,6 +59,8 @@ async function prepare(options, data) {
     initialProfile: options.initialProfile ?? "",
     trustedOwnerProfile: options.trustedOwnerProfile ?? true,
     coreArgs: options.activity ? ["--activity-delay=" + options.activityDelay] : [],
+    enableNativeReview: options.nativeReview === true,
+    ...(options.reviewTimeoutMs ? { reviewTimeoutMs: options.reviewTimeoutMs } : {}),
   };
   const entries = [{ id: "companion", name: join(adapter, "index.mts").replaceAll("\\", "/"), config }];
   const patches = [{ insert: entries }];

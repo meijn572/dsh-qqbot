@@ -15,6 +15,8 @@ export interface CoreConfig {
   initialProfile: string;
   trustedOwnerProfile: boolean;
   coreArgs: string[];
+  enableNativeReview: boolean;
+  reviewTimeoutMs: number;
 }
 
 export interface RunRequest {

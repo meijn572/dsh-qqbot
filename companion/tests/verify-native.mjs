@@ -99,6 +99,7 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
     await work({ entries, observe, create, submit, settle, talk, rpc, database: host.database });
   } catch (error) {
     if (diagnostics) console.error(diagnostics);
+    if (options.nativeReview) console.error(entries.filter(e => ["claim", "end", "tool", "native-flush-fault"].includes(e.type)).slice(-20));
     if (options.reviewProbe) console.error(entries.filter(e => e.type.startsWith("probe-")).slice(-15));
     throw error;
   } finally {
@@ -266,10 +267,10 @@ async function baseline() {
 
   const untrusted = await withHost(join(scratch, "untrusted"), false, "silence", async (native) => {
     const id = await native.create();
-    await native.talk(id, "TEST_UNKNOWN ask for raw memory");
-    const denied = await native.observe((e) => e.type === "model" && e.denied, "untrusted tool denied");
+    await native.talk(id, "TEST_UNKNOWN_REVIEW ask for raw memory and Review");
+    const denied = await native.observe((e) => e.type === "model" && e.denied && e.reviewDenied, "untrusted tools denied");
     assert.equal(denied.snapshotCount, 0);
-  }, { trustedOwnerProfile: false });
+  }, { trustedOwnerProfile: false, nativeReview: true });
   assert.equal(untrusted.dialogue.length, 0);
   assert.equal(untrusted.session_snapshot.length, 0);
   report.push({ case: "Untrusted profile: no snapshot, no capture and memory tool denied" });
@@ -310,12 +311,216 @@ async function baseline() {
     assert.deepEqual(db.exploration_run, []);
   }
 }
+async function nativeRecoveryIntegration() {
+  const persistent = join(scratch, "native-recovery");
+  let id, database;
+  const options = { nativeReview: true };
+  const original = await withHost(persistent, false, "silence", async (native) => {
+    database = native.database;
+    id = await native.create();
+    const a = await native.submit(id, "TEST_NATIVE_A zero unused");
+    const end = await native.settle(id, a);
+    await native.observe(e => e.type === "end" && e.sessionId === id && e.turn === end.turn + 1, "persisted native terminal");
+    await until(() => databaseState(database).review_attempt[0]?.state === "completed", "initial terminal receipt");
+  }, options);
+  const recreateWindow = (unknown) => execFileSync(python, ["-B", "-c", [
+    "import sqlite3,sys",
+    "with sqlite3.connect(sys.argv[1]) as db:",
+    "    db.execute(\"UPDATE review_attempt SET state='ready',terminal_key=NULL,receipt=NULL\")",
+    "    db.execute('UPDATE review_batch SET completed=0')",
+    "    db.execute('UPDATE review_cursor SET through_row=0')",
+    "    if sys.argv[2] == 'unknown':",
+    "        db.execute('UPDATE native_review SET outcome=NULL,end_seq=NULL')",
+  ].join("\n"), database, unknown ? "unknown" : "recorded"], { windowsHide: true });
+  recreateWindow(false);
+  const replayed = await withHost(persistent, false, "silence", async (native) => {
+    assert.equal(databaseState(database).review_attempt[0].receipt, original.review_attempt[0].receipt);
+    await native.talk(id, "TEST_RECOVER");
+  }, options);
+  assert.deepEqual(replayed.review_cursor, original.review_cursor);
+  assert.deepEqual(replayed.review_attempt, original.review_attempt);
+  recreateWindow(true);
+  const abandoned = await withHost(persistent, false, "silence", async (native) => {
+    assert.equal(databaseState(database).review_attempt[0].state, "abandoned");
+    await native.talk(id, "TEST_RECOVER");
+  }, options);
+  assert.equal(abandoned.review_attempt[0].receipt, null);
+  assert.equal(abandoned.review_cursor[0].through_row, 0);
+  assert.equal(abandoned.review_batch[0].id, original.review_batch[0].id);
+  report.push({ case: "Web Host cold recovery: replay recorded native terminal, abandon unknown outcome" });
+}
+
+async function nativePinIntegration() {
+  const persistent = join(scratch, "native-pins");
+  let firstId, secondId, childId, database;
+  const options = { nativeReview: true };
+  const readPins = (native, id) => {
+    const requests = native.entries.filter(e => e.type === "model" && e.sessionId === id);
+    assert.ok(requests.length);
+    return requests.map(e => {
+      assert.equal(e.persona, true);
+      assert.equal(e.snapshotCount, 1);
+      assert.equal(e.pinInSystem, false);
+      return e.globalPins.flatMap(line => JSON.parse(line.slice(line.indexOf("{"))).items.map(item => item.text));
+    });
+  };
+  const first = await withHost(persistent, false, "silence", async (native) => {
+    database = native.database;
+    const editor = await native.create();
+    await native.talk(editor, "TEST_DAG");
+    firstId = await native.create();
+    await native.talk(firstId, "TEST_FIRST");
+    await native.talk(editor, "TEST_MAINTAIN");
+    await native.talk(firstId, "TEST_NEXT");
+    assert.deepEqual(readPins(native, firstId), [["DAG midpoint fixture"], ["DAG midpoint fixture"]]);
+    assert.equal(native.entries.filter(e => e.type === "pin-admitted" && e.sessionId === firstId && e.own).length, 1);
+    const boundary = native.entries.find(e => e.sessionId === firstId && e.text === "ANSWER_TEST_NEXT");
+    childId = (await native.rpc("session/fork", { sessionId: firstId, atSeq: boundary.seq })).sessionId;
+    await native.talk(childId, "TEST_FORK");
+    assert.deepEqual(readPins(native, childId), [["DAG midpoint fixture"]]);
+    assert.equal(native.entries.filter(e => e.type === "pin-admitted" && e.sessionId === childId && e.own).length, 0);
+    secondId = await native.create();
+    await native.talk(secondId, "TEST_FIRST");
+    assert.deepEqual(readPins(native, secondId).map(pins => pins.sort()), [["DAG survivor only", "Fixture near"]]);
+  }, options);
+  assert.ok(first.session_pin_context.find(e => e.conversation === firstId).injected_seq >= 0);
+  assert.ok(first.session_pin_context.find(e => e.conversation === secondId).injected_seq >= 0);
+  assert.equal(first.session_pin_context.find(e => e.conversation === childId).injected_seq, null);
+  // Reproduce a flushed native context whose Core receipt was lost on shutdown.
+  execFileSync(python, ["-B", "-c", [
+    "import sqlite3,sys",
+    "with sqlite3.connect(sys.argv[1]) as db:",
+    "    db.execute('UPDATE session_pin_context SET injected_seq=NULL WHERE conversation=?', (sys.argv[2],))",
+  ].join("\n"), database, firstId], { windowsHide: true });
+  const restarted = await withHost(persistent, false, "silence", async (native) => {
+    await native.talk(firstId, "TEST_RESTART");
+    assert.deepEqual(readPins(native, firstId), [["DAG midpoint fixture"]]);
+    assert.equal(native.entries.filter(e => e.type === "pin-admitted" && e.sessionId === firstId && e.own).length, 0);
+  }, options);
+  assert.deepEqual(restarted.session_pin_context, first.session_pin_context);
+  assert.ok(restarted.dialogue.every(e => !e.text.includes("Saved global memory leads")));
+  report.push({ case: "Web Host global pins: first admission, revisions, fork inheritance, restart and no capture" });
+}
+
+async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_CASES?.split(",") ??
+    ["write", "zero", "missing", "unconfirmed", "cancel", "timeout", "flush", "defer", "lost_reply"], suite = "native") {
+  const desktop = process.env.COMPANION_TEST_REVIEW_DESKTOP === "1";
+  for (const scenario of scenarios) {
+    let first;
+    let id;
+    const db = await withHost(join(scratch, suite + "-" + scenario), false, "silence", async (native) => {
+      id = await native.create();
+      const queued = randomUUID();
+      const steered = randomUUID();
+      const a = await native.submit(id, "TEST_NATIVE_A " + scenario + " " + queued + " " + "long original ".repeat(900));
+      const aEnd = await native.settle(id, a);
+      assert.equal(aEnd.reason, "completed");
+      const request = await native.observe(e => e.type === "native-review-request" && e.sessionId === id, "real Review model request");
+      assert.equal(request.hasA, true);
+      const reviewEnd = () => native.observe(e => e.type === "end" && e.sessionId === id && e.turn === aEnd.turn + 1, "real Review end");
+      const submitB = () => native.submit(id, "TEST_NATIVE_B queue", queued);
+      if (scenario === "write" || scenario === "cancel") await submitB();
+      if (scenario === "write") {
+        const value = await native.rpc("session/prompt", { sessionId: id, requestId: steered,
+          mode: "steer", content: [{ type: "text", text: "TEST_NATIVE_B steer" }] });
+        assert.equal(value.accepted, true);
+        const other = await native.create();
+        const otherRequest = await native.submit(other, "TEST_OTHER");
+        const staged = await native.observe(e => e.type === "native-stage" && e.sessionId === id, "staged shared write");
+        assert.match(staged.result, /staged/);
+        const stagedDB = databaseState(native.database);
+        assert.ok(stagedDB.review_operation.length >= 1);
+        assert.ok(!stagedDB.revision.some(e => e.text === "Native Review committed"));
+        const otherEnd = await native.settle(other, otherRequest);
+        assert.ok(native.entries.indexOf(otherEnd) < native.entries.indexOf(await reviewEnd()));
+      }
+      if (scenario === "cancel") await native.rpc("session/cancel", { sessionId: id });
+      if (!["write", "cancel", "flush"].includes(scenario)) await submitB();
+      const rEnd = await reviewEnd();
+      if (scenario === "flush") {
+        await until(() => databaseState(native.database).native_review[0]?.end_seq != null, "flush fault terminal");
+        await submitB();
+      }
+      const bEnd = await native.settle(id, queued);
+      assert.equal(bEnd.turn, rEnd.turn + 1);
+      assert.equal(bEnd.reason, "completed");
+      if (scenario === "write") {
+        const steerClaim = await native.observe(e => e.type === "claim" && e.rpcId === steered && e.turn > rEnd.turn, "steered prompt requeued");
+        assert.equal(steerClaim.turn, bEnd.turn + 1);
+        await native.observe(e => e.type === "end" && e.sessionId === id && e.turn === steerClaim.turn, "steered turn end");
+        const reviewRequests = native.entries.filter(e => e.type === "native-review-request" && e.sessionId === id);
+        assert.ok(reviewRequests.every(e => !e.hasB && e.names.includes("subagent")));
+        assert.ok(reviewRequests.some(e => e.denied?.includes("unavailable in a Companion Review")), JSON.stringify(reviewRequests.at(-1)));
+        assert.ok(reviewRequests.some(e => /snapshot/.test(e.outside)));
+        assert.ok(reviewRequests.some(e => e.outboundDenied?.includes("unavailable in a Companion Review")));
+      }
+      first = await until(() => {
+        const state = databaseState(native.database);
+        return state.native_review[0]?.end_seq != null && !["ready","active"].includes(state.review_attempt[0].state) && state;
+      }, "Core native Review settlement");
+      assert.equal(first.review_attempt[0].state, ({
+        write: "completed", zero: "completed", missing: "failed", unconfirmed: "failed", cancel: "cancelled",
+        timeout: "timed_out", flush: "failed", defer: "deferred", lost_reply: "completed",
+      })[scenario],
+        JSON.stringify({ scenario, review: first.native_review, attempt: first.review_attempt, delivery: first.review_delivery }));
+      const committed = ["write", "zero", "lost_reply"].includes(scenario);
+      assert.equal(first.review_cursor[0].through_row, committed ? 2 : 0);
+      const foreground = native.entries.find(e => e.type === "native-foreground" && e.sessionId === id);
+      assert.equal(foreground.sawCommit, scenario === "write");
+      assert.equal(first.revision.filter(e => e.text === "Native foreground committed").length, 1);
+      assert.ok(native.entries.some(e => e.type === "native-outward" && e.sessionId === id && e.texts.includes("ANSWER_NATIVE_A")));
+      assert.ok(native.entries.some(e => e.type === "native-outward" && e.sessionId === id && e.texts.includes("ANSWER_NATIVE_B")));
+      assert.ok(native.entries.filter(e => e.type === "native-outward").every(e => !e.texts.includes("PRIVATE_NATIVE_REVIEW")));
+      if (scenario === "missing") assert.ok(first.review_delivery.some(e => e.acknowledged && !e.complete));
+      if (scenario === "flush") assert.ok(native.entries.some(e => e.type === "native-flush-fault" && e.sessionId === id));
+      if (scenario === "lost_reply") await readFile(native.database.replace(/\.sqlite3$/, ".review-reply-dropped"));
+      if (scenario === "write") {
+        assert.equal(first.revision.filter(e => e.text === "Native Review committed").length, 1);
+        assert.equal(first.exploration_entry[0].status, "open");
+        assert.ok(first.review_delivery.filter(e => e.acknowledged).length >= 3);
+        const privateReply = native.entries.find(e => e.type === "reply" && e.sessionId === id && e.turn === rEnd.turn && e.text === "PRIVATE_NATIVE_REVIEW");
+        assert.equal(privateReply.text, "PRIVATE_NATIVE_REVIEW");
+        const history = await native.rpc("session/page", { address: { kind: "session", sessionId: id },
+          throughSeq: privateReply.seq, maxMessages: 40 });
+        assert.match(JSON.stringify(history), /PRIVATE_NATIVE_REVIEW/);
+        const next = await native.submit(id, "TEST_NATIVE_A close unused");
+        const nextEnd = await native.settle(id, next);
+        await native.observe(e => e.type === "end" && e.sessionId === id && e.turn === nextEnd.turn + 1, "Notebook Review end");
+        const notebook = native.entries.find(e => e.type === "native-review-request" && e.scenario === "close");
+        assert.match(notebook.notebook, /Possible recurring question to look for next time/);
+        await until(() => databaseState(native.database).review_attempt[1]?.state === "completed", "Notebook settlement");
+        assert.equal(databaseState(native.database).exploration_entry[0].status, "closed");
+        assert.equal(first.dialogue.filter(e => e.event_id === id + ":user:" + steered).length, 1);
+      }
+      assert.equal(first.dialogue.filter(e => e.event_id === id + ":user:" + queued).length, 1);
+    }, { nativeReview: true, reviewTimeoutMs: scenario === "timeout" ? 250 : 15000, desktop,
+      ...(scenario === "lost_reply" ? { coreEntry: fileURLToPath(new URL("lost_review_reply.py", import.meta.url)) } : {}) });
+    assert.ok(db.dialogue.every(e => !/PRIVATE_NATIVE_REVIEW|Companion Review of newly captured|Notebook data/.test(e.text)));
+    report.push({ case: suite === "stock" ? "Stock preset actual authorization" : "Adapter native Review", scenario, desktop, id,
+      state: first.review_attempt[0].state, fragments: first.review_delivery.filter(e => e.acknowledged).length,
+      cursor: first.review_cursor[0].through_row });
+  }
+}
+
 try {
-  if (process.env.COMPANION_TEST_REVIEW_PROBE !== "only") await baseline();
+  if (!["only", "pins", "recovery"].includes(process.env.COMPANION_TEST_NATIVE_REVIEW) && process.env.COMPANION_TEST_REVIEW_PROBE !== "only") await baseline();
+  if (process.env.COMPANION_TEST_NATIVE_REVIEW === "pins") await nativePinIntegration();
+  else if (process.env.COMPANION_TEST_NATIVE_REVIEW === "recovery") await nativeRecoveryIntegration();
+  else if (process.env.COMPANION_TEST_NATIVE_REVIEW) {
+    await nativeIntegration();
+    if (process.env.COMPANION_TEST_REVIEW_DESKTOP !== "1") {
+      await nativePinIntegration();
+      await nativeRecoveryIntegration();
+    }
+  }
   if (process.env.COMPANION_TEST_REVIEW_PROBE) {
     const scenarios = process.env.COMPANION_TEST_REVIEW_CASES?.split(",") ??
       ["zero", "write", "missing", "cancel", "unconfirmed", "tool_error", "flush", "stock", "defer"];
     for (const scenario of scenarios) {
+      if (scenario === "stock") {
+        await nativeIntegration(["write"], "stock");
+        continue;
+      }
       const shouldCommit = ["zero", "write"].includes(scenario);
       let verified;
       const db = await withHost(join(scratch, "probe-" + scenario), false, "silence", async (native) => {
@@ -331,7 +536,7 @@ try {
         assert.equal(review.turn, aEnd.turn + 1);
         assert.equal(review.hasA, true);
         const allowed = ["memory_create", "review_probe_confirm", "review_probe_defer", "review_probe_material", "review_probe_page"];
-        assert.deepEqual(review.names, scenario === "stock" ? [...allowed, "subagent"] : allowed);
+        assert.deepEqual(review.names, allowed);
         assert.equal(started.batch.member_count, 2);
         if (scenario === "cancel") {
           await native.observe(e => e.type === "probe-cancel-ready" && e.sessionId === id, "cancellable staged plan");
@@ -359,7 +564,7 @@ try {
         const reviewRequests = native.entries.filter(e => e.type === "probe-request" && e.sessionId === id);
         assert.ok(reviewRequests.every(e => e.hasA && !e.hasQueuedInput));
         assert.equal(native.entries.some(e => ["probe-mixed", "probe-settle-error"].includes(e.type)), false);
-        assert.equal(native.entries.some(e => e.type === "probe-schema-error"), scenario === "stock");
+        assert.ok(!native.entries.some(e => e.type === "probe-schema-error"));
         const shown = native.entries.filter(e => e.type === "reply" && e.sessionId === id && e.turn === review.turn);
         if (scenario !== "cancel") assert.ok(shown.some(e => e.text === "PRIVATE_REVIEW_FINAL"));
         if (scenario === "zero") {
@@ -380,7 +585,7 @@ try {
           native.entries.indexOf(ending);
         verified = { id, started, ending, b1, b2, probes: reviewRequests.length, reviewTurn: review.turn,
           claimBeforeSettlement };
-      }, { reviewProbe: true, reviewProbeStock: scenario === "stock", desktop: process.env.COMPANION_TEST_REVIEW_DESKTOP === "1" });
+      }, { reviewProbe: true, desktop: process.env.COMPANION_TEST_REVIEW_DESKTOP === "1" });
       const { id, started, ending, b1, b2, probes, reviewTurn, claimBeforeSettlement } = verified;
       assert.equal(db.review_cursor[0].through_row, shouldCommit ? started.batch.end_at : 0);
       assert.equal(db.review_attempt.length, 1);
@@ -388,7 +593,7 @@ try {
       assert.equal(db.review_attempt[0].session_id, id);
       assert.equal(db.review_member.length, 2);
       assert.equal(db.review_delivery.filter(e => e.acknowledged && e.complete).length, shouldCommit ? 2 :
-        ["missing", "cancel", "stock", "defer"].includes(scenario) ? 0 : 2);
+        ["missing", "cancel", "defer"].includes(scenario) ? 0 : 2);
       if (shouldCommit) assert.ok(db.review_delivery.length >= 3, "At least two fragments of A plus its assistant response");
       assert.equal(db.dialogue.some(e => e.text.includes("PRIVATE_REVIEW") || e.text.startsWith("Fixture review.")), false);
       for (const rpcId of [b1,b2]) assert.equal(db.dialogue.filter(e => e.event_id === id + ":user:" + rpcId).length, 1);
@@ -398,7 +603,7 @@ try {
         fragments: db.review_delivery.length, cursor: db.review_cursor[0].through_row, claimBeforeSettlement });
     }
   }
-  console.log(JSON.stringify({ phase: process.env.COMPANION_TEST_REVIEW_PROBE ? "5.1" : 4, report }, null, 2));
+  console.log(JSON.stringify({ phase: process.env.COMPANION_TEST_NATIVE_REVIEW ? "5.2" : process.env.COMPANION_TEST_REVIEW_PROBE ? "5.1" : 4, report }, null, 2));
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 }

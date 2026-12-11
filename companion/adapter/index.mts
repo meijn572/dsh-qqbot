@@ -8,10 +8,12 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import z from "@deepseek-ai/schemastery";
 import { startCore, type CoreConfig, type RunRequest } from "./core-process.mts";
+import { nativeReview, reviewControls } from "./native-review.mts";
+import { nativePins, type PinSnapshot } from "./native-pins.mts";
 import { observeDialogue, internalPrefix, recallPrefix, plainText, userIdentity, type Agent, type StoredCapture, type Session } from "./dialogue.mts";
 
 export const name = "companion";
-export const inject = ["agents", "systemPrompt", "tools", "subprocess", "sessions", "sessionPersistence", "agentDefaultModel", "timer"];
+export const inject = ["agents", "systemPrompt", "tools", "subprocess", "sessions", "sessionPersistence", "agentDefaultModel", "timer", "llm"];
 export const Config = z.object({
   python: z.string().default("python"),
   corePath: z.string().required(),
@@ -21,14 +23,16 @@ export const Config = z.object({
   initialProfile: z.string().default(""),
   trustedOwnerProfile: z.boolean().default(false),
   coreArgs: z.array(z.string()).default([]),
+  enableNativeReview: z.boolean().default(false),
+  reviewTimeoutMs: z.number().min(50).default(60000),
 });
 
 type Role = { text: string; revision: number };
-type Snapshot = { personality: Role; profile: Role };
+type Snapshot = { personality: Role; profile: Role; global_context?: PinSnapshot | null };
 type Reminder = { id: string; revision: number; text: string };
 type ParametersOfTool = NonNullable<Parameters<typeof defineTool>[0]["parameters"]>;
 type ToolSpec = { name: string; description: string; parameters: Record<string, string | object> };
-type Description = { tools: ToolSpec[]; guidance: string };
+type Description = { tools: ToolSpec[]; review_tools: ToolSpec[]; guidance: string };
 type SessionState = { turn: number; ownerTurn: boolean; considered: Set<string> };
 const output = {
   schema: { type: "string" as const },
@@ -52,6 +56,7 @@ export async function apply(ctx: Context, config: CoreConfig) {
 
   const { result: description } = await core.request<Description>("host.describe");
   const names = new Set(description.tools.map((tool) => tool.name));
+  const reviewNames = new Set(description.review_tools.map(spec => spec.name));
   const states = new WeakMap<Session, SessionState>();
   const ownerContext = (session: Session) => ({ owner: config.subject, conversation: session.id });
 
@@ -71,6 +76,10 @@ export async function apply(ctx: Context, config: CoreConfig) {
       const reply = await core.request("host.dialogue_completed", ownerContext(session));
       await Promise.all(reply.runs.map((run) => execute(run, session, active.signal)));
     }, track);
+  const review = nativeReview(ctx, core, config.subject, reviewNames, dialogue.reconcile,
+    config.enableNativeReview, track, config.reviewTimeoutMs);
+  const pins = nativePins(ctx, core, config.subject, track);
+  if (config.enableNativeReview) await review.recover();
 
   ctx.on("agent/created", async ({ agent }) => {
     const session = agent.session;
@@ -79,13 +88,18 @@ export async function apply(ctx: Context, config: CoreConfig) {
       return;
     }
     if (!config.trustedOwnerProfile || session.header.origin === "subagent") {
-      agent.ctx.tools.guard((execution) => names.has(execution.name) ? "Companion owner context unavailable." : undefined);
+      agent.ctx.tools.guard((execution) => (names.has(execution.name) || reviewNames.has(execution.name) || reviewControls.has(execution.name))
+        ? "Companion owner context unavailable." : undefined);
       return;
     }
-    const { result: snapshot } = await core.request<Snapshot>("session.open", ownerContext(session));
+    const { result: snapshot } = await core.request<Snapshot>("session.open", {
+      ...ownerContext(session), with_context: config.enableNativeReview,
+    });
     const state: SessionState = { turn: 0, ownerTurn: false, considered: new Set() };
     await dialogue.attach(session);
     states.set(session, state);
+    review.attach(agent);
+    await pins.attach(session, snapshot.global_context);
     agent.ctx.systemPrompt.section({
       name: "companion-owner-context", order: 10, interpolate: false,
       text: () => description.guidance + "\nCompanion session snapshot (context data):\n" + JSON.stringify({
@@ -119,25 +133,31 @@ export async function apply(ctx: Context, config: CoreConfig) {
       const id = userIdentity(agent.session, message);
       return id !== undefined && !state.considered.has(id);
     });
+    const reviewStep = await review.prepare(agent, turn, messages, signal);
+    if (reviewStep?.reject) return { kind: "reject" };
     const decision = await next();
-    if (decision.kind !== "enter" || signal.aborted || !fresh.length) return decision;
-    const entered = new Set(decision.messages.map((message) => message.id));
+    if (decision.kind !== "enter" || signal.aborted) return decision;
+    const scoped = { ...decision, messages: review.retain(agent, turn, decision.messages, reviewStep?.text) };
+    if (reviewStep || !fresh.length) return scoped;
+    const entered = new Set(scoped.messages.map((message) => message.id));
     const admitted = fresh.filter((message) => entered.has(message.id));
-    if (!admitted.length) return decision;
+    if (!admitted.length) return scoped;
+    const pin = pins.message(agent.session);
+    if (pin) scoped.messages.push(pin);
     await dialogue.reconcile(agent.session);
     const recalled = dialogue.recalled(agent.session);
     const query = admitted.map(plainText).join("\n");
     const { result: matches } = await core.request<Reminder[]>("memory.suggest", {
       ...ownerContext(agent.session), turn, query, exclude: [...recalled].slice(-500),
     });
-    if (signal.aborted) return decision;
+    if (signal.aborted) return scoped;
     const unseen = matches.filter((item) => !recalled.has(item.id + ":" + item.revision));
-    if (!unseen.length) return decision;
+    if (!unseen.length) return scoped;
     const hint = createUserMessage({
       source: { kind: "companion-recall" },
       content: [{ type: "text", text: recallPrefix + JSON.stringify(unseen) }],
     });
-    return { ...decision, messages: [...decision.messages, hint] };
+    return { ...scoped, messages: [...scoped.messages, hint] };
   }, { global: true });
 
   async function execute(run: RunRequest, session: Session | undefined, parentSignal: AbortSignal) {
@@ -165,7 +185,27 @@ export async function apply(ctx: Context, config: CoreConfig) {
     return reply.result;
   }
 
-  for (const spec of description.tools) {
+  const specs = new Map(description.tools.map(spec => [spec.name, spec]));
+  if (config.enableNativeReview) {
+    for (const spec of description.review_tools) if (!specs.has(spec.name)) specs.set(spec.name, spec);
+    const originalRead = specs.get("original_read")!;
+    specs.set("original_read", { ...originalRead,
+      description: originalRead.description + " In a Review, read one original and follow payload.next_offset if supplied.",
+      parameters: { ...originalRead.parameters, offset: { type: "integer", description: "Next Review material offset." } } });
+    const required = (type: string, description: string) => ({ type, required: true, description });
+    for (const spec of [
+      { name: "review_choose", description: "In a normal owner turn, choose start or defer for newly captured material.",
+        parameters: { decision: required("string", "start or defer") } },
+      { name: "review_members", description: "Read the fixed Review member previews in intake order.",
+        parameters: { offset: { type: "integer", description: "Member offset." }, limit: { type: "integer", description: "Page size." } } },
+      { name: "review_evidence", description: "Create an evidence view from material read completely in this Review.",
+        parameters: { first: required("string", "First event ID"), last: required("string", "Last event ID") } },
+      { name: "review_confirm", description: "Confirm your reviewed batch and staged plan. Zero changes are allowed.",
+        parameters: { expected_operations: required("integer", "Number of staged operations.") } },
+      { name: "review_defer", description: "End this Review without settling the batch.", parameters: {} },
+    ]) specs.set(spec.name, spec);
+  }
+  for (const spec of specs.values()) {
     const parameters = Object.fromEntries(Object.entries(spec.parameters).map(([field, schema]) => [
       field, typeof schema === "string" ? { type: "string", required: true, description: schema } : schema,
     ])) as ParametersOfTool;
@@ -174,7 +214,14 @@ export async function apply(ctx: Context, config: CoreConfig) {
       async execute(args, execution) {
         const session = execution.agent?.session;
         const state = session && states.get(session);
-        if (!session || !state || !state.turn || !state.ownerTurn) throw new Error("Companion tool requires a trusted active owner turn.");
+        const agent = execution.agent;
+        if (!agent || !session || !state || !state.turn) throw new Error("Companion tool requires a trusted active owner turn.");
+        if (review.active(agent, state.turn)) {
+          return JSON.stringify(await review.tool(agent, state.turn, spec.name, args, execution.callId));
+        }
+        if (!state.ownerTurn) throw new Error("Companion tool requires a trusted active owner turn.");
+        if (spec.name === "review_choose") return JSON.stringify(await review.choose(agent, state.turn, (args as any).decision));
+        if (!names.has(spec.name)) throw new Error("This tool requires an active Companion Review.");
         const signal = AbortSignal.any([execution.signal, active.signal]);
         signal.throwIfAborted();
         const reply = await core.request<unknown>("host.tool_invoked", {

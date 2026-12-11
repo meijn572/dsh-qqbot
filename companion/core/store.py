@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 
 APPLICATION_ID = 0x434F4D50
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 SESSION_PROJECTIONS = """
@@ -180,6 +180,33 @@ EXPLORATION = """
 """
 
 
+NATIVE_CONTEXT = """
+    CREATE TABLE session_pin_context (
+        conversation TEXT PRIMARY KEY REFERENCES session_snapshot,
+        token TEXT NOT NULL UNIQUE,
+        injected_seq INTEGER
+    );
+    CREATE TABLE session_pin_item (
+        conversation TEXT NOT NULL REFERENCES session_pin_context,
+        binding_id TEXT NOT NULL,
+        binding_version INTEGER NOT NULL,
+        node_id TEXT NOT NULL,
+        node_revision INTEGER NOT NULL,
+        PRIMARY KEY (conversation,binding_id),
+        FOREIGN KEY (binding_id,binding_version) REFERENCES pin_revision(binding_id,version),
+        FOREIGN KEY (node_id,node_revision) REFERENCES revision(node_id,revision)
+    );
+    CREATE TABLE native_review (
+        attempt_id TEXT PRIMARY KEY REFERENCES review_attempt,
+        prompt_id TEXT NOT NULL UNIQUE,
+        turn INTEGER NOT NULL,
+        start_seq INTEGER NOT NULL,
+        end_seq INTEGER,
+        outcome TEXT
+    );
+"""
+
+
 def add_review_schema(conn):
     apply_schema(conn, REVIEW_BATCHES)
     for action in ("UPDATE", "DELETE"):
@@ -266,6 +293,9 @@ def create_or_check(conn: sqlite3.Connection):
             version = 7
         if version == 7:
             apply_schema(conn, EXPLORATION)
+            version = 8
+        if version == 8:
+            apply_schema(conn, NATIVE_CONTEXT)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         elif version != SCHEMA_VERSION:
             raise ValueError(f"unsupported Companion schema version {version}; select a new database")
@@ -350,4 +380,4 @@ def create_or_check(conn: sqlite3.Connection):
     apply_schema(conn, schema + SESSION_PROJECTIONS + GRAPH_MAINTENANCE)
     add_review_schema(conn)
     add_review_snapshot(conn)
-    apply_schema(conn, EXPLORATION)
+    apply_schema(conn, EXPLORATION + NATIVE_CONTEXT)

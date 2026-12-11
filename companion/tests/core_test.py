@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -105,6 +106,14 @@ def disposition(pin, *destinations):
 
 
 def old_schema(conn, version):
+    conn.executescript("""
+        DROP TABLE native_review;
+        DROP TABLE session_pin_item;
+        DROP TABLE session_pin_context;
+    """)
+    if version == 8:
+        conn.execute("PRAGMA user_version=8")
+        return
     conn.executescript("""
         DROP TABLE exploration_operation;
         DROP TABLE exploration_delivery;
@@ -662,7 +671,7 @@ class TestCore(unittest.TestCase):
             self.assertEqual(core.tool("memory_read", node_id=a)["children"], [b])
             self.assertEqual(core.tool("memory_read", node_id=a)["evidence"], [["chat-1"]])
         with closing(sqlite3.connect(self.db)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
             self.assertEqual(snapshot(conn), previous)
 
 
@@ -1158,7 +1167,7 @@ class TestReview(IsolatedReviewTest):
 
         with CoreProcess(self.db) as core:
             core.ready()
-            self.assertEqual(self.read_db("PRAGMA user_version"), [(8,)])
+            self.assertEqual(self.read_db("PRAGMA user_version"), [(9,)])
             self.assertEqual({table: self.read_db(query) for table, query in queries.items()}, before)
             self.assertEqual(self.read_db("SELECT end_at,snapshot_through,completed FROM review_batch ORDER BY rowid"),
                              [(1, 3, 1), (2, 3, 0)])
@@ -1208,7 +1217,7 @@ class TestReview(IsolatedReviewTest):
             core.ready()
             self.assertEqual(self.candidate(core)["cursor"], 0)
             with closing(sqlite3.connect(self.db)) as db, db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
                 self.assertEqual(before, {table: db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
                                           for table in tables})
                 for sql in ("UPDATE dialogue SET text='changed'", "DELETE FROM dialogue",
@@ -1593,7 +1602,7 @@ class TestExploration(IsolatedReviewTest):
 
         with CoreProcess(self.db) as core:
             core.ready()
-            self.assertEqual(self.read_db("PRAGMA user_version"), [(8,)])
+            self.assertEqual(self.read_db("PRAGMA user_version"), [(9,)])
             self.assertEqual({table: self.read_db(query) for table, query in queries.items()}, before)
             self.assertEqual(self.read_db("SELECT count(*) FROM exploration_run"), [(0,)])
             self.assertEqual(self.read_db("SELECT count(*) FROM exploration_entry"), [(0,)])
@@ -1604,6 +1613,155 @@ class TestExploration(IsolatedReviewTest):
             self.assertEqual(settled["receipt"]["operations"][0]["result"]["text"], "Before the upgrade")
             self.assertEqual(self.read_db("PRAGMA foreign_key_check"), [])
             self.assertEqual(self.read_db("PRAGMA integrity_check"), [("ok",)])
+
+class TestNativeContext(IsolatedReviewTest):
+    def test_native_terminal_replays_and_unrecorded_terminal_is_discarded(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            core.capture([entry(1, "Original")], 2)
+            start = dict(owner=core.subject, batch_id=self.prepare(core)["batch_id"], session_id="chat",
+                         run_id="native-run", prompt_id="native-prompt", turn=2, start_seq=4)
+            result = core.call("review.start_native", **start)
+            context = result["context"]
+            self.assertEqual(core.call("review.start_native", **start), result)
+            with self.assertRaisesRegex(ValueError, "start conflict"):
+                core.call("review.start_native", **(start | {"turn": 3}))
+            delivery = core.call("review.material", context=context, event_id="chat-1")
+            core.call("review.acknowledge", context=context, delivery_id=delivery["delivery_id"],
+                      sha256=sha256(delivery["payload"].encode("utf-8")).hexdigest())
+            core.call("review.confirm", context=context, expected_operations=0)
+            finish = dict(context=context, terminal_id="native-prompt:8", outcome="succeeded")
+            with self.assertRaisesRegex(ValueError, "recorded terminal"):
+                core.call("review.finish", **finish)
+            terminal = dict(context=context, prompt_id="native-prompt", turn=2, end_seq=8, outcome="succeeded")
+            core.call("review.native_terminal", **terminal)
+            core.call("review.native_terminal", **terminal)
+            self.assertEqual(self.candidate(core)["cursor"], 0)
+        with CoreProcess(self.db) as core:
+            core.ready()
+            self.assertEqual(core.call("review.native_pending", owner=core.subject)[0]["end_seq"], 8)
+            committed = core.call("review.finish", **finish)
+            self.assertEqual(committed["state"], "completed")
+            self.assertEqual(core.call("review.finish", **finish), committed)
+            with self.assertRaisesRegex(ValueError, "replay conflict"):
+                core.call("review.native_terminal", **(terminal | {"end_seq": 9}))
+            core.capture([entry(3, "New original")], 4)
+            next_batch = self.prepare(core)
+            next_context = core.call("review.start_native", **(start | {"run_id": "next-run", "prompt_id": "next-prompt",
+                "batch_id": next_batch["batch_id"], "turn": 4, "start_seq": 12}))["context"]
+        with CoreProcess(self.db) as core:
+            core.ready()
+            pending = core.call("review.native_pending", owner=core.subject)
+            self.assertEqual([(row["context"], row["outcome"]) for row in pending], [(next_context, None)])
+            self.assertEqual(core.call("review.finish", context=next_context, terminal_id="next-prompt:abandoned",
+                                       outcome="abandoned")["state"], "abandoned")
+            self.assertEqual(self.prepare(core), next_batch)
+            self.assertEqual(self.candidate(core)["cursor"], 1)
+
+    def test_v8_backup_migration_and_ddl_rollback(self):
+        baseline = os.environ.get("COMPANION_TEST_V8_CORE")
+        with CoreProcess(self.db, executable=baseline or CORE) as core:
+            core.ready()
+            core.open()
+            core.capture([entry(1, "V8 original")], 2)
+            node, = new_nodes(core, "V8 saved global pin")
+            bind(core, node)
+            review = ReviewDriver(core, self.prepare(core), "v8-ready")
+            review.receive("chat-1")
+            review.stage("lead", "entry_create", content="V8 staged notebook entry")
+            review.send("confirm", expected_operations=1)
+        with closing(sqlite3.connect(self.db)) as db:
+            if not baseline:
+                with db:
+                    old_schema(db, 8)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
+            before = list(db.iterdump())
+            copies = [self.db.with_name(name) for name in ("upgrade.sqlite3", "failure.sqlite3", "restore.sqlite3")]
+            for path in copies:
+                with closing(sqlite3.connect(path)) as copy:
+                    db.backup(copy)
+        upgrade, failure, restore = copies
+        with CoreProcess(upgrade) as core:
+            core.ready()
+            self.assertIsNone(core.call("session.open", owner=core.subject, conversation="chat",
+                                        with_context=True)["global_context"])
+            pinned = core.call("session.open", owner=core.subject, conversation="after",
+                               with_context=True)["global_context"]
+            self.assertEqual([row["text"] for row in pinned["items"]], ["V8 saved global pin"])
+            review.core = core
+            self.assertEqual(review.succeeded()["state"], "completed")
+        with closing(sqlite3.connect(upgrade)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.execute("SELECT content FROM exploration_entry").fetchone(), ("V8 staged notebook entry",))
+        with closing(sqlite3.connect(failure)) as db, db:
+            db.execute("CREATE TABLE session_pin_item (collision TEXT)")
+        with CoreProcess(failure) as core, self.assertRaisesRegex(RuntimeError, "already exists"):
+            core.ready()
+        with closing(sqlite3.connect(failure)) as db, db:
+            db.execute("DROP TABLE session_pin_item")
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
+            self.assertEqual(list(db.iterdump()), before)
+        for path in (self.db, restore):
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
+                self.assertEqual(list(db.iterdump()), before)
+        if baseline:
+            with CoreProcess(restore, executable=baseline) as core:
+                core.ready()
+                self.assertEqual(core.call("review.status", context=review.context)["state"], "ready")
+
+    def test_global_context_is_an_immutable_per_session_snapshot(self):
+        def context(core, conversation):
+            return core.call("session.open", owner=core.subject, conversation=conversation, with_context=True)["global_context"]
+
+        with CoreProcess(self.db) as core:
+            core.ready()
+            self.assertEqual(context(core, "chat")["items"], [])
+            global_node, contextual = new_nodes(core, "First index", "Contextual index")
+            binding = bind(core, global_node)
+            bind(core, contextual, "contextual")
+            first = context(core, "first")
+            self.assertEqual(first["items"], [dict(binding_id=binding["id"], binding_version=binding["version"],
+                                node_id=global_node, node_revision=1, text="First index")])
+            core.tool("memory_revise", node_id=global_node, base_revision=1, text="Second index")
+            second = context(core, "second")
+            self.assertEqual([(i["text"], i["node_revision"]) for i in second["items"]], [("Second index", 2)])
+            self.assertEqual(context(core, "first"), first)
+            receipt = dict(owner=core.subject, conversation="first", token=first["token"], seq=4)
+            self.assertTrue(core.call("session.pin_context_saved", **receipt))
+            self.assertTrue(core.call("session.pin_context_saved", **receipt))
+            with self.assertRaisesRegex(ValueError, "receipt conflict"):
+                core.call("session.pin_context_saved", **(receipt | {"seq": 5}))
+        with CoreProcess(self.db) as core:
+            core.ready()
+            self.assertEqual(context(core, "first"), first | {"injected_seq": 4})
+            self.assertEqual(context(core, "second"), second)
+
+    def test_open_notebook_overflow_keeps_whole_entries(self):
+        with CoreProcess(self.db) as core:
+            core.ready()
+            core.open()
+            core.capture([entry(1, "Original")], 2)
+        texts = [str(i) + " longer lead" * 300 for i in range(4)]
+        with closing(sqlite3.connect(self.db)) as db, db:
+            for i, content in enumerate(texts):
+                db.execute("INSERT INTO exploration_entry (id,content,status,version,created_at,updated_at) "
+                           "VALUES (?,?,'open',1,1,1)", (str(i), content))
+        with CoreProcess(self.db) as core:
+            core.ready()
+            started = core.call("review.start_native", owner=core.subject, batch_id=self.prepare(core)["batch_id"],
+                                session_id="chat", run_id="notebook-run", prompt_id="notebook-prompt", turn=2, start_seq=3)
+            notebook = started["notebook"]
+            n = len(notebook["entries"])
+            self.assertGreater(n, 0)
+            self.assertLess(n, len(texts))
+            self.assertEqual(notebook["omitted"], len(texts) - n)
+            self.assertEqual([row["content"] for row in notebook["entries"]], texts[:n])
+            listing = core.call("review.tool", context=started["context"], name="entry_list", call_id="list", arguments={})
+            self.assertIn('"3"', json.dumps(listing))
 
 if __name__ == "__main__":
     unittest.main()

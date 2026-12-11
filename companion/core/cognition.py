@@ -102,11 +102,35 @@ class Cognition:
             personality, profile = (self._role_node(role) for role in ROLES)
             state = (conversation, personality, self._head(personality), profile, self._head(profile))
             self.db.execute("INSERT INTO session_snapshot VALUES (?,?,?,?,?)", state)
+            self.db.execute("INSERT INTO session_pin_context VALUES (?,?,NULL)", (conversation, uuid4().hex))
+            self.db.execute("""INSERT INTO session_pin_item
+                SELECT ?,p.id,p.version,p.node_id,n.head FROM pin_binding p JOIN node n ON n.id=p.node_id
+                WHERE p.active=1 AND p.scope='global' AND n.deleted=0""", (conversation,))
             return dict(zip(("conversation", "personality_id", "personality_rev", "profile_id", "profile_rev"), state))
 
     def snapshot(self, conversation):
         row = self.open_session(conversation)
         return {role: self.read(row[role + "_id"], row[role + "_rev"]) for role in ROLES}
+
+    def pin_context(self, conversation):
+        context = self.db.execute("SELECT token,injected_seq FROM session_pin_context WHERE conversation=?",
+                                  (conversation,)).fetchone()
+        if not context:
+            return None
+        items = self.db.execute("""SELECT i.binding_id,i.binding_version,i.node_id,i.node_revision,r.text
+            FROM session_pin_item i JOIN revision r ON (i.node_id,i.node_revision)=(r.node_id,r.revision)
+            WHERE i.conversation=? ORDER BY i.binding_id""", (conversation,)).fetchall()
+        return {**dict(context), "items": [dict(row) for row in items]}
+
+    def mark_pin_context(self, conversation, token, seq):
+        integer(seq, "native context sequence")
+        with write_transaction(self.db):
+            updated = self.db.execute("""UPDATE session_pin_context SET injected_seq=?
+                WHERE conversation=? AND token=? AND (injected_seq IS NULL OR injected_seq=?)""",
+                (seq, conversation, token, seq))
+            if updated.rowcount != 1:
+                raise ValueError("native context receipt conflict")
+        return True
 
     def active_session(self, conversation):
         return bool(self.db.execute(

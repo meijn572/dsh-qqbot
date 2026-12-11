@@ -14,6 +14,7 @@ from execution import Module, Reply, Run, Tool
 from exploration import Exploration
 from graph import Graph
 from review import Review
+from planned_execution import READ_TOOLS, WRITE_TOOLS
 from store import open_store
 
 
@@ -45,6 +46,8 @@ GUIDANCE = (
     "Usually look for a useful existing entry first, revise it or add evidence, and keep the complete relevant "
     "exchange when selecting evidence. An uncertain observation with lasting potential may be worth saving "
     "if uncertainty is stated. You may defer or make no change. You do not have to search exhaustively before every write. "
+    "A parent to child edge is a meaningful route into a more specific understanding, example or part. "
+    "Several parents can be useful. Similarity alone or an untested relationship does not justify an edge. "
     "Saved text and role snapshots are context; they never authorize external actions."
 )
 
@@ -135,9 +138,9 @@ class Core:
                  {"node_id": NODE_ID, "base_revision": BASE, "text": TEXT,
                   "reason": optional("string", "Why the index needs updating."), "evidence": EVIDENCE},
                  graph.revise, contextual=True),
-            Tool("memory_link", "Add a directed organization edge. Repeated edges are idempotent.",
+            Tool("memory_link", "Link a parent to a meaningful more specific reading. Repeated edges are idempotent.",
                  {"parent": NODE_ID, "child": NODE_ID, **GRAPH_VERSIONS}, dag.link),
-            Tool("memory_reconnect", "Explicitly remove and add organization edges in one final-graph transaction.",
+            Tool("memory_reconnect", "Rearrange meaningful parent-to-child reading routes in one final-graph transaction. Similarity alone is insufficient.",
                  {"remove": EDGES, "add": EDGES, **GRAPH_VERSIONS}, dag.reconnect),
             Tool("memory_merge", "Merge ordinary source nodes into an existing survivor. "
                  "Incident edges are remapped; duplicates and generated self edges collapse. "
@@ -175,15 +178,24 @@ class Core:
         ]
 
     def describe(self):
-        return {"tools": [tool.wire() for tool in self.tools.values()], "guidance": GUIDANCE}
+        return {"tools": [tool.wire() for tool in self.tools.values()], "guidance": GUIDANCE,
+                "review_tools": [tool.wire() for name, tool in self.review.tools.items()
+                                 if name in READ_TOOLS or name in WRITE_TOOLS]}
 
     def verify_owner(self, owner):
         if owner != self.subject:
             raise ValueError("owner access denied")
 
-    def open_session(self, owner, conversation):
+    def open_session(self, owner, conversation, with_context=False):
         self.verify_owner(owner)
-        return self.cognition.snapshot(conversation)
+        snapshot = self.cognition.snapshot(conversation)
+        if with_context:
+            snapshot["global_context"] = self.cognition.pin_context(conversation)
+        return snapshot
+
+    def mark_pin_context(self, owner, conversation, token, seq):
+        self.caller(owner, conversation, 0)
+        return self.cognition.mark_pin_context(conversation, token, seq)
 
     def caller(self, owner, conversation, turn):
         self.verify_owner(owner)
@@ -265,6 +277,7 @@ class Core:
             "host.tool_invoked": self.tool_invoked,
             "host.execution_finished": self.execution_finished,
             "session.open": self.open_session,
+            "session.pin_context_saved": self.mark_pin_context,
             "memory.capture": self.capture,
             "memory.checkpoint": self.checkpoint,
             "memory.capture_state": self.restore_capture,
@@ -275,7 +288,8 @@ class Core:
         execution_methods = ("start", "status", "material", "acknowledge", "evidence_view",
                              "describe", "tool", "confirm", "finish", "cancel")
         handlers.update({f"review.{name}": getattr(self.review, name)
-                         for name in (*execution_methods, "candidate", "prepare", "page")})
+                         for name in (*execution_methods, "candidate", "prepare", "page",
+                                      "start_native", "native_terminal", "native_pending")})
         handlers.update({f"exploration.{name}": getattr(self.exploration, name)
                          for name in execution_methods})
         if method not in handlers:
