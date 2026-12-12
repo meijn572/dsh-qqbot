@@ -146,7 +146,7 @@ class Cognition:
             self.db.execute("""INSERT INTO session_pin_item
                 SELECT ?,binding_id,binding_version,node_id,node_revision FROM session_pin_item WHERE conversation=?""",
                 (conversation, source[0]))
-        return True
+            return self.pin_context(conversation)
 
     def mark_pin_context(self, conversation, token, seq):
         integer(seq, "native context sequence")
@@ -195,19 +195,25 @@ class Cognition:
             self._touch()
         return self.read(node, revision)
 
-    def revise(self, caller, node_id, base_revision, text, evidence=None, reason="Updated by the agent"):
+    def revise(self, caller, node_id, base_revision, text, evidence=None, reason="Updated by the agent",
+               related=None):
+        integer(base_revision, "base_revision", 1)
         with write_transaction(self.db):
             self._ordinary_head(node_id)
-            groups = self._groups(node_id, base_revision) if evidence is None else self.memory.select(caller, evidence)
-            return self._update(node_id, base_revision, text_for_node(text),
-                                required_text(reason, "reason", 1200), groups, [])
+            return self._revise(caller, node_id, base_revision, text_for_node(text), reason, evidence, related)
+
+    def _revise(self, caller, node, base_revision, text, reason, evidence, related):
+        current = self.read(node)
+        groups = current["evidence"] if evidence is None else self.memory.select(caller, evidence)
+        refs = current["related"] if related is None else self._related(related)
+        return self._update(node, base_revision, text, required_text(reason, "reason", 1200), groups, refs)
 
     def revise_role(self, caller, role, base_revision, text, reason, evidence=None, related=None):
+        integer(base_revision, "base_revision", 1)
         with write_transaction(self.db):
             node = self._role_node(role)
-            groups = self.memory.select(caller, evidence) if evidence is not None else []
-            return self._update(node, base_revision, text_for_node(text, allow_empty=role == "profile"),
-                                required_text(reason, "reason", 1200), groups, self._related([] if related is None else related))
+            return self._revise(caller, node, base_revision, text_for_node(text, allow_empty=role == "profile"),
+                                reason, evidence, related)
 
     def rollback_role(self, role, base_revision, target_revision, reason):
         integer(target_revision, "target_revision", 1)
@@ -232,7 +238,9 @@ class Cognition:
         values = ",".join("(?)" for _ in terms)
         rows = self.db.execute(f"""
             WITH terms(word) AS (VALUES {values})
-            SELECT n.id, n.head AS revision, substr(r.text,1,350) AS text, count(*) AS score
+            SELECT n.id, n.head AS revision,
+                   substr(r.text,max(1,min(instr(lower(r.text),terms.word))-100),350) AS text,
+                   count(*) AS score
             FROM node n JOIN revision r ON r.node_id=n.id AND r.revision=n.head
             JOIN terms ON instr(lower(r.text),terms.word)>0
             WHERE n.deleted=0 AND NOT EXISTS (SELECT 1 FROM role_binding b WHERE b.node_id=n.id)

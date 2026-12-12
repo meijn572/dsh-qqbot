@@ -1,11 +1,12 @@
 """Isolated Companion database and durable runtime projections."""
 
 from contextlib import contextmanager
+import json
 import sqlite3
 from pathlib import Path
 
 APPLICATION_ID = 0x434F4D50
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 SESSION_PROJECTIONS = """
@@ -207,6 +208,22 @@ NATIVE_CONTEXT = """
 """
 
 
+ADMISSION_AND_RECEIPTS = """
+    CREATE TABLE legacy_inbox_boundary (
+        through_row INTEGER NOT NULL
+    );
+    INSERT INTO legacy_inbox_boundary SELECT coalesce(max(row_id),0) FROM dialogue;
+    CREATE TABLE foreground_receipt (
+        conversation TEXT NOT NULL REFERENCES session_snapshot,
+        turn INTEGER NOT NULL,
+        call_id TEXT NOT NULL,
+        request_digest TEXT NOT NULL,
+        result TEXT NOT NULL,
+        PRIMARY KEY (conversation, turn, call_id)
+    );
+"""
+
+
 def add_review_schema(conn):
     apply_schema(conn, REVIEW_BATCHES)
     for action in ("UPDATE", "DELETE"):
@@ -274,6 +291,26 @@ def open_store(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def preserve_revision_defaults(conn):
+    # v9 cleared omitted role support and ordinary related references.
+    # Make that explicit only in pending frozen plans. Their request digests
+    # still identify the original, unmodified tool arguments for replay.
+    for operations, runs, key in (("review_operation", "review_attempt", "attempt_id"),
+                                  ("exploration_operation", "exploration_run", "execution_id")):
+        rows = conn.execute(f"""
+            SELECT o.rowid, o.name, o.arguments FROM {operations} o
+            JOIN {runs} r ON o.{key}=r.id WHERE r.state IN ('active','ready')
+            AND o.name IN ('role_revise','memory_revise')
+        """).fetchall()
+        for rowid, name, encoded in rows:
+            args = json.loads(encoded)
+            if args.get("related") is None:
+                args["related"] = []
+            if name == "role_revise" and args.get("evidence") is None:
+                args["evidence"] = []
+            conn.execute(f"UPDATE {operations} SET arguments=? WHERE rowid=?", (json.dumps(args), rowid))
+
+
 def create_or_check(conn: sqlite3.Connection):
     app_id = conn.execute("PRAGMA application_id").fetchone()[0]
     version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -296,6 +333,10 @@ def create_or_check(conn: sqlite3.Connection):
             version = 8
         if version == 8:
             apply_schema(conn, NATIVE_CONTEXT)
+            version = 9
+        if version == 9:
+            apply_schema(conn, ADMISSION_AND_RECEIPTS)
+            preserve_revision_defaults(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         elif version != SCHEMA_VERSION:
             raise ValueError(f"unsupported Companion schema version {version}; select a new database")
@@ -380,4 +421,4 @@ def create_or_check(conn: sqlite3.Connection):
     apply_schema(conn, schema + SESSION_PROJECTIONS + GRAPH_MAINTENANCE)
     add_review_schema(conn)
     add_review_snapshot(conn)
-    apply_schema(conn, EXPLORATION + NATIVE_CONTEXT)
+    apply_schema(conn, EXPLORATION + NATIVE_CONTEXT + ADMISSION_AND_RECEIPTS)

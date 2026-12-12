@@ -1,6 +1,6 @@
 # Companion
 
-Companion 在原生 DSH Web 中运行。TypeScript Adapter 接入原生会话、事件与工具，独立 Python Core 用 UTF-8 JSON Lines 管理 SQLite v9。Phase 5.3 专属试用已针对 DSH Desktop 安装包 0.2.1-rc.3、Node 22 和 Python 3.14 验证。
+Companion 在原生 DSH Web 中运行。TypeScript Adapter 接入原生会话、事件与工具，独立 Python Core 用 UTF-8 JSON Lines 管理 SQLite v10。Phase 5.3 专属试用已针对 DSH Desktop 安装包 0.2.1-rc.3、Node 22 和 Python 3.14 验证。
 
 ## Windows 专属 Web 试用
 
@@ -45,7 +45,9 @@ node companion/scripts/host.mjs --trial --install "$install" --python "$python" 
 
 ### 试用配置范围
 
-`companion` 原生 Profile 复用 `dsh-base` 和 `dsh-web-app`。默认 Companion Preset 只加原生上下文压缩，模型只看到 Companion 工具。启用同会话 Review 和 global pin。普通启动仍沿用原 Web Profile，Review 默认关闭。只读工具 `global_pin_list` 可分页找出预算外冻结索引，再按返回的 node ID 和 revision 读取。父历史含已注入的 pin 时，fork 继承同一条上下文和对应冻结引用。fork 早于注入点以及 compaction 后的持续索引仍待验证。
+`companion` 原生 Profile 复用 `dsh-base` 和 `dsh-web-app`。默认 Companion Preset 只加原生上下文压缩，模型只看到 Companion 工具。启用同会话 Review 和 global pin。普通启动仍沿用原 Web Profile，Review 默认关闭。只读工具 `global_pin_list` 可分页找出预算外冻结索引，再按返回的 node ID 和 revision 读取。父历史含已注入的 pin 时，fork 继承同一条上下文和对应冻结引用。早于注入点的分支按自身快照注入。压缩移除索引后，下一次主人输入会重新带入该会话的冻结索引，并按当前可见内容重新判断召回。
+
+同会话 Review 逐项试执行暂存计划并回滚，读工具仍只见已提交状态。只有本次主循环请求中的完整材料可确认交付。下一次普通主人输入会带入最近一次整理的最终结算状态，重启后从 Core 恢复。即使宿主回合正常结束，版本冲突也可能使计划失败。请按 `review_attempt.state` 和回执核对，整理过程中的措辞和 `ready` 都不能证明提交。
 
 本轮已用原生 Web 与确定性模型验证流程，并验证真实配置能启动到本机 Web。真实供应商的最终请求及实际认知质量由主人主动试用。Electron 窗口与 QQ 不属于此入口。
 
@@ -73,7 +75,9 @@ Start-Process 'D:/ds_harness/DeepSeek Harness.exe'
 
 夹具依次输入 `TEST_FIRST I collect amber kites.`、`TEST_BUILD Organize what I collect.`、`TEST_OLD Continue this session.`，再创建新会话，输入 `TEST_NEXT amber kites`。用 `TEST_CANCEL` 检查停止。退出后用 `python -B tests/inspect_db.py .state/companion.sqlite3` 只读检查 SQLite。Electron 用户数据和单实例锁独立于 DSH Home，因此桌面验证需要独立 Windows 用户或 VM。
 
-从仓库根目录设置 `COMPANION_TEST_TRIAL=1` 后执行 `node companion/tests/verify-native.mjs`，验证与实际试用同一套 Profile 和 Preset。Core 可独立用 `python -B core/main.py --database <新路径> --subject companion --initial-persona <用户设定>` 运行。当前创建 SQLite v9，支持 Companion v3–v8 的事务升级。v1、v2 或陌生数据库继续拒绝。
+从仓库根目录设置 `COMPANION_TEST_TRIAL=1` 后执行 `node companion/tests/verify-native.mjs`，验证与实际试用同一套 Profile 和 Preset。设置 `COMPANION_TEST_TRIAL=fixture` 可跳过无夹具启动，运行完整的确定性试用回归。单独设置 `COMPANION_TEST_REPAIRS=1` 后执行同一命令，可用临时数据库和确定性夹具复现队列、并发、丢回包和压缩等场景。
+
+Core 可在 `companion` 目录用 `python -B core/main.py --database <新路径> --subject companion --initial-persona <用户设定>` 运行。当前创建 SQLite v10，支持 Companion v3–v9 的事务升级。v1、v2 或陌生数据库继续拒绝。升级前先停 Host 并独立备份，Adapter 与 Core 一起更新。旧库中已记录的草稿和既有证据保留，升级无法追溯哪些排队输入后来被撤回。跨升级的在途计划保留原有修订默认值。
 
 ## Phase 2 图维护
 
@@ -96,7 +100,7 @@ v6→v7 事务迁移时，为已有批次用迁移时的最大摄取序号统一
 | --- | --- |
 | `review.candidate(owner)`、`review.prepare(owner, limit=32)` | 前者只读，返回 `empty`、`new_material`、`prepared`、`in_flight` 或 `retry`。后者冻结游标后的最多 32 个有序成员，空范围返回 null，重复 prepare 复用待结算批次。可手工查询候选。 |
 | `review.start(owner, batch_id, session_id, run_id)` | 为待结算批次绑定私有宿主提供的独立 session、run 和 owner。返回含 attempt ID 的 `context` 及基准图 revision。每批最多一个在途尝试，重放同一 run 返回原状态。后续方法将 `context` 置于宿主信封中。 |
-| `review.page(context, offset=0, limit=8)` | 按冻结位置分页，返回原话预览和来源。预览不计入交付。 |
+| `review.page(context, offset=0, limit=8)` | 按冻结位置分页，返回原话预览、来源、整批未完成交付的数量 `remaining_unread` 和位置 `unread_positions`。预览不计入交付。 |
 | `review.material(context, event_id, offset=0)`、`review.acknowledge(context, delivery_id, sha256)` | 材料读取返回 `delivery_id` 和原样 `payload` 字符串。宿主对收到的完整字符串取 UTF-8 SHA-256 并确认。解析 payload 后按 `next_offset` 读取，将 `fragment` 依序拼接并解析为含完整正文、附件引用及来源的原话对象。偏移以 Unicode 字符计，请沿用响应给出的数值。每片最多 8192 字符，最后一片确认后才完成这一成员的交付。可扩读历史，覆盖仍按冻结成员计。 |
 | `review.evidence_view(context, first, last)` | 为快照内已完整确认的同会话连续原话签发视图，最多 41 条。暂存时按现有 evidence 参数冻结有序成员，结算时重新校验。 |
 | `review.tool(context, name, arguments, call_id)` | 读取已提交状态。写入使用原有工具名和参数，返回 `staged` 及顺序，最多 24 次写操作，每项请求参数最多 256 KiB。同一 call ID 相同参数可重放。 |
@@ -129,6 +133,9 @@ SQLite v8 在事务中新增入口、长期 run、交付和暂存表，并为 Ph
 
 ## 原话、上下文和执行
 
+- 以主人消息实际追加到本会话回合时的内容和时间为准。仅入队的消息仍可编辑、移除或改道，尚不进入原话与整理快照。已入场后取消的用户输入仍可追溯。
+- 普通记忆、人格和画像修订省略 `evidence` 或 `related` 时分别继承当前依据。传列表替换，传 `[]` 清空。角色回滚仍按目标版本恢复并记录关联。
+- Core 协议 v4 的 `host.describe.foreground_writes` 列出必须提供 `call_id` 的前台写工具。Adapter 用步骤号和调用 ID 组成标识，Core 按会话、回合和该标识原子保存结果。超时且回合仍有效时，Adapter 用相同请求重试一次。同标识不同参数会报冲突，新调用独立执行。
 - `trustedOwnerProfile` 默认为 false。隔离启动器为专属于主人的本机 profile 配置该选项，使用宿主会话与原生 RPC 来源。RPC ID 用于入场和去重，单独使用它无法验证身份。未经信任的 profile、子 agent 和内部执行均无主人记忆工具权限。配置只适用于本机受控单主人 profile。
 - Core 用本次会话、回合和实际读工具视图绑定证据。搜索结果仅预览，`original_read` 返回完整消息及有序上下文。证据可选择一个或多个已读片段，版本历史保存成员 ID，迟到消息不改变原引用。长片段可分次读取，现有对话上下文不自动作为证据。
 - 原话可独立全域或范围搜索及分页，索引使用同一数据上的有界 DAG 查询。首版以字面关键词查原话和索引。新回合少量自动索引召回允许为空，通过原生上下文一次进入模型历史。画像与人格的固定快照按逻辑会话持久保存；对当前认知的修订通过工具回执读取。角色、索引历史和原话都不产生外部动作权限。

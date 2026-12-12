@@ -62,9 +62,9 @@ interface LiveCapture {
   pendingWrite: CaptureUpdate | null;
 }
 
-function admission(session: Session, message: UserMessage, event: { time: number; seq: number }, index: number): Entry | undefined {
+function admission(session: Session, message: UserMessage, event: { time: number; seq: number }): Entry | undefined {
   const event_id = userIdentity(session, message);
-  if (!event_id || (message.source as any).companionRequeued === true) return;
+  if (!event_id) return;
   const text = plainText(message);
   const attachments = message.content.flatMap((part) => {
     if (part.type !== "file" && part.type !== "image") return [];
@@ -73,7 +73,7 @@ function admission(session: Session, message: UserMessage, event: { time: number
   });
   if (text.trim() || attachments.length) return {
     event_id, conversation: session.id, role: "user", text, attachments,
-    occurred_at_ms: event.time, source_seq: event.seq, source_index: index,
+    occurred_at_ms: event.time, source_seq: event.seq, source_index: 0,
   };
 }
 
@@ -95,16 +95,17 @@ function applyEvent(session: Session, state: LiveCapture, event: SessionEvent) {
   if (event.seq !== state.next || !session.isOwnSeq(event.seq)) {
     throw new Error("Companion capture received a noncontiguous or inherited event");
   }
-  if (event.type === "agent/inbox/spliced") {
-    event.data.inserted.forEach((message, index) => {
-      const entry = admission(session, message, event, index);
-      if (entry) state.entries.push(entry);
-    });
-  } else if (event.type === "turn/start") {
+  if (event.type === "turn/start") {
     if (state.turn) throw new Error("Companion capture received overlapping turns");
     state.turn = { number: event.data.turn, owner: false, replies: [] };
   } else if (event.type === "user/message" && event.surfaceOp === "append" && state.turn) {
-    state.turn.owner ||= userIdentity(session, event.data) !== undefined;
+    // Inbox items can be edited, removed or requeued. Only the admitted
+    // message is an immutable original, even if this turn later aborts.
+    const entry = admission(session, event.data, event);
+    if (entry) {
+      state.turn.owner = true;
+      state.entries.push(entry);
+    }
     for (const item of recallKeys(event.data)) {
       const key = item.id + ":" + item.revision;
       if (!state.recalled.has(key)) {
@@ -218,8 +219,8 @@ export function observeDialogue(
       if (turn !== undefined) userTurns.set(session, turn);
     }
     if (event.type === "turn/end") liveTurns.delete(session);
-    if (event.type === "agent/inbox/spliced" && event.data.inserted.some((msg) => userIdentity(session, msg))
-      || event.type === "user/message" && event.data.source.kind === "companion-recall") {
+    if (event.type === "user/message" && event.surfaceOp === "append" &&
+        (userIdentity(session, event.data) || event.data.source.kind === "companion-recall")) {
       track(reconcile(session));
     }
     if (event.type === "turn/end") {
@@ -247,6 +248,16 @@ export function observeDialogue(
     recalled(session: Session): ReadonlySet<string> {
       const state = captures.get(session);
       if (!state) throw new Error("Companion capture projection is unavailable");
+      if (session.surface.replaceGeneration) {
+        const visible = new Set<string>();
+        for (const seq of session.surface.nodes) {
+          if (!session.isOwnSeq(seq)) continue;
+          const event = session.eventAt(seq);
+          if (event.type !== "user/message") continue;
+          for (const item of recallKeys(event.data)) visible.add(item.id + ":" + item.revision);
+        }
+        return visible;
+      }
       return state.recalled;
     },
     submitFollowup(agent: Agent, prompt: string) {

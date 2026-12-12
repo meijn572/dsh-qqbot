@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Context } from "@deepseek-ai/cordis";
-import { createUserMessage } from "@deepseek-ai/dsh-llm";
+import { createUserMessage, isAgentLoopRequest } from "@deepseek-ai/dsh-llm";
 import { plainText, userIdentity, type Agent, type Session, type UserMessage } from "./dialogue.mts";
 import type { CoreClient } from "./core-process.mts";
 
@@ -16,7 +16,9 @@ type NativeRun = {
   calls: Map<string, string>;
   delivery: Map<string, { deliveryId: string; digest: string; ack: boolean }>;
 };
-type State = { chosen?: number; run?: NativeRun; barrier?: Promise<void> };
+export type ReviewResult = { turn: number; state: string; failure: string | null };
+type State = { chosen?: number; run?: NativeRun; barrier?: Promise<void>; notice?: ReviewResult };
+const resultSource = "companion-review-result";
 const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const terminalId = (prompt: string, seq: number) => prompt + ":" + seq;
 const transportError = (error: unknown) => /Core (request timed out|exited|process failed|emitted invalid)/.test(String(error));
@@ -29,7 +31,7 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
   let unavailable = false;
   const call = async <T = any>(method: string, args: object): Promise<T> => (await core.request<T>(method, args)).result;
   const review = (run: NativeRun, method: string, args: object = {}) =>
-    call("review." + method, { context: run.context, ...args });
+    call("review." + method, { ...args, context: run.context });
 
   async function persistedEnd(sessionId: string, promptId: string, turn: number, startSeq: number, endSeq: number) {
     let handle;
@@ -74,9 +76,15 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
     }
   }
 
-  function attach(agent: Agent) {
+  function attach(agent: Agent, last?: ReviewResult | null) {
     if (!enabled) return;
     const state: State = {};
+    if (last && !agent.session.surface.nodes.some(seq => {
+      const event = agent.session.eventAt(seq);
+      if (event.type !== "user/message" || !agent.session.isOwnSeq(seq)) return false;
+      const source = event.data.source;
+      return source.kind === resultSource && "reviewTurn" in source && source.reviewTurn === last.turn;
+    })) state.notice = last;
     states.set(agent.session, state);
     agent.ctx.tools.guard(execution => {
       const run = state.run;
@@ -124,7 +132,7 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
     // with its original RPC identity and keep it out of the Review's proposed model messages.
     for (const message of messages) {
       if (userIdentity(agent.session, message)) {
-        agent.inbox.append("next-turn", { ...message, source: { ...message.source, companionRequeued: true } });
+        agent.inbox.append("next-turn", message);
       } else if (message.id !== run.prompt.id) {
         run.fatal = true;
       }
@@ -158,8 +166,12 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
         agent.cancel({ kind: "user" }, { keepInbox: true });
       }, timeoutMs);
       return { reject: false as const, text:
-        "Review this fixed batch using review_members and original_read. Read every member in full before review_confirm, " +
+        "Review this fixed owner-wide batch (possibly a retry from earlier sessions). " +
+        "Page through review_members until next_offset is null. Use original_read on each member. " +
+        "Writes are staged in order; reads only show committed data. Use base graph revision " + started.graph_revision +
+        " for structural edits. Read every member in full before review_confirm, " +
         "or use review_defer. Use original_search and review_evidence for historical evidence within the snapshot. " +
+        "Ready only freezes the plan. Do not claim it committed before the host reports settlement. " +
         "The existing conversation may contain material outside this batch. Prefer revising a useful DAG node. " +
         "Record a tentative observation with its uncertainty and evidence when it has independent value, and consider " +
         "an entry for what to observe next. Use entries as leads, never obligatory tasks. Zero changes are allowed. " +
@@ -190,6 +202,17 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
     return run?.agent === agent && run.turn === turn ? run : undefined;
   }
 
+  function resultMessage(session: Session) {
+    const notice = states.get(session)?.notice;
+    if (!notice) return;
+    return createUserMessage({ source: { kind: resultSource, reviewTurn: notice.turn },
+      content: [{ type: "text", text: "Companion Review settlement for this session. " +
+        (notice.state === "completed" ? "The confirmed plan committed." :
+          notice.state === "unresolved" ? "Commit status unknown. Check current records before relying on this plan or repeating a write." :
+          "No staged changes committed. Disregard provisional results from that Review.") +
+        " Result data: " + JSON.stringify({ ...notice, failure: notice.failure?.slice(0, 600) ?? null }) }] });
+  }
+
   async function tool(agent: Agent, turn: number, name: string, args: any, callId: string) {
     const run = active(agent, turn);
     if (!run?.context || !run.admitted || run.calls.get(callId) !== name || run.signal?.aborted || unavailable) {
@@ -201,9 +224,9 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
       run.delivery.set(callId, { deliveryId: found.delivery_id, digest: sha(found.payload), ack: false });
       return found;
     }
-    if (name === "review_members") return review(run, "page", args);
-    if (name === "review_evidence") return review(run, "evidence_view", args);
-    if (name === "review_confirm") return review(run, "confirm", args);
+    if (name === "review_members") return review(run, "page", { offset: args.offset, limit: args.limit });
+    if (name === "review_evidence") return review(run, "evidence_view", { first: args.first, last: args.last });
+    if (name === "review_confirm") return review(run, "confirm", { expected_operations: args.expected_operations });
     if (name === "review_defer") {
       run.deferred = true;
       return { state: "deferred" };
@@ -221,8 +244,10 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
 
   ctx.on("llm/stream", (options, next) => {
     const run = options.sessionId && requests.get(options.sessionId);
+    // Compaction can replay the same session, prompt and tool results. Only
+    // the actual loop request for this turn can acknowledge delivery.
     if (!run?.context || !run.admitted || run.signal?.aborted || active(run.agent, run.turn!) !== run ||
-        !options.messages.some(message => message.id === run.prompt.id)) return next();
+        !isAgentLoopRequest(options) || options.signal !== run.signal) return next();
     return (async function* () {
       let observed = false;
       for await (const chunk of next()) {
@@ -246,7 +271,7 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
     })();
   }, { global: true });
 
-  async function finish(run: NativeRun, end: NativeEnd) {
+  async function finish(run: NativeRun, end: NativeEnd, state: State) {
     clearTimeout(run.timer);
     if (!run.context) return;
     let outcome = run.expired ? "timed_out" : end.data.reason.kind === "aborted" ? "cancelled" :
@@ -265,19 +290,26 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
     }
     await review(run, "native_terminal", { prompt_id: run.prompt.id, turn: run.turn, end_seq: end.seq, outcome });
     const terminal = { terminal_id: terminalId(run.prompt.id, end.seq), outcome };
+    let settled;
     try {
-      await review(run, "finish", terminal);
+      settled = await review(run, "finish", terminal);
     } catch {
       // A lost reply may have followed a successful transaction. Read its receipt before retrying.
-      const saved = await review(run, "status");
-      if (saved.state === "active" || saved.state === "ready") await review(run, "finish", terminal);
+      settled = await review(run, "status");
+      if (settled.state === "active" || settled.state === "ready") settled = await review(run, "finish", terminal);
     }
+    state.notice = { turn: end.data.turn, state: settled.state, failure: settled.failure };
+    if (settled.failure) ctx.logger.warn("Companion Review settlement failed: " + settled.failure);
   }
 
   ctx.on("session/event", (session, event) => {
     const state = states.get(session);
     const run = state?.run;
-    if (!state || !run || !session.isOwnSeq(event.seq)) return;
+    if (!state || !session.isOwnSeq(event.seq)) return;
+    if (event.type === "user/message" && event.surfaceOp === "append" && event.data.source.kind === resultSource) {
+      state.notice = undefined;
+    }
+    if (!run) return;
     if (event.type === "user/message" && event.surfaceOp === "append" && event.data.id === run.prompt.id) run.admitted = true;
     if (event.type === "turn/start" && event.data.turn === run.after + 1) run.startSeq = event.seq;
     if (event.type === "tool/call" && event.data.turn === run.turn) run.calls.set(event.data.callId, event.data.name);
@@ -292,8 +324,9 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
     }
     if (event.data.turn !== run.turn) return;
     state.run = undefined;
-    const barrier = Promise.resolve().then(() => finish(run, event)).catch(error => {
+    const barrier = Promise.resolve().then(() => finish(run, event, state)).catch(error => {
       unavailable = true;
+      state.notice = { turn: event.data.turn, state: "unresolved", failure: null };
       ctx.logger.error("Companion Review terminal is unresolved. Review is disabled until recovery: " + String(error));
     }).finally(() => {
       requests.delete(session.id);
@@ -311,5 +344,5 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
     }
   }, { global: true });
 
-  return { attach, choose, recover, prepare, retain, active, tool };
+  return { attach, choose, recover, prepare, retain, active, tool, resultMessage };
 }

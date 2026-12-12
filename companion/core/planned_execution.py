@@ -181,6 +181,16 @@ class PlannedExecution:
                 ({self.execution_key},position,name,arguments,reserved_node_id,call_id,request_digest,reserved_entry_id)
                 VALUES (?,?,?,?,?,?,?,?)""",
                 (identifier, position, name, encode(frozen), node_id, call_id, request_digest, entry_id))
+            if self.cognition.active_session(attempt["session_id"]):
+                # In a live owner session the model stops before settlement.
+                # Validate the ordered prefix while it can still correct this
+                # call. Never publish speculative writes or weaken final CAS.
+                self.db.execute("SAVEPOINT preview_plan")
+                try:
+                    self._apply_operations(attempt)
+                finally:
+                    self.db.execute("ROLLBACK TO preview_plan")
+                    self.db.execute("RELEASE preview_plan")
             return self._staged(position, node_id, entry_id)
 
     def _staged(self, position, node_id, entry_id):
@@ -235,7 +245,7 @@ class PlannedExecution:
                     with write_transaction(self.db):
                         receipt = self._settle(attempt)
                     state = "completed"
-                except (ValueError, TypeError, KeyError, sqlite3.IntegrityError) as error:
+                except (ValueError, TypeError, KeyError, OverflowError, sqlite3.IntegrityError) as error:
                     state, failure = "failed", str(error)
             if state != "completed":
                 self.db.execute(f"DELETE FROM {self.operation_table} WHERE {self.execution_key}=?", (attempt["id"],))

@@ -6,6 +6,8 @@ import type {} from "@deepseek-ai/dsh-subprocess";
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; timeout: NodeJS.Timeout };
 
+export class CoreTimeout extends Error {}
+
 export interface CoreConfig {
   python: string;
   corePath: string;
@@ -69,8 +71,9 @@ export async function startCore(ctx: Context, config: CoreConfig) {
   lines.on("line", (line) => {
     try {
       const reply = JSON.parse(line);
-      if (reply.ready === true && reply.version === 3) {
-        ready.resolve();
+      if (reply.ready === true) {
+        if (reply.version !== 4) fail(new Error("Companion requires Core protocol 4. Update Adapter and Core together."));
+        else ready.resolve();
         return;
       }
       const request = pending.get(reply.id);
@@ -119,7 +122,7 @@ export async function startCore(ctx: Context, config: CoreConfig) {
       return new Promise<CoreReply<Result>>((resolve, reject) => {
         const timeout = setTimeout(() => {
           pending.delete(id);
-          reject(new Error("Core request timed out: " + method));
+          reject(new CoreTimeout("Core request timed out: " + method));
         }, 8000).unref();
         pending.set(id, { timeout, resolve: (value) => resolve(value as CoreReply<Result>), reject });
         input.write(line);

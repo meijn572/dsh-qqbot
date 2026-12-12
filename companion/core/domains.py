@@ -140,6 +140,24 @@ class Memory:
             return {"next_seq": row["next_seq"], "turn": json.loads(row["turn"]) if row["turn"] else None,
                     "recalled": [dict(key) for key in recalled]}
 
+    def _record_admission(self, entry):
+        # A v9 checkpoint can fall between inbox insertion and user/message.
+        # Match only pre-upgrade originals from the same RPC, never relax the
+        # general identity check or rewrite an existing piece of evidence.
+        conversation = entry["conversation"]
+        if entry["role"] == "user" and entry["event_id"].startswith(conversation + ":user:"):
+            old = self.database.execute("""
+                SELECT text,attachments FROM dialogue WHERE event_id=? AND conversation=?
+                AND role='user' AND source_seq<? AND row_id<=(SELECT through_row FROM legacy_inbox_boundary)
+            """, (entry["event_id"], conversation, entry["source_seq"])).fetchone()
+            if old:
+                if old["text"] == entry["text"] and json.loads(old["attachments"]) == entry["attachments"]:
+                    return
+                # The owner edited the old queued input. Give its actual
+                # admission an independent, deterministic source identity.
+                entry = {**entry, "event_id": f"{conversation}:admitted-user:{entry['source_seq']}"}
+        self.record(**entry)
+
     def save_projection(self, conversation, expected_seq, next_seq, turn, entries, recalled):
         integer(next_seq, "next_seq")
         if expected_seq is not None:
@@ -167,7 +185,7 @@ class Memory:
             for entry in entries:
                 if entry["conversation"] != conversation or entry["source_seq"] >= next_seq:
                     raise ValueError("entry outside capture projection")
-                self.record(**entry)
+                self._record_admission(entry)
             if not retry:
                 self.database.execute(
                     "INSERT INTO session_projection VALUES (?, ?, ?, ?) ON CONFLICT (conversation) "

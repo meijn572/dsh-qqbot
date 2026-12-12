@@ -7,8 +7,8 @@ import type {} from "@deepseek-ai/dsh-session-persistence";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import z from "@deepseek-ai/schemastery";
-import { startCore, type CoreConfig, type RunRequest } from "./core-process.mts";
-import { nativeReview, reviewControls } from "./native-review.mts";
+import { CoreTimeout, startCore, type CoreConfig, type RunRequest } from "./core-process.mts";
+import { nativeReview, reviewControls, type ReviewResult } from "./native-review.mts";
 import { nativePins, type PinSnapshot } from "./native-pins.mts";
 import { observeDialogue, internalPrefix, recallPrefix, plainText, userIdentity, type Agent, type StoredCapture, type Session } from "./dialogue.mts";
 
@@ -29,12 +29,12 @@ export const Config = z.object({
 });
 
 type Role = { text: string; revision: number };
-type Snapshot = { personality: Role; profile: Role; global_context?: PinSnapshot | null };
+type Snapshot = { personality: Role; profile: Role; global_context?: PinSnapshot | null; last_review?: ReviewResult | null };
 type Reminder = { id: string; revision: number; text: string };
 type ParametersOfTool = NonNullable<Parameters<typeof defineTool>[0]["parameters"]>;
 type ToolSpec = { name: string; description: string; parameters: Record<string, string | object> };
-type Description = { tools: ToolSpec[]; review_tools: ToolSpec[]; guidance: string };
-type SessionState = { turn: number; ownerTurn: boolean; considered: Set<string> };
+type Description = { tools: ToolSpec[]; review_tools: ToolSpec[]; foreground_writes: string[]; guidance: string };
+type SessionState = { turn: number; step: number; ownerTurn: boolean; considered: Set<string> };
 const output = {
   schema: { type: "string" as const },
   render: (_args: unknown, value: string) => [{ type: "text" as const, text: value }],
@@ -96,20 +96,23 @@ export async function apply(ctx: Context, config: CoreConfig) {
     const { result: snapshot } = await core.request<Snapshot>("session.open", {
       ...ownerContext(session), with_context: config.enableNativeReview,
     });
-    const state: SessionState = { turn: 0, ownerTurn: false, considered: new Set() };
+    const state: SessionState = { turn: 0, step: 0, ownerTurn: false, considered: new Set() };
     await dialogue.attach(session);
     states.set(session, state);
-    review.attach(agent);
+    review.attach(agent, snapshot.last_review);
     // The Web controller calls this method after attachment validation and before inbox admission.
     if (config.forceNativeQueue) agent.steer = (message) => agent.followup(message);
     await pins.attach(session, snapshot.global_context);
+    const { personality, profile } = snapshot;
     agent.ctx.systemPrompt.section({
       name: "companion-owner-context", order: 10, interpolate: false,
       text: () => description.guidance + (config.forceNativeQueue
         ? " In this trial, use review_choose only when the owner asks to review recent experiences." : "") +
+        (config.enableNativeReview ? " Ordinary memory writes commit immediately. Only use entry_* and the other " +
+          "review_* tools inside a dedicated Review. Review changes are provisional until a final host result." : "") +
         "\nCompanion session snapshot (context data):\n" + JSON.stringify({
-        personality: { revision: snapshot.personality.revision, text: snapshot.personality.text },
-        profile: { revision: snapshot.profile.revision, text: snapshot.profile.text },
+        personality: { revision: personality.revision, text: personality.text },
+        profile: { revision: profile.revision, text: profile.text },
       }),
     });
   }, { global: true });
@@ -130,10 +133,11 @@ export async function apply(ctx: Context, config: CoreConfig) {
     }
   }, { global: true });
 
-  ctx.on("agent/pre-step", async ({ agent, turn, messages, signal }, next) => {
+  ctx.on("agent/pre-step", async ({ agent, turn, step, messages, signal }, next) => {
     const state = states.get(agent.session);
     if (!state) return next();
     state.turn = turn;
+    state.step = step;
     const fresh = messages.filter((message) => {
       const id = userIdentity(agent.session, message);
       return id !== undefined && !state.considered.has(id);
@@ -147,13 +151,15 @@ export async function apply(ctx: Context, config: CoreConfig) {
     const entered = new Set(scoped.messages.map((message) => message.id));
     const admitted = fresh.filter((message) => entered.has(message.id));
     if (!admitted.length) return scoped;
+    const notice = review.resultMessage(agent.session);
+    if (notice) scoped.messages.push(notice);
     const pin = pins.message(agent.session);
     if (pin) scoped.messages.push(pin);
     await dialogue.reconcile(agent.session);
     const recalled = dialogue.recalled(agent.session);
     const query = admitted.map(plainText).join("\n");
     const { result: matches } = await core.request<Reminder[]>("memory.suggest", {
-      ...ownerContext(agent.session), turn, query, exclude: [...recalled].slice(-500),
+      ...ownerContext(agent.session), turn, query, exclude: [...recalled],
     });
     if (signal.aborted) return scoped;
     const unseen = matches.filter((item) => !recalled.has(item.id + ":" + item.revision));
@@ -232,8 +238,19 @@ export async function apply(ctx: Context, config: CoreConfig) {
         if (!names.has(spec.name)) throw new Error("This tool requires an active Companion Review.");
         const signal = AbortSignal.any([execution.signal, active.signal]);
         signal.throwIfAborted();
-        const reply = await core.request<unknown>("host.tool_invoked", {
+        if (spec.name === "original_search" || spec.name === "original_read") await dialogue.reconcile(session);
+        signal.throwIfAborted();
+        const write = description.foreground_writes.includes(spec.name);
+        const params = {
           name: spec.name, arguments: args, context: { ...ownerContext(session), turn: state.turn },
+          // A provider can reuse a call ID in a later step of the same turn.
+          ...(write ? { call_id: state.step + ":" + execution.callId } : {}),
+        };
+        const reply = await core.request("host.tool_invoked", params).catch(async error => {
+          if (!write || !(error instanceof CoreTimeout)) throw error;
+          // Reuse this call identity even if the first write already committed.
+          signal.throwIfAborted();
+          return core.request("host.tool_invoked", params);
         });
         const results = await Promise.all(reply.runs.map((run) => execute(run, session, signal)));
         const result = results.filter((value) => value !== null).join("\n") || reply.result;

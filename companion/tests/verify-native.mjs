@@ -142,7 +142,7 @@ async function baseline() {
     firstSession = a;
     const request = await native.submit(a, "TEST_FIRST I collect amber kites.");
     assert.equal((await native.settle(a, request)).reason, "completed");
-    const admitted = await native.observe((e) => e.type === "admitted" && e.rpcId === request, "ordinary admission");
+    const admitted = await native.observe((e) => e.type === "entered" && e.rpcId === request, "ordinary admission");
     const reply = await native.observe((e) => e.type === "reply" && e.text === "ANSWER_TEST_FIRST", "ordinary output");
     ordinary = [
       [a + ":user:" + request, admitted.time, admitted.seq, admitted.index],
@@ -235,7 +235,8 @@ async function baseline() {
   const unindexed = first.dialogue.find((row) => row.text === "TEST_OLD Continue this session.");
   const lostReply = first.dialogue.find((row) => row.text === "ANSWER_TEST_OLD");
   assert.ok(unindexed && lostReply);
-  const rewind = ordinary[0][2];
+  // The first user/message is inside an open turn. Replay from before turn/start.
+  const rewind = 0;
   assert.ok(first.session_projection.find((row) => row.conversation === firstSession).next_seq - rewind > 64);
   // Simulate a legacy fixture that missed capture while keeping the real Host log intact.
   // Restore the append-only guard before reopening Core.
@@ -455,6 +456,11 @@ async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_C
           runtimeContext: ordinary.runtimeContext.map(line => line.replace(/Current working directory:.*/, "Current working directory: <trial workspace>.")),
           reviewTools: request.names }));
         assert.match(ordinary.system, /FIXTURE_PERSONA_V1/);
+        assert.match(ordinary.system, /Ordinary memory writes commit immediately/);
+        assert.match(ordinary.system, /omitted evidence or related references are inherited/);
+        assert.match(request.instructions, /next_offset is null/);
+        assert.match(request.instructions, /base graph revision \d+/);
+        assert.match(request.instructions, /Ready only freezes the plan/);
         assert.doesNotMatch(ordinary.system, /coding agent|DeepSeek Harness|working directory|AGENTS\.md|skill instructions|harness development/i);
         assert.ok(ordinary.runtimeContext.every(line => !/file policy|approval policy|skills/i.test(line)));
         assert.deepEqual([...ordinary.names].sort(), [...request.names].sort());
@@ -537,6 +543,7 @@ async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_C
       if (scenario === "lost_reply") await readFile(native.database.replace(/\.sqlite3$/, ".review-reply-dropped"));
       if (scenario === "write") {
         assert.equal(first.revision.filter(e => e.text === "Native Review committed").length, 1);
+        assert.equal(first.evidence[0].event_id, id + ":user:" + a);
         assert.equal(first.exploration_entry[0].status, "open");
         assert.ok(first.review_delivery.filter(e => e.acknowledged).length >= 3);
         const privateReply = native.entries.find(e => e.type === "reply" && e.sessionId === id && e.turn === rEnd.turn && e.text === "PRIVATE_NATIVE_REVIEW");
@@ -563,6 +570,121 @@ async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_C
   }
 }
 
+async function repairScenarios() {
+  const options = { trial: true, nativeReview: true };
+  const persistent = join(scratch, "admission");
+  let sessionId;
+  const captured = await withHost(persistent, false, "silence", async n => {
+    sessionId = await n.create();
+    const busy = await n.submit(sessionId, "TEST_CANCEL keep turn busy");
+    await n.observe(e => e.type === "model" && e.label === "TEST_CANCEL", "busy owner turn");
+    const queued = await n.submit(sessionId, "TEST_NATIVE_A zero unused");
+    const edit = await n.submit(sessionId, "TEST_OLD stale draft");
+    const remove = await n.submit(sessionId, "TEST_REMOVED withdrawn");
+    const steer = await n.submit(sessionId, "TEST_STEER once");
+    for (const [id, kind] of [[edit, "edit"], [remove, "remove"], [steer, "steer"]]) {
+      const inbox = (await n.rpc("session/projections", { sessionId })).values.inbox;
+      const itemId = inbox["next-turn"].find(m => m.source.rpcId === id).id;
+      const action = kind === "edit" ? { kind, content: [{ type: "text", text: "TEST_NEXT corrected" }] } : { kind };
+      await n.rpc("session/updateQueue", { sessionId, itemId, action });
+    }
+    assert.equal((await n.settle(sessionId, busy)).reason, "completed");
+    const before = await n.settle(sessionId, queued);
+    const after = await n.settle(sessionId, edit);
+    assert.equal(after.turn, before.turn + 2);
+    assert.equal(after.reason, "completed");
+    assert.equal((await n.settle(sessionId, steer)).reason, "completed");
+    await n.talk(sessionId, "TEST_OTHER still works");
+    const model = n.entries.find(e => e.type === "model" && e.label === "TEST_NEXT");
+    assert.match(model.settlements[0], /"state":"completed"/);
+  }, options);
+  assert.deepEqual(captured.dialogue.filter(e => e.role === "user").map(e => e.text), [
+    "TEST_CANCEL keep turn busy", "TEST_NATIVE_A zero unused", "TEST_NEXT corrected", "TEST_STEER once", "TEST_OTHER still works",
+  ]);
+  assert.equal(captured.review_cursor[0].through_row, 4);
+  assert.equal(captured.review_batch[0].snapshot_through, 4);
+  assert.equal(captured.review_delivery.length, 4);
+  await withHost(persistent, false, "silence", async n => {
+    await n.talk(sessionId, "TEST_RESTART after queue mutations");
+    await n.talk(sessionId, "TEST_NATIVE_A zero unused");
+    await until(() => databaseState(n.database).review_attempt[1]?.state === "completed", "multi-page settlement");
+    assert.ok(n.entries.some(e => e.type === "tool" && e.name === "review_members" && e.args.offset === 8));
+  }, options);
+  report.push({ case: "Edited, removed and redirected queue items, no early Review, restart and pagination" });
+
+  const conflict = join(scratch, "conflict");
+  await withHost(conflict, false, "silence", async n => {
+    sessionId = await n.create();
+    const other = await n.create();
+    await n.talk(sessionId, "TEST_NATIVE_A conflict unused");
+    assert.match((await n.observe(e => e.type === "confirmed", "ready plan")).result, /ready/);
+    await n.talk(other, "TEST_NATIVE_B queue");
+    const failed = await until(() => {
+      const db = databaseState(n.database);
+      return db.review_attempt[0]?.state === "failed" && db;
+    }, "conflict after confirmation");
+    assert.equal(failed.review_cursor[0].through_row, 0);
+    assert.ok(!failed.revision.some(r => r.text === "Native Review committed"));
+    assert.equal(failed.native_review[0].outcome, "succeeded");
+  }, options);
+  const replay = await withHost(conflict, false, "silence", async n => {
+    await n.talk(sessionId, "TEST_RESTART check final result");
+    const model = n.entries.find(e => e.type === "model" && e.sessionId === sessionId);
+    assert.match(model.settlements[0], /graph revision conflict/);
+  }, options);
+  assert.ok(replay.dialogue.every(e => !e.text.includes("Companion Review settlement")));
+  report.push({ case: "Committed foreground edit, rolled back Review and durable failure notice" });
+
+  let returnedNode;
+  const timed = await withHost(join(scratch, "write-timeout"), false, "silence", async n => {
+    const id = await n.create();
+    await n.talk(id, "TEST_NATIVE_B queue");
+    assert.equal(n.entries.filter(e => e.type === "tool" && e.name === "memory_create").length, 1);
+    returnedNode = JSON.parse(n.entries.find(e => e.type === "native-write-result").result).node_id;
+    assert.ok(returnedNode);
+    assert.equal(await readFile(n.database.replace(/\.sqlite3$/, ".foreground-reply-dropped"), "utf8"), returnedNode);
+  }, { ...options, coreEntry: fileURLToPath(new URL("lost_foreground_reply.py", import.meta.url)) });
+  assert.deepEqual(timed.revision.filter(r => r.text === "Native foreground committed").map(r => r.node_id), [returnedNode]);
+  assert.equal(timed.foreground_receipt.length, 1);
+  assert.match(timed.foreground_receipt[0].call_id, /^2:normal-.*-write$/);
+  report.push({ case: "Dropped foreground creation reply, one committed revision" });
+
+  const auxiliary = await withHost(join(scratch, "auxiliary"), false, "silence", async n => {
+    const id = await n.create();
+    await n.talk(id, "TEST_NATIVE_A auxiliary unused");
+    await n.observe(e => e.type === "auxiliary-finished", "summary replay of Review material");
+    await n.rpc("session/cancel", { sessionId: id });
+    await until(() => databaseState(n.database).review_attempt[0]?.state === "cancelled", "cancel actual loop");
+  }, options);
+  assert.deepEqual(auxiliary.review_delivery.map(d => [d.complete, d.acknowledged]), [[1, 0]]);
+  assert.equal(auxiliary.review_cursor[0].through_row, 0);
+  report.push({ case: "A compaction replay cannot acknowledge material on behalf of Review" });
+
+  await withHost(join(scratch, "surface"), false, "silence", async n => {
+    const editor = await n.create();
+    await n.talk(editor, "TEST_DAG");
+    const parent = await n.create();
+    await n.talk(parent, "TEST_FIRST");
+    const pin = n.entries.find(e => e.type === "pin-admitted" && e.sessionId === parent);
+    const child = (await n.rpc("session/fork", { sessionId: parent, atSeq: pin.seq - 1 })).sessionId;
+    await n.talk(child, "TEST_FORK DAG midpoint");
+    const first = n.entries.find(e => e.type === "model" && e.sessionId === child);
+    assert.equal(first.globalPins.length, 1);
+    assert.equal(first.recallCount, 1);
+    await n.talk(child, "TEST_COMPACT " + "plain conversation ".repeat(500));
+    const compacted = await n.observe(e => e.type === "compacted" && e.sessionId === child, "DSH overflow compaction");
+    assert.ok(compacted.count, JSON.stringify(compacted));
+    await n.talk(child, "TEST_NEXT DAG midpoint");
+    const next = n.entries.find(e => e.type === "model" && e.label === "TEST_NEXT" && e.sessionId === child);
+    assert.deepEqual(next.globalPins, first.globalPins);
+    assert.equal(next.recallCount, 1);
+    for (const type of ["pin-admitted", "recall-admitted"]) {
+      assert.equal(n.entries.filter(e => e.type === type && e.sessionId === child && e.own).length, 2);
+    }
+  }, options);
+  report.push({ case: "Pre-pin fork and live DSH surface replacement restore frozen pins and recall" });
+}
+
 async function realTrialStartup() {
   const previous = process.env.DEEPSEEK_API_KEY;
   process.env.DEEPSEEK_API_KEY = "synthetic-trial-isolation-test";
@@ -586,12 +708,14 @@ async function realTrialStartup() {
 }
 
 try {
+  if (process.env.COMPANION_TEST_REPAIRS) await repairScenarios();
   if (process.env.COMPANION_TEST_TRIAL) {
-    await realTrialStartup();
-    await nativeIntegration(["write", "missing"], "trial");
+    const fixtureOnly = process.env.COMPANION_TEST_TRIAL === "fixture";
+    if (!fixtureOnly) await realTrialStartup();
+    await nativeIntegration(fixtureOnly ? undefined : ["write", "missing"], "trial");
     await nativePinIntegration(true);
   }
-  if (!process.env.COMPANION_TEST_TRIAL && !["only", "pins", "recovery"].includes(process.env.COMPANION_TEST_NATIVE_REVIEW) && process.env.COMPANION_TEST_REVIEW_PROBE !== "only") await baseline();
+  if (!process.env.COMPANION_TEST_REPAIRS && !process.env.COMPANION_TEST_TRIAL && !["only", "pins", "recovery"].includes(process.env.COMPANION_TEST_NATIVE_REVIEW) && process.env.COMPANION_TEST_REVIEW_PROBE !== "only") await baseline();
   if (process.env.COMPANION_TEST_NATIVE_REVIEW === "pins") await nativePinIntegration();
   else if (process.env.COMPANION_TEST_NATIVE_REVIEW === "recovery") await nativeRecoveryIntegration();
   else if (process.env.COMPANION_TEST_NATIVE_REVIEW) {
@@ -691,7 +815,7 @@ try {
         fragments: db.review_delivery.length, cursor: db.review_cursor[0].through_row, claimBeforeSettlement });
     }
   }
-  const phase = process.env.COMPANION_TEST_TRIAL ? "5.3" :
+  const phase = process.env.COMPANION_TEST_REPAIRS ? "5.3-repairs" : process.env.COMPANION_TEST_TRIAL ? "5.3" :
     process.env.COMPANION_TEST_NATIVE_REVIEW ? "5.2" : process.env.COMPANION_TEST_REVIEW_PROBE ? "5.1" : 4;
   console.log(JSON.stringify({ phase, report }, null, 2));
 } finally {

@@ -147,6 +147,15 @@ class Review(PlannedExecution):
         return [{**self._attempt_result(row), **{key: row[key] for key in
                  ("prompt_id", "turn", "start_seq", "end_seq", "outcome")}} for row in rows]
 
+    def latest_native_result(self, conversation):
+        # Never fall back to an older success if recovery is incomplete.
+        row = self._one("""SELECT a.state,a.failure,n.turn FROM review_attempt a
+            JOIN native_review n ON n.attempt_id=a.id WHERE a.session_id=?
+            ORDER BY n.turn DESC LIMIT 1""", conversation)
+        if not row:
+            return None
+        return dict(row) | {"state": "unresolved"} if row["state"] in IN_FLIGHT else dict(row)
+
     def finish(self, context, terminal_id, outcome):
         with write_transaction(self.db):
             attempt = self._attempt(context)
@@ -184,20 +193,23 @@ class Review(PlannedExecution):
             FROM review_member m JOIN dialogue d USING(row_id)
             WHERE m.batch_id=? AND m.position>=? ORDER BY m.position LIMIT ?
         """, (attempt["batch_id"], offset, limit + 1)).fetchall()
+        missing = self._missing(attempt)
         return {"kind": "preview", "members": [dict(row) for row in rows[:limit]],
+                "remaining_unread": len(missing), "unread_positions": missing,
                 "next_offset": rows[-1]["position"] if len(rows) > limit else None}
 
     def _missing(self, attempt):
-        return self._one("""
-            SELECT count(*) FROM review_member m WHERE m.batch_id=? AND NOT EXISTS (
+        return [row[0] for row in self.db.execute("""
+            SELECT m.position FROM review_member m WHERE m.batch_id=? AND NOT EXISTS (
                 SELECT 1 FROM review_delivery d WHERE d.attempt_id=? AND d.row_id=m.row_id
                     AND d.acknowledged=1 AND d.complete=1
-            )
-        """, attempt["batch_id"], attempt["id"])[0]
+            ) ORDER BY m.position
+        """, (attempt["batch_id"], attempt["id"]))]
 
     def _confirm_coverage(self, attempt):
-        if self._missing(attempt):
-            raise ValueError("review batch has undelivered material")
+        missing = self._missing(attempt)
+        if missing:
+            raise ValueError(f"review batch has undelivered material at positions {missing}. Page through review_members")
 
     def _settle(self, attempt):
         if attempt["state"] != "ready" or self._missing(attempt):

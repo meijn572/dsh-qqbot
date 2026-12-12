@@ -1,5 +1,5 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { LlmAdapter } from "@deepseek-ai/dsh-llm";
+import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
 import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 
@@ -19,11 +19,17 @@ export async function apply(ctx: Context, config: any = {}) {
   const nativeOutward = new Map<string, string[]>();
   const flushFault = new Set<string>();
   const reviewTurns = new Map<string, number>();
+  const overflowed = new Set<string>();
   class Fixture extends LlmAdapter {
     async listModels() { return [model]; }
     async resolveModel() { return model; }
     async *stream(request: any) {
       const { messages, sessionId, signal } = request;
+      if (request.purpose === "compaction") {
+        yield { type: "text-delta", index: 0, text: "Prior conversation checkpoint." };
+        yield { type: "finish", reason: { kind: "stop" } };
+        return;
+      }
       if (messages.some((message: any) => message.source.kind === "dsh-session-title-llm")) {
         yield { type: "text-delta", index: 0, text: "Fixture conversation" };
         yield { type: "finish", reason: { kind: "stop" } };
@@ -31,6 +37,10 @@ export async function apply(ctx: Context, config: any = {}) {
       }
       const user = messages.filter((message: any) => ["user", "companion-followup", "companion-internal", "companion-review-probe", "companion-review"].includes(message.source.kind)).at(-1);
       const content = text(user);
+      if (content.startsWith("TEST_COMPACT ") && !overflowed.has(sessionId)) {
+        overflowed.add(sessionId);
+        throw new LlmError("Fixture context overflow", CONTEXT_WINDOW_EXCEEDED_CODE);
+      }
       const internal = sessionId.startsWith("session-companion-internal-");
       const activity = user?.source.kind === "companion-followup";
       const label = internal ? "INTERNAL" : activity ? "ACTIVITY" : content.match(/TEST_[A-Z]+/)?.[0];
@@ -53,6 +63,7 @@ export async function apply(ctx: Context, config: any = {}) {
         denied: JSON.stringify(result("unknown-owner") ?? {}).includes("owner context unavailable"),
         reviewDenied: text(result("unknown-review")).includes("owner context unavailable"),
         ...(config.trial ? { system, names,
+          settlements: messages.filter((m: any) => m.source.kind === "companion-review-result").map(text),
           runtimeContext: messages.filter((m: any) => m.source.kind === "runtime-context").map(text),
           userSources: [...new Set(messages.filter((m: any) => m.role === "user").map((m: any) => m.source.kind))],
         } : {}),
@@ -67,7 +78,10 @@ export async function apply(ctx: Context, config: any = {}) {
         else if (!result(id + "-write")) {
           send("native-foreground", { sessionId, sawCommit: text(result(id + "-search")).includes("Native Review committed") });
           yield tool(id + "-write", "memory_create", { text: "Native foreground committed" });
-        } else yield { type: "text-delta", index: 0, text: "ANSWER_NATIVE_B" };
+        } else {
+          send("native-write-result", { sessionId, result: text(result(id + "-write")) });
+          yield { type: "text-delta", index: 0, text: "ANSWER_NATIVE_B" };
+        }
         yield { type: "finish", reason: { kind: "stop" } };
         return;
       }
@@ -147,7 +161,16 @@ export async function apply(ctx: Context, config: any = {}) {
         }
         const a = messages.filter((m: any) => m.source.kind === "user" && text(m).startsWith("TEST_NATIVE_A ")).at(-1);
         const scenario = text(a).split(" ")[1];
+        if (scenario === "auxiliary" && got("0-0")) {
+          // Replay the prompt and the complete material through DSH's LLM
+          // service. Keep the actual loop waiting for its first chunk.
+          for await (const _ of ctx.llm.stream({ provider: model.provider, model: model.id,
+            sessionId, messages, signal, purpose: "compaction" })) { /* consume the summary */ }
+          send("auxiliary-finished", { sessionId });
+          await delay(15000, undefined, { signal });
+        }
         send("native-review-request", { sessionId, scenario,
+          instructions: content.split("Notebook data")[0],
           hasA: messages.some((m: any) => m.role === "assistant" && text(m) === "ANSWER_NATIVE_A"),
           hasB: messages.some((m: any) => m.source.kind === "user" && text(m).startsWith("TEST_NATIVE_B") &&
             messages.indexOf(m) > messages.indexOf(a)),
@@ -185,8 +208,20 @@ export async function apply(ctx: Context, config: any = {}) {
           yield end;
           return;
         }
-        const batch = JSON.parse(text(got("page")));
-        for (const member of batch.members) {
+        const members = [];
+        let page = JSON.parse(text(got("page")));
+        for (;;) {
+          members.push(...page.members);
+          if (page.next_offset === null) break;
+          const key = "page-" + page.next_offset;
+          if (!got(key)) {
+            yield call(key, "review_members", { offset: page.next_offset });
+            yield end;
+            return;
+          }
+          page = JSON.parse(text(got(key)));
+        }
+        for (const member of members) {
           let offset = 0;
           for (;;) {
             if (scenario === "missing" && offset > 0) break;
@@ -201,8 +236,12 @@ export async function apply(ctx: Context, config: any = {}) {
             offset = fragment.next_offset;
           }
         }
-        if (scenario === "write" && !got("stage")) {
-          yield call("stage", "memory_create", { text: "Native Review committed" });
+        const endpoints = { first: members[0].event_id, last: members[0].event_id };
+        if (["write","conflict"].includes(scenario) && !got("evidence")) {
+          yield call("evidence", "review_evidence", endpoints);
+        } else if (["write","conflict"].includes(scenario) && !got("stage")) {
+          yield call("stage", "memory_create", { text: "Native Review committed",
+            evidence: [{ view: JSON.parse(text(got("evidence"))).view, ...endpoints }] });
         } else if ((scenario === "write" || scenario === "entry") && !got("entry")) {
           if (scenario === "write") {
             send("native-stage", { sessionId, result: text(got("stage")) });
@@ -215,8 +254,12 @@ export async function apply(ctx: Context, config: any = {}) {
           yield call("close", "entry_close", { entry_id: entry.id, expected_version: entry.version });
         } else if (scenario !== "unconfirmed" && !got("confirm")) {
           yield call("confirm", "review_confirm", { expected_operations: scenario === "write" ? 2 :
-            ["entry", "close"].includes(scenario) ? 1 : 0 });
+            ["entry", "close", "conflict"].includes(scenario) ? 1 : 0 });
         } else {
+          if (scenario === "conflict") {
+            send("confirmed", { sessionId, result: text(got("confirm")) });
+            await delay(1800, undefined, { signal });
+          }
           if (scenario === "flush") flushFault.add(sessionId);
           yield append("PRIVATE_NATIVE_REVIEW");
         }
@@ -471,10 +514,16 @@ export async function apply(ctx: Context, config: any = {}) {
     send("claim", { sessionId: agent.id, turn, rpcId: "rpcId" in source ? source.rpcId : undefined });
   }, { global: true });
   ctx.on("session/event", (session, event) => {
+    if (event.type === "user/message" && typeof event.surfaceOp === "object" && event.surfaceOp.op === "replace") {
+      send("compacted", { sessionId: session.id, count: event.sourceEventSeqs?.length });
+    }
     if (event.type === "turn/start") activeTurn.set(session.id, event.data.turn);
     const turn = activeTurn.get(session.id);
     if (event.type === "user/message" && event.surfaceOp === "append" && turn !== undefined) {
       if (event.data.source.kind === "user") nativeOrdinary.set(session.id, turn);
+      if (event.data.source.kind === "user" && "rpcId" in event.data.source) send("entered", {
+        sessionId: session.id, rpcId: event.data.source.rpcId, time: event.time, seq: event.seq, index: 0,
+      });
       if (event.data.source.kind === "companion-review") reviewTurns.set(session.id, turn);
     }
     if (event.type === "assistant/message" && event.surfaceOp === "append" && !event.data.interrupted &&

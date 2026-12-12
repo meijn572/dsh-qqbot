@@ -47,5 +47,6 @@ if __name__ == "__main__":
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")
-        result = summary(conn) if args.summary else {table: rows(conn, f"SELECT * FROM {table} ORDER BY rowid") for table in TABLES}
+        tables = TABLES + (("foreground_receipt",) if conn.execute("PRAGMA user_version").fetchone()[0] >= 10 else ())
+        result = summary(conn) if args.summary else {table: rows(conn, f"SELECT * FROM {table} ORDER BY rowid") for table in tables}
         print(json.dumps(result, ensure_ascii=False, indent=2 if args.summary else None))
