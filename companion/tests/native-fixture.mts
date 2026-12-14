@@ -534,7 +534,72 @@ export async function apply(ctx: Context, config: any = {}) {
       yield { type: "finish", reason: { kind: "stop" } };
     }
   }
-  ctx.llm.registerAdapter([model.provider], new Fixture());
+  if (config.chatgpt) {
+    // Only this isolated fixture injects transport. No network or real credentials.
+    const { createProvider } = await import("./companion-gpt/provider.mts");
+    const mock = new Fixture();
+    const wire = data => "data: " + JSON.stringify(data) + "\r\n\r\n";
+    ctx.llm.registerAdapter(["chatgpt-plan"], createProvider({
+      account: async () => ({ accessToken: "mock", accountId: "test-registration" }),
+      loadCatalog: async () => Response.json({ models: [{ slug: "fixture", visibility: "list",
+        supported_reasoning_levels: ["none", "low", "medium"].map(effort => ({ effort })), context_window: 65536 }] }),
+      record: async row => send("gpt-usage", row),
+      timeoutMs: 1800,
+      async send(body, options, request) {
+        const { signal } = options;
+        const label = request.messages.filter(m => m.source?.kind === "user").at(-1);
+        const input = text(label);
+        const materials = request.messages.filter(m => m.role === "tool" && text(m).includes('"delivery_id"'));
+        send("gpt-request", {
+          sessionId: request.sessionId, input, effort: body.reasoning.effort, purpose: request.purpose,
+          cache: body.prompt_cache_key, spendControls: ["max_output_tokens", "temperature", "previous_response_id"]
+            .filter(key => key in body), store: body.store, stream: body.stream,
+          systemRole: body.input.some(m => m.role === "system"),
+          reasoning: body.input.some(m => m.encrypted_content === "fixture-encrypted"),
+          completeResults: body.input.filter(m => m.type === "function_call_output" && m.output.includes('"delivery_id"')).length,
+          matchedResults: materials.every(m => body.input.some(item => item.type === "function_call_output" &&
+            item.call_id === m.source.callId && item.output === text(m))),
+          tools: body.tools?.[0].type, parallel: body.parallel_tool_calls,
+        });
+        if (input === "TEST_GPT timeout") await delay(3000, undefined, { signal });
+        if (input === "TEST_GPT auth") return Response.json({ detail: "fixture" }, { status: 401 });
+        const chunks = [];
+        const output = [{ type: "reasoning", id: "rs_fixture", summary: [], encrypted_content: "fixture-encrypted" }];
+        const quotaAfterConfirm = input === "TEST_NATIVE_A quota" &&
+          request.messages.some(m => m.role === "tool" && m.source.callId.endsWith("-confirm") && text(m).includes("ready") &&
+            request.messages.indexOf(m) > request.messages.indexOf(label));
+        if (quotaAfterConfirm) {
+          chunks.push(wire({ type: "response.failed", response: { error: { code: "subscription_sharing_usage_limit_exceeded" } } }));
+        } else if (input === "TEST_GPT eof") {
+          chunks.push(wire({ type: "response.output_item.done", output_index: 0, item: {
+            type: "function_call", call_id: "unfinished", namespace: "companion",
+            name: "memory_create", arguments: '{"text":"Unfinished write"}',
+          } }));
+        } else {
+          chunks.push(wire({ type: "response.reasoning_summary_text.delta", output_index: 0, delta: "fixture reasoning" }));
+          try {
+            let outputText = "";
+            for await (const chunk of mock.stream({ ...request, signal })) {
+              if (chunk.type === "tool-call-delta") output.push({ type: "function_call", namespace: "companion",
+                call_id: chunk.id, name: chunk.name, arguments: chunk.argumentsDelta });
+              if (chunk.type === "text-delta") {
+                outputText += chunk.text;
+                chunks.push(wire({ type: "response.output_text.delta", output_index: 1, delta: chunk.text }));
+              }
+            }
+            if (outputText) output.push({ type: "message", role: "assistant", content: [{ type: "output_text", text: outputText }] });
+            chunks.push(wire({ type: "response.completed", response: { output, usage: {
+              input_tokens: 20, output_tokens: 10, input_tokens_details: { cached_tokens: 12 },
+              output_tokens_details: { reasoning_tokens: 4 } } } }));
+          } catch (error) {
+            if (error.code !== CONTEXT_WINDOW_EXCEEDED_CODE) throw error;
+            return Response.json({ error: { code: "context_length_exceeded" } }, { status: 400 });
+          }
+        }
+        return new Response(chunks.join(""), { headers: { "content-type": "text/event-stream" } });
+      },
+    }));
+  } else ctx.llm.registerAdapter([model.provider], new Fixture());
   ctx.on("agent/inbox/claimed", ({ agent, turn, message }) => {
     const source = message.source;
     if (probe && source.kind === "user" && "rpcId" in source) ordinary.set(agent.id, turn);
@@ -589,7 +654,8 @@ export async function apply(ctx: Context, config: any = {}) {
       ordinary.delete(session.id);
       outward.delete(session.id);
     }
-    if (event.type === "turn/end") send("end", { sessionId: session.id, turn: event.data.turn, reason: event.data.reason.kind });
+    if (event.type === "turn/end") send("end", { sessionId: session.id, turn: event.data.turn,
+      reason: event.data.reason.kind, ...(config.chatgpt && event.data.reason.kind === "error" ? { error: event.data.reason.error } : {}) });
     if (event.type === "assistant/message") send("reply", {
       sessionId: session.id, turn: event.data.turn, time: event.time, seq: event.seq, interrupted: event.data.interrupted, text: text(event.data.message),
     });

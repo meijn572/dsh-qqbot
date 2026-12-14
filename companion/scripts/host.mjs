@@ -8,13 +8,14 @@ import { prepareTrialProfile, trialPatches, trialProfile } from "./trial-profile
 const root = fileURLToPath(new URL("../", import.meta.url));
 const hostMarker = "companion-dsh-state-version-1\n";
 const trialMarker = "companion-dsh-trial-version-1\n";
+const gptTrialMarker = "companion-dsh-chatgpt-trial-version-1\n";
 
-async function acquireDataDirectory(options) {
+export async function acquireDataDirectory(options) {
   const path = resolve(options.dataDir);
   await mkdir(path, { recursive: true });
   const data = await realpath(path);
   const marker = join(data, ".companion-state");
-  const markerContent = options.trial ? trialMarker : hostMarker;
+  const markerContent = options.chatgpt || options.chatgptFixture ? gptTrialMarker : options.trial ? trialMarker : hostMarker;
   const markerValue = await readFile(marker, "utf8").catch((error) => {
     if (error.code !== "ENOENT") throw error;
     return undefined;
@@ -78,6 +79,17 @@ async function prepare(options, data) {
   };
   const entries = [{ id: "companion", name: join(adapter, "index.mts").replaceAll("\\", "/"), config }];
   const patches = [{ insert: entries }, ...(options.trial ? trialPatches : [])];
+  if (options.chatgpt || options.chatgptFixture) {
+    if (!options.trial || options.desktop || (options.fixture && !options.chatgptFixture)) {
+      throw new Error("The ChatGPT plan provider uses the dedicated Companion Web trial.");
+    }
+    const gpt = join(profile, "companion-gpt");
+    await cp(join(root, "gpt"), gpt, { recursive: true });
+    if (!options.chatgptFixture) entries.push({
+      id: "companion-chatgpt", name: join(gpt, "provider.mts").replaceAll("\\", "/"),
+      config: { accountDir: join(data, "chatgpt"), reviewEffort: options.reviewEffort },
+    });
+  }
   if (options.fixture) {
     const fixture = join(profile, "native-fixture.mts");
     await cp(options.fixture, fixture);
@@ -89,9 +101,10 @@ async function prepare(options, data) {
       });
     }
     entries.unshift({ id: "companion-fixture", name: fixture.replaceAll("\\", "/"),
-      config: { trial: options.trial === true, ...(options.reviewProbe ? { reviewProbe: { ...config, coreArgs: [] } } : {}) } });
+      config: { trial: options.trial === true, chatgpt: options.chatgptFixture,
+        ...(options.reviewProbe ? { reviewProbe: { ...config, coreArgs: [] } } : {}) } });
     patches.push(
-      { id: "agent-default-model", config: { provider: "companion-test", model: "fixture" } },
+      { id: "agent-default-model", config: { provider: options.chatgptFixture ? "chatgpt-plan" : "companion-test", model: "fixture" } },
       { id: "llm-deepseek", disabled: true },
       { id: "llm-deepseek-account", disabled: true },
       { id: "tool-web", disabled: true },
@@ -184,6 +197,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       "persona-file": { type: "string" },
       "initial-profile-file": { type: "string" },
       trial: { type: "boolean" },
+      chatgpt: { type: "boolean" },
+      "review-effort": { type: "string", default: "medium" },
       "no-open": { type: "boolean" },
       "review-timeout": { type: "string" },
       "activity-delay": { type: "string" },
@@ -195,6 +210,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const activityDelay = values["activity-delay"] === undefined ? 60 : Number(values["activity-delay"]);
   if (!(activityDelay >= 0.01 && activityDelay <= 3600)) throw new Error("activity delay must be 0.01 to 3600 seconds");
   const trial = values.trial === true;
+  if (values.chatgpt && !trial) throw new Error("--chatgpt requires --trial.");
+  if (!["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(values["review-effort"])) {
+    throw new Error("Unknown --review-effort.");
+  }
   if (trial && values["activity-delay"] !== undefined) throw new Error("The Companion trial has no scheduled activity.");
   if (!trial && values["review-timeout"] !== undefined) throw new Error("--review-timeout is for --trial.");
   if (values.persona && values["persona-file"]) throw new Error("Choose either --persona or --persona-file.");
@@ -207,6 +226,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     install: values.install, dataDir: values["data-dir"], python: values.python, subject: values.subject,
     initialPersona: values.persona ?? await fromFile(values["persona-file"]),
     initialProfile: await fromFile(values["initial-profile-file"]), trial, noOpen: values["no-open"],
+    chatgpt: values.chatgpt, reviewEffort: values["review-effort"],
     ...(trial ? { reviewTimeoutMs: reviewTimeout * 1000 } : {}),
     activity: values["activity-delay"] !== undefined, activityDelay,
   });

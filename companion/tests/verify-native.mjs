@@ -113,7 +113,8 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
       assert.equal(end.reason, "completed");
       return end;
     }
-    await assert.rejects(startHost({ dataDir, trial: options.trial }), /already has a Companion host lock/);
+    await assert.rejects(startHost({ dataDir, trial: options.trial,
+      chatgpt: options.chatgpt, chatgptFixture: options.chatgptFixture }), /already has a Companion host lock/);
     if (options.trial) {
       assert.equal(host.profileName, "companion");
       assert.equal(new URL(origin).hostname, "127.0.0.1");
@@ -123,6 +124,7 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
   } catch (error) {
     if (diagnostics) console.error(diagnostics);
     if (options.nativeReview) console.error(entries.filter(e => ["claim", "end", "tool", "native-flush-fault"].includes(e.type)).slice(-20));
+    if (options.chatgptFixture) console.error(entries.filter(e => /^(gpt-)/.test(e.type)).slice(-6));
     if (options.reviewProbe) console.error(entries.filter(e => e.type.startsWith("probe-")).slice(-15));
     throw error;
   } finally {
@@ -697,6 +699,71 @@ async function hostCompatibility() {
   report.push({ case: "Unopened claims: replay the owner exactly once, discard a cancelled Review and drain the queue" });
 }
 
+async function chatgptIntegration() {
+  const persistent = join(scratch, "chatgpt");
+  const options = { trial: true, nativeReview: true, chatgptFixture: true };
+  let sessionId;
+  const result = await withHost(persistent, false, "silence", async n => {
+    assert.ok((await n.call("llm/listProviders", {})).some(p => p.id === "chatgpt-plan"));
+    const id = await n.create();
+    sessionId = id;
+    await n.talk(id, "TEST_FIRST I collect amber kites.");
+    await n.talk(id, "TEST_BUILD Organize what I collect.");
+    await n.talk(await n.create(), "TEST_NEXT amber kites");
+    const first = await n.talk(id, "TEST_NATIVE_A parallel unused");
+    const turn = first.turn + 1;
+    const review = await n.observe(e => e.type === "end" && e.sessionId === id && e.turn === turn, "GPT Review end");
+    assert.equal(review.reason, "completed");
+    await until(() => databaseState(n.database).review_attempt[0]?.state === "completed", "GPT Review transaction");
+    const batch = n.entries.filter(e => e.type === "batch" && e.turn === turn && e.sessionId === id);
+    const byStep = suffix => batch.filter(e => e.step === batch.find(x => x.id.endsWith(suffix)).step).map(e => e.op);
+    assert.deepEqual(byStep("-0-0"), [...Array(8).fill("tool/call"), ...Array(8).fill("tool/result")]);
+    assert.deepEqual(byStep("-edit1"), Array(3).fill(["tool/call", "tool/result"]).flat());
+    await n.talk(id, "TEST_COMPACT " + "plain conversation ".repeat(500));
+    assert.ok(n.entries.some(e => e.type === "compacted" && e.sessionId === id));
+    const requests = n.entries.filter(e => e.type === "gpt-request" && e.sessionId === id);
+    assert.ok(requests.some(e => e.reasoning && e.effort === "none"));
+    assert.ok(requests.some(e => e.effort === "medium" && e.completeResults === 8 && e.matchedResults));
+    assert.ok(requests.some(e => e.purpose === "compaction" && e.effort === "none"));
+    assert.equal(new Set(requests.map(e => e.cache)).size, 1);
+    assert.ok(requests.every(e => !e.store && e.stream && !e.systemRole && !e.spendControls.length));
+    assert.ok(requests.some(e => e.tools === "namespace" && e.parallel));
+    assert.ok(n.entries.some(e => e.type === "gpt-usage" && e.tokens?.cacheReadTokens === 12 &&
+      e.tokens.inputTokens === 8 && e.tokens.reasoningTokens === 4));
+
+    const interrupted = await n.submit(id, "TEST_CANCEL GPT");
+    await n.observe(e => e.type === "gpt-request" && e.input === "TEST_CANCEL GPT", "GPT cancel request");
+    await n.rpc("session/cancel", { sessionId: id });
+    assert.equal((await n.settle(id, interrupted)).reason, "aborted");
+    for (const input of ["TEST_GPT auth", "TEST_GPT eof", "TEST_GPT timeout"]) {
+      assert.equal((await n.settle(id, await n.submit(id, input))).reason, "error");
+      await n.talk(id, "TEST_NEXT recovered");
+    }
+    const cursor = databaseState(n.database).review_cursor[0].through_row;
+    const start = await n.talk(id, "TEST_NATIVE_A quota");
+    const halted = await n.observe(e => e.type === "end" && e.sessionId === id &&
+      e.turn === start.turn + 1, "GPT Review stopped by plan limit");
+    assert.equal(halted.error.code, "subscription_sharing_usage_limit_exceeded");
+    await until(() => databaseState(n.database).review_attempt[1]?.state === "failed", "plan limit rolls back Review");
+    assert.equal(databaseState(n.database).review_cursor[0].through_row, cursor);
+    assert.equal((await n.settle(id, await n.submit(id, "TEST_GPT stopped"))).reason, "error");
+    assert.ok(!n.entries.some(e => e.type === "gpt-request" && e.input === "TEST_GPT stopped"));
+    assert.equal(n.entries.filter(e => e.type === "gpt-usage" && e.outcome === halted.error.code).length, 1);
+    assert.ok(!n.entries.some(e => e.type === "tool" && e.id === "unfinished"));
+  }, options);
+  assert.equal(result.review_attempt[0].state, "completed");
+  assert.ok(result.review_delivery.every(row => row.acknowledged));
+  assert.ok(result.foreground_receipt.length);
+  await withHost(persistent, false, "silence", async n => {
+    await n.talk(sessionId, "TEST_NEXT GPT resumed");
+    const request = n.entries.find(e => e.type === "gpt-request" && e.input === "TEST_NEXT GPT resumed");
+    assert.ok(request.reasoning);
+    const resumed = n.entries.find(e => e.type === "model" && e.label === "TEST_NEXT");
+    assert.match(resumed.settlements[0], /"state":"failed"/);
+  }, options);
+  report.push({ case: "ChatGPT plan mock: multi-turn, memory, parallel Review, compaction, usage and failures" });
+}
+
 async function repairScenarios() {
   const options = { trial: true, nativeReview: true };
   const persistent = join(scratch, "admission");
@@ -812,7 +879,7 @@ async function repairScenarios() {
   report.push({ case: "Pre-pin fork and live DSH surface replacement restore frozen pins and recall" });
 }
 
-async function realTrialStartup() {
+async function realTrialStartup(chatgpt = false) {
   const previous = process.env.DEEPSEEK_API_KEY;
   process.env.DEEPSEEK_API_KEY = "synthetic-trial-isolation-test";
   try {
@@ -826,7 +893,12 @@ async function realTrialStartup() {
       const refs = await call("credentials/describe", { refs: ["DEEPSEEK_API_KEY"] });
       assert.equal(refs.DEEPSEEK_API_KEY.configured, false);
       assert.equal(refs.DEEPSEEK_API_KEY.writable, true);
-    }, { trial: true, noFixture: true, initialPersona: "隔离启动验收" });
+      if (chatgpt) {
+        const providers = (await call("llm/listProviders", {})).map(entry => entry.id);
+        assert.ok(providers.includes("chatgpt-plan") && providers.includes("deepseek-official") &&
+          providers.includes("deepseek-account"), JSON.stringify(providers));
+      }
+    }, { trial: true, noFixture: true, chatgpt, initialPersona: "隔离启动验收" });
   } finally {
     if (previous === undefined) delete process.env.DEEPSEEK_API_KEY;
     else process.env.DEEPSEEK_API_KEY = previous;
@@ -835,6 +907,10 @@ async function realTrialStartup() {
 }
 
 try {
+  if (process.env.COMPANION_TEST_GPT === "1") {
+    await chatgptIntegration();
+    await realTrialStartup(true);
+  }
   if (process.env.COMPANION_TEST_021_SOURCE) {
     await upgradeFrom021(process.env.COMPANION_TEST_021_SOURCE, process.env.COMPANION_TEST_021_INSTALL);
   }
@@ -848,7 +924,7 @@ try {
     await nativeIntegration(fixtureOnly ? undefined : ["write", "missing"], "trial");
     await nativePinIntegration(true);
   }
-  if (!process.env.COMPANION_TEST_021_SOURCE && !process.env.COMPANION_TEST_REPAIRS && !process.env.COMPANION_TEST_TRIAL &&
+  if (!process.env.COMPANION_TEST_GPT && !process.env.COMPANION_TEST_021_SOURCE && !process.env.COMPANION_TEST_REPAIRS && !process.env.COMPANION_TEST_TRIAL &&
       !["only", "pins", "recovery"].includes(process.env.COMPANION_TEST_NATIVE_REVIEW) &&
       process.env.COMPANION_TEST_REVIEW_PROBE !== "only") await baseline();
   if (process.env.COMPANION_TEST_NATIVE_REVIEW === "pins") await nativePinIntegration();
@@ -950,7 +1026,8 @@ try {
         fragments: db.review_delivery.length, cursor: db.review_cursor[0].through_row, claimBeforeSettlement });
     }
   }
-  const phase = process.env.COMPANION_TEST_021_SOURCE ? "0.2.1-to-0.3.0" :
+  const phase = process.env.COMPANION_TEST_GPT === "1" ? "chatgpt-plan" :
+    process.env.COMPANION_TEST_021_SOURCE ? "0.2.1-to-0.3.0" :
     process.env.COMPANION_TEST_REPAIRS ? "5.3-repairs" : process.env.COMPANION_TEST_TRIAL ? "5.3" :
     process.env.COMPANION_TEST_NATIVE_REVIEW ? "5.2" : process.env.COMPANION_TEST_REVIEW_PROBE ? "5.1" : 4;
   console.log(JSON.stringify({ phase, report }, null, 2));

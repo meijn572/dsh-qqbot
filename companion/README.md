@@ -1,5 +1,7 @@
 # Companion
 
+GPT 订阅授权与独立试用见 [Companion GPT 本机试用](GPT-TRIAL-2026-12-15.md)。
+
 Companion 在原生 DSH Web 中运行。TypeScript Adapter 接入原生会话、事件与工具，独立 Python Core 用 UTF-8 JSON Lines 管理 SQLite v10。本分支面向 DSH Desktop 0.3.0-rc.2，使用 Node 22 和 Python 3.14 做离线验收。参见[宿主迁移与验收报告](DSH-030-2026-12-15.md)。
 
 ## Windows 专属 Web 试用
