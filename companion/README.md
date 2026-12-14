@@ -1,18 +1,18 @@
 # Companion
 
-Companion 在原生 DSH Web 中运行。TypeScript Adapter 接入原生会话、事件与工具，独立 Python Core 用 UTF-8 JSON Lines 管理 SQLite v10。Phase 5.3 专属试用已针对 DSH Desktop 安装包 0.2.1-rc.3、Node 22 和 Python 3.14 验证。
+Companion 在原生 DSH Web 中运行。TypeScript Adapter 接入原生会话、事件与工具，独立 Python Core 用 UTF-8 JSON Lines 管理 SQLite v10。本分支面向 DSH Desktop 0.3.0-rc.2，使用 Node 22 和 Python 3.14 做离线验收。参见[宿主迁移与验收报告](DSH-030-2026-12-15.md)。
 
 ## Windows 专属 Web 试用
 
-先在单独的目录检出试用分支。在已有该分支的检出目录时，直接从该目录开始。
+将 0.3.0-rc.2 独立安装到代码仓库的同级目录 `dsh-0.3.0-rc.2`，或按实际位置设置 `$install`。旧版安装和旧试用目录保持独立。已有本分支检出时可以直接从仓库根目录设置 `$install` 及后续变量。
 
 ```powershell
-$code = Join-Path $env:LOCALAPPDATA 'CompanionTrialCode'
-git clone --single-branch --branch refactor-008-phase5 https://github.com/meijn572/dsh-qqbot.git $code
+$code = Join-Path $env:LOCALAPPDATA 'CompanionTrialCode030'
+git clone --single-branch --branch refactor-010-dsh-030 https://github.com/meijn572/dsh-qqbot.git $code
 Set-Location $code
-$install = 'D:\ds_harness'
+$install = (Resolve-Path '..\dsh-0.3.0-rc.2').Path
 $python = 'D:\python\python.exe'
-$trialRoot = Join-Path $env:LOCALAPPDATA 'CompanionTrial'
+$trialRoot = Join-Path $env:LOCALAPPDATA 'CompanionTrial030'
 $state = Join-Path $trialRoot 'trial-01'
 $personaFile = Join-Path $trialRoot 'persona.txt'
 New-Item -ItemType Directory -Force -Path $trialRoot | Out-Null
@@ -49,7 +49,7 @@ node companion/scripts/host.mjs --trial --install "$install" --python "$python" 
 
 同会话 Review 逐项试执行暂存计划并回滚，读工具仍只见已提交状态。只有本次主循环请求中的完整材料可确认交付。下一次普通主人输入会带入最近一次整理的最终结算状态，重启后从 Core 恢复。即使宿主回合正常结束，版本冲突也可能使计划失败。请按 `review_attempt.state` 和回执核对，整理过程中的措辞和 `ready` 都不能证明提交。
 
-本轮已用原生 Web 与确定性模型验证流程，并验证真实配置能启动到本机 Web。真实供应商的最终请求及实际认知质量由主人主动试用。Electron 窗口与 QQ 不属于此入口。
+专属试用会话在普通回合只展示前台工具及 `review_choose`，整理回合切换为整理工具。模型路由仍由 DSH 管理。当前内置 Flash 标识为 `deepseek-flash`。本轮用本地夹具验证原生宿主、工具切换、消息与结算，未调用真实模型。原生 IM 和聊天预设均未接入。
 
 ## 在隔离环境验证
 
@@ -57,7 +57,7 @@ node companion/scripts/host.mjs --trial --install "$install" --python "$python" 
 
 ```powershell
 python -B tests/core_test.py -v
-$env:COMPANION_TEST_DSH = 'D:/ds_harness'
+$env:COMPANION_TEST_DSH = (Resolve-Path '..\..\dsh-0.3.0-rc.2').Path
 $env:COMPANION_TEST_PYTHON = 'D:/python/python.exe'
 node tests/verify-native.mjs
 ```
@@ -70,7 +70,7 @@ node tests/verify-native.mjs
 node scripts/prepare-desktop.mjs --data-dir .state --python 'D:/python/python.exe' --fixture
 $env:DSH_HOME = (Resolve-Path '.state/dsh').Path
 $env:DSH_AGENTS_HOME = (Resolve-Path '.state/agents').Path
-Start-Process 'D:/ds_harness/DeepSeek Harness.exe'
+Start-Process -FilePath (Join-Path $env:COMPANION_TEST_DSH 'DeepSeek Harness.exe')
 ```
 
 夹具依次输入 `TEST_FIRST I collect amber kites.`、`TEST_BUILD Organize what I collect.`、`TEST_OLD Continue this session.`，再创建新会话，输入 `TEST_NEXT amber kites`。用 `TEST_CANCEL` 检查停止。退出后用 `python -B tests/inspect_db.py .state/companion.sqlite3` 只读检查 SQLite。Electron 用户数据和单实例锁独立于 DSH Home，因此桌面验证需要独立 Windows 用户或 VM。
@@ -136,7 +136,7 @@ SQLite v8 在事务中新增入口、长期 run、交付和暂存表，并为 Ph
 - 以主人消息实际追加到本会话回合时的内容和时间为准。仅入队的消息仍可编辑、移除或改道，尚不进入原话与整理快照。已入场后取消的用户输入仍可追溯。
 - 普通记忆、人格和画像修订省略 `evidence` 或 `related` 时分别继承当前依据。传列表替换，传 `[]` 清空。角色回滚仍按目标版本恢复并记录关联。
 - Core 协议 v4 的 `host.describe.foreground_writes` 列出必须提供 `call_id` 的前台写工具。Adapter 用步骤号和调用 ID 组成标识，Core 按会话、回合和该标识原子保存结果。超时且回合仍有效时，Adapter 用相同请求重试一次。同标识不同参数会报冲突，新调用独立执行。
-- `trustedOwnerProfile` 默认为 false。隔离启动器为专属于主人的本机 profile 配置该选项，使用宿主会话与原生 RPC 来源。RPC ID 用于入场和去重，单独使用它无法验证身份。未经信任的 profile、子 agent 和内部执行均无主人记忆工具权限。配置只适用于本机受控单主人 profile。
+- `trustedOwnerProfile` 默认为 false。隔离启动器为专属于主人的本机 profile 配置该选项，使用宿主会话与原生 RPC 来源。RPC ID 用于入场和去重，单独使用它无法验证身份。未经信任的 profile、子 agent、侧对话和内部执行均无主人记忆工具权限。侧对话可能继承父会话可见的历史。配置只适用于本机受控单主人 profile。
 - Core 用本次会话、回合和实际读工具视图绑定证据。搜索结果仅预览，`original_read` 返回完整消息及有序上下文。证据可选择一个或多个已读片段，版本历史保存成员 ID，迟到消息不改变原引用。长片段可分次读取，现有对话上下文不自动作为证据。
 - 原话可独立全域或范围搜索及分页，索引使用同一数据上的有界 DAG 查询。首版以字面关键词查原话和索引。新回合少量自动索引召回允许为空，通过原生上下文一次进入模型历史。画像与人格的固定快照按逻辑会话持久保存；对当前认知的修订通过工具回执读取。角色、索引历史和原话都不产生外部动作权限。
 - 只保存真实用户入场记录和成功回合实际由宿主持久化的助手文本，排除推理、工具和纯合成/内部回合。顺序消费原生事件并在 Host flush 后原子保存已确认位置、当前回合所需数据及召回 ID/revision。恢复时直接读取 SQLite 状态，仅在状态欠缺时异步分页回补持久化事件。原 v3 会话首次初始化时也按页补建所需状态。没有宿主持久化副本的记录无法回放。源时间与 SQLite 摄取序各有职责。附件保存引用，不复制内容。原话记录不能证明用户已看到屏幕内容。

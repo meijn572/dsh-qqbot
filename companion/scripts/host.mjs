@@ -73,7 +73,7 @@ async function prepare(options, data) {
     trustedOwnerProfile: options.trustedOwnerProfile ?? true,
     coreArgs: options.activity ? ["--activity-delay=" + options.activityDelay] : [],
     enableNativeReview: options.trial === true || options.nativeReview === true,
-    forceNativeQueue: options.trial === true,
+    trial: options.trial === true,
     ...(reviewTimeoutMs !== undefined ? { reviewTimeoutMs } : {}),
   };
   const entries = [{ id: "companion", name: join(adapter, "index.mts").replaceAll("\\", "/"), config }];

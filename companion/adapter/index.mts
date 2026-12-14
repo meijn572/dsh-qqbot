@@ -6,6 +6,7 @@ import type {} from "@deepseek-ai/dsh-system-prompt";
 import type {} from "@deepseek-ai/dsh-session-persistence";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { defineTool } from "@deepseek-ai/dsh-tools";
+import { AgentToolRegistry } from "@deepseek-ai/dsh-tools/pipeline";
 import z from "@deepseek-ai/schemastery";
 import { CoreTimeout, startCore, type CoreConfig, type RunRequest } from "./core-process.mts";
 import { nativeReview, reviewControls, type ReviewResult } from "./native-review.mts";
@@ -24,7 +25,7 @@ export const Config = z.object({
   trustedOwnerProfile: z.boolean().default(false),
   coreArgs: z.array(z.string()).default([]),
   enableNativeReview: z.boolean().default(false),
-  forceNativeQueue: z.boolean().default(false),
+  trial: z.boolean().default(false),
   reviewTimeoutMs: z.number().min(50).default(60000),
 });
 
@@ -34,7 +35,7 @@ type Reminder = { id: string; revision: number; text: string };
 type ParametersOfTool = NonNullable<Parameters<typeof defineTool>[0]["parameters"]>;
 type ToolSpec = { name: string; description: string; parameters: Record<string, string | object> };
 type Description = { tools: ToolSpec[]; review_tools: ToolSpec[]; foreground_writes: string[]; guidance: string };
-type SessionState = { turn: number; step: number; ownerTurn: boolean; considered: Set<string> };
+type SessionState = { turn: number; step: number; ownerTurn: boolean };
 const output = {
   schema: { type: "string" as const },
   render: (_args: unknown, value: string) => [{ type: "text" as const, text: value }],
@@ -58,6 +59,11 @@ export async function apply(ctx: Context, config: CoreConfig) {
   const { result: description } = await core.request<Description>("host.describe");
   const names = new Set(description.tools.map((tool) => tool.name));
   const reviewNames = new Set(description.review_tools.map(spec => spec.name));
+  // A new Agent sees no Companion tools until its trusted attachment finishes.
+  const registry = new AgentToolRegistry();
+  const ordinaryTools = [...names].filter(name => config.enableNativeReview || name !== "global_pin_list");
+  if (config.enableNativeReview) ordinaryTools.push("review_choose");
+  const reviewTools = [...new Set([...reviewNames, "original_read", ...reviewControls])].filter(name => name !== "review_choose");
   const states = new WeakMap<Session, SessionState>();
   const ownerContext = (session: Session) => ({ owner: config.subject, conversation: session.id });
 
@@ -78,7 +84,8 @@ export async function apply(ctx: Context, config: CoreConfig) {
       await Promise.all(reply.runs.map((run) => execute(run, session, active.signal)));
     }, track);
   const review = nativeReview(ctx, core, config.subject, reviewNames, dialogue.reconcile,
-    config.enableNativeReview, track, config.reviewTimeoutMs);
+    config.enableNativeReview, track, config.reviewTimeoutMs,
+    (agent, reviewing) => registry.set(agent, reviewing ? reviewTools : ordinaryTools));
   const pins = nativePins(ctx, core, config.subject, track);
   if (config.enableNativeReview) await review.recover();
 
@@ -88,7 +95,7 @@ export async function apply(ctx: Context, config: CoreConfig) {
       agent.ctx.tools.guard(() => "Companion internal execution cannot use tools.");
       return;
     }
-    if (!config.trustedOwnerProfile || session.header.origin === "subagent") {
+    if (!config.trustedOwnerProfile || session.header.origin === "subagent" || session.header.origin === "side") {
       agent.ctx.tools.guard((execution) => (names.has(execution.name) || reviewNames.has(execution.name) || reviewControls.has(execution.name))
         ? "Companion owner context unavailable." : undefined);
       return;
@@ -96,17 +103,22 @@ export async function apply(ctx: Context, config: CoreConfig) {
     const { result: snapshot } = await core.request<Snapshot>("session.open", {
       ...ownerContext(session), with_context: config.enableNativeReview,
     });
-    const state: SessionState = { turn: 0, step: 0, ownerTurn: false, considered: new Set() };
+    const state: SessionState = { turn: 0, step: 0, ownerTurn: false };
     await dialogue.attach(session);
     states.set(session, state);
     review.attach(agent, snapshot.last_review);
     // The Web controller calls this method after attachment validation and before inbox admission.
-    if (config.forceNativeQueue) agent.steer = (message) => agent.followup(message);
+    if (config.trial) {
+      const steer = agent.steer.bind(agent);
+      agent.steer = message => userIdentity(session, message) ? agent.followup(message) : steer(message);
+    }
     await pins.attach(session, snapshot.global_context);
+    registry.set(agent, ordinaryTools);
     const { personality, profile } = snapshot;
     agent.ctx.systemPrompt.section({
       name: "companion-owner-context", order: 10, interpolate: false,
-      text: () => description.guidance + (config.forceNativeQueue
+      complete: config.trial,
+      text: () => description.guidance + (config.trial
         ? " In this trial, use review_choose only when the owner asks to review recent experiences." : "") +
         (config.enableNativeReview ? " Ordinary memory writes commit immediately. Only use entry_* and the other " +
           "review_* tools inside a dedicated Review. Review changes are provisional until a final host result." : "") +
@@ -125,11 +137,7 @@ export async function apply(ctx: Context, config: CoreConfig) {
       state.ownerTurn = false;
     }
     if (event.type === "user/message" && event.surfaceOp === "append") {
-      const identity = userIdentity(session, event.data);
-      if (identity) {
-        state.ownerTurn = true;
-        state.considered.add(identity);
-      }
+      if (userIdentity(session, event.data)) state.ownerTurn = true;
     }
   }, { global: true });
 
@@ -138,10 +146,8 @@ export async function apply(ctx: Context, config: CoreConfig) {
     if (!state) return next();
     state.turn = turn;
     state.step = step;
-    const fresh = messages.filter((message) => {
-      const id = userIdentity(agent.session, message);
-      return id !== undefined && !state.considered.has(id);
-    });
+    // DSH deduplicates RPCs and only returns claims for unopened steps.
+    const fresh = messages.filter(message => userIdentity(agent.session, message));
     const reviewStep = await review.prepare(agent, turn, messages, signal);
     if (reviewStep?.reject) return { kind: "reject" };
     const decision = await next();
@@ -223,15 +229,19 @@ export async function apply(ctx: Context, config: CoreConfig) {
     const parameters = Object.fromEntries(Object.entries(spec.parameters).map(([field, schema]) => [
       field, typeof schema === "string" ? { type: "string", required: true, description: schema } : schema,
     ])) as ParametersOfTool;
-    ctx.tools.register(defineTool({
+    registry.register(defineTool({
       name: spec.name, description: spec.description, parameters, output,
+      // DSH may overlap independent reads. Control calls, cursor advancement
+      // and writes remain exclusive barriers in the model's declared order.
+      isConcurrencySafe: () => ["role_read", "memory_read", "pin_read", "global_pin_list",
+        "original_read", "review_members"].includes(spec.name),
       async execute(args, execution) {
         const session = execution.agent?.session;
         const state = session && states.get(session);
         const agent = execution.agent;
         if (!agent || !session || !state || !state.turn) throw new Error("Companion tool requires a trusted active owner turn.");
         if (review.active(agent, state.turn)) {
-          return JSON.stringify(await review.tool(agent, state.turn, spec.name, args, execution.callId));
+          return JSON.stringify(await review.tool(agent, state.turn, state.step, spec.name, args, execution.callId));
         }
         if (!state.ownerTurn) throw new Error("Companion tool requires a trusted active owner turn.");
         if (spec.name === "review_choose") return JSON.stringify(await review.choose(agent, state.turn, (args as any).decision));
@@ -258,6 +268,7 @@ export async function apply(ctx: Context, config: CoreConfig) {
       },
     }));
   }
+  ctx.tools.include(registry);
 }
 
 function waitForHostTimer(ctx: Context, milliseconds: number, signal: AbortSignal) {

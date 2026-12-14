@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { startHost } from "../scripts/host.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const fixture = fileURLToPath(new URL("native-fixture.mts", import.meta.url));
 const databaseInspector = fileURLToPath(new URL("inspect_db.py", import.meta.url));
-const install = process.env.COMPANION_TEST_DSH ?? "D:/ds_harness";
+const install = process.env.COMPANION_TEST_DSH ?? fileURLToPath(new URL("../../../dsh-0.3.0-rc.2/", import.meta.url));
 const python = process.env.COMPANION_TEST_PYTHON ?? "D:/python/python.exe";
 const scratch = await mkdtemp(join(root, ".verify-"));
 
@@ -30,16 +30,19 @@ async function until(check, description, timeout = 12000) {
 }
 
 async function withHost(dataDir, activity, mockActivity, work, options = {}) {
-  const host = await startHost({
-    install, python, dataDir, activity, activityDelay: 0.25, initialPersona: "FIXTURE_PERSONA_V1",
-    subject: "fixture", fixture: options.noFixture ? undefined : fixture,
-    captureOutput: options.noFixture, noOpen: options.noFixture, mockActivity, ...options,
+  const { baseline, ...hostOptions } = options;
+  const start = baseline?.startHost ?? startHost;
+  const host = await start({
+    install: baseline?.install ?? install, python, dataDir, activity, activityDelay: 0.25, initialPersona: "FIXTURE_PERSONA_V1",
+    subject: "fixture", fixture: options.noFixture ? undefined : baseline?.fixture ?? fixture,
+    captureOutput: options.noFixture, noOpen: options.noFixture, mockActivity, ...hostOptions,
   });
   const processHandle = host.processHandle;
   const entries = [];
   let launchUrl;
   let diagnostics = "";
   let desktopShutdown = false;
+  let desktopCookie;
   const finished = host.finished;
   processHandle.stdin.on("error", () => {});
   createInterface({ input: processHandle.stdout }).on("line", (line) => {
@@ -48,6 +51,12 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
     if (line.startsWith("COMPANION_TEST ")) entries.push(JSON.parse(line.slice(15)));
   });
   processHandle.on("message", (event) => {
+    // Mirror the Electron parent. Only this test owns the private IPC child.
+    if (options.desktop && event.type === "starting" && !desktopCookie) {
+      const secret = randomBytes(32).toString("base64url");
+      desktopCookie = "dsh-desktop-session=" + secret;
+      processHandle.send({ type: "desktop-auth", secret });
+    }
     if (event.type === "ready") launchUrl = event.url;
     if (event.type === "shutdown-complete") desktopShutdown = true;
     if (event.type === "fatal") diagnostics += "Desktop Host: " + event.message + "\n";
@@ -60,10 +69,13 @@ async function withHost(dataDir, activity, mockActivity, work, options = {}) {
       until(() => launchUrl && (options.noFixture || entries.some(entry => entry.type === "fixture-ready")), "native host readiness", 30000),
       finished.then((exit) => { throw new Error("Host exited early: " + JSON.stringify(exit)); }),
     ]);
-    const origin = new URL(launchUrl).origin;
-    const authenticated = await fetch(launchUrl, { redirect: "manual", signal: AbortSignal.timeout(4000) });
-    const cookie = authenticated.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
-    assert.ok(cookie, "Native Web launch URL must issue the test cookie");
+    const { origin, hostname } = new URL(launchUrl);
+    assert.equal(hostname, "127.0.0.1");
+    if (options.desktop) assert.ok(desktopCookie, "Missing Desktop IPC handshake");
+    const authenticated = await fetch(launchUrl, { redirect: "manual", signal: AbortSignal.timeout(4000),
+      headers: desktopCookie ? { cookie: desktopCookie } : {} });
+    const cookie = desktopCookie ?? authenticated.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+    assert.ok(cookie, "Native host authentication unavailable");
     async function call(method, args) {
       const response = await fetch(origin + "/api/" + method, {
         method: "POST", headers: { "content-type": "application/json", cookie, origin, referer: origin + "/" },
@@ -462,9 +474,15 @@ async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_C
         assert.match(request.instructions, /base graph revision \d+/);
         assert.match(request.instructions, /Ready only freezes the plan/);
         assert.doesNotMatch(ordinary.system, /coding agent|DeepSeek Harness|working directory|AGENTS\.md|skill instructions|harness development/i);
+        assert.doesNotMatch(ordinary.system, /Tokens prefixed with @|Use present to publish|absolute path/i);
         assert.ok(ordinary.runtimeContext.every(line => !/file policy|approval policy|skills/i.test(line)));
-        assert.deepEqual([...ordinary.names].sort(), [...request.names].sort());
-        assert.ok(ordinary.names.every(name => /^(original_|memory_|role_|pin_|entry_|review_|global_pin_list)/.test(name)));
+        assert.ok(ordinary.names.includes("review_choose"));
+        assert.ok(ordinary.names.every(name => /^(original_|memory_|role_|pin_|review_choose$|global_pin_list$)/.test(name)));
+        assert.ok(!request.names.includes("review_choose"));
+        assert.ok(request.names.includes("entry_create") && request.names.includes("review_confirm"));
+        assert.ok(request.names.every(name => /^(original_|memory_|role_|pin_|entry_|review_|global_pin_list$)/.test(name)));
+        assert.deepEqual(request.names.filter(name => !/^(entry_|review_)/.test(name)).sort(),
+          ordinary.names.filter(name => name !== "review_choose").sort());
       }
       const reviewEnd = () => native.observe(e => e.type === "end" && e.sessionId === id && e.turn === aEnd.turn + 1, "real Review end");
       const submitB = () => native.submit(id, "TEST_NATIVE_B queue", queued);
@@ -568,6 +586,115 @@ async function nativeIntegration(scenarios = process.env.COMPANION_TEST_NATIVE_C
       state: first.review_attempt[0].state, fragments: first.review_delivery.filter(e => e.acknowledged).length,
       cursor: first.review_cursor[0].through_row });
   }
+}
+
+// Both hosts use the same freshly allocated test directory, never a trial directory.
+async function upgradeFrom021(source, previousInstall) {
+  assert.ok(previousInstall, "Set COMPANION_TEST_021_INSTALL to a separate 0.2.1-rc.3 installation");
+  const previous = await import(pathToFileURL(join(source, "scripts", "host.mjs")).href);
+  const baseline = { startHost: previous.startHost, install: previousInstall,
+    fixture: join(source, "tests", "native-fixture.mts") };
+  const persistent = join(scratch, "upgrade");
+  const options = { trial: true, nativeReview: true };
+  let id;
+  const before = await withHost(persistent, false, "silence", async n => {
+    id = await n.create();
+    await n.talk(id, "TEST_FIRST I collect amber kites.");
+    await n.talk(id, "TEST_BUILD Organize what I collect.");
+    await n.talk(id, "TEST_NATIVE_A zero unused");
+    await until(() => databaseState(n.database).review_attempt[0]?.state === "completed", "legacy settlement");
+  }, { ...options, baseline });
+  assert.ok(before.evidence.length && before.foreground_receipt.length);
+  const after = await withHost(persistent, false, "silence", async n => {
+    await n.talk(id, "TEST_RESUME from previous runtime");
+    const resumed = n.entries.find(e => e.type === "model" && e.sessionId === id);
+    assert.equal(resumed.profile, 1);
+    assert.equal(resumed.snapshotCount, 1);
+    assert.match(resumed.settlements[0], /"state":"completed"/);
+    assert.ok(resumed.names.includes("review_choose") && !resumed.names.includes("entry_create"));
+    await n.talk(await n.create(), "TEST_RESTART amber kites");
+    const fresh = n.entries.find(e => e.type === "model" && e.label === "TEST_RESTART");
+    assert.equal(fresh.profile, 2);
+    assert.ok(fresh.recalled);
+    await n.talk(id, "TEST_NATIVE_A zero unused");
+    await until(() => databaseState(n.database).review_attempt[1]?.state === "completed", "new settlement");
+  }, { ...options, initialPersona: undefined });
+  for (const table of ["dialogue", "review_attempt", "evidence", "revision", "foreground_receipt"]) {
+    assert.deepEqual(after[table].slice(0, before[table].length), before[table]);
+  }
+  assert.equal(after.review_batch[1].start_after, before.review_cursor[0].through_row);
+  assert.ok(after.review_cursor[0].through_row > before.review_cursor[0].through_row);
+  report.push({ case: "0.2.1 to 0.3.0, original session, frozen evidence, receipts, recall and consecutive batches" });
+}
+
+async function hostCompatibility() {
+  const options = { trial: true, nativeReview: true };
+  const db = await withHost(join(scratch, "parallel"), false, "silence", async n => {
+    const id = await n.create();
+    const first = await n.talk(id, "TEST_NATIVE_A parallel unused");
+    const turn = first.turn + 1;
+    await n.observe(e => e.type === "end" && e.sessionId === id && e.turn === turn, "batch turn");
+    const events = n.entries.filter(e => e.type === "batch" && e.turn === turn && e.sessionId === id);
+    const group = suffix => events.filter(e => e.step === events.find(x => x.id.endsWith(suffix)).step);
+    const reads = group("-0-0");
+    assert.deepEqual(reads.map(e => e.op), ["tool/call", "tool/call", "tool/result", "tool/result"]);
+    assert.deepEqual(reads.slice(0, 2).map(e => e.id), reads.slice(2).map(e => e.id));
+    assert.deepEqual(group("-edit1").map(e => e.op), Array(3).fill(["tool/call", "tool/result"]).flat());
+    await n.talk(id, "TEST_NEXT after batch");
+    const next = n.entries.find(e => e.type === "model" && e.label === "TEST_NEXT");
+    assert.ok(next.names.includes("review_choose") && !next.names.includes("review_confirm"));
+    assert.match(next.settlements[0], /"state":"completed"/);
+    const side = (await n.rpc("session/fork", { sessionId: id, origin: "side" })).sessionId;
+    await n.talk(side, "TEST_UNKNOWN_REVIEW side conversation");
+    const denied = await n.observe(e => e.type === "model" && e.sessionId === side && e.denied && e.reviewDenied, "side denied");
+    assert.ok(!denied.names.includes("original_search") && !denied.names.includes("review_choose"));
+    assert.ok(!databaseState(n.database).session_snapshot.some(row => row.conversation === side));
+  }, options);
+  assert.deepEqual(db.review_delivery.map(d => d.acknowledged), [1, 1]);
+  assert.deepEqual(JSON.parse(db.review_attempt[0].receipt).operations.map(o => o.result.text),
+    ["First staged node", "Second staged node"]);
+  assert.equal(db.review_cursor[0].through_row, 2);
+  assert.ok(db.dialogue.every(e => !e.text.includes("side conversation")));
+  report.push({ case: "Parallel material, exclusive writes, ordered confirmation and side Session isolation" });
+
+  const persistent = join(scratch, "claim");
+  let stale;
+  const replay = await withHost(persistent, false, "silence", async n => {
+    const id = await n.create();
+    const requestId = await n.submit(id, "TEST_PAUSE before step");
+    await n.observe(e => e.type === "unopened-step", "claim before step admission");
+    await n.rpc("session/cancel", { sessionId: id });
+    assert.equal((await n.settle(id, requestId)).reason, "aborted");
+    assert.equal(databaseState(n.database).dialogue.length, 0);
+    await n.talk(id, "TEST_NEXT wake");
+    await n.submit(id, "TEST_PAUSE before step", requestId);
+    await n.talk(id, "TEST_OTHER done");
+    assert.equal(n.entries.filter(e => e.type === "claim" && e.rpcId === requestId).length, 2);
+    assert.equal(n.entries.filter(e => e.type === "entered" && e.rpcId === requestId).length, 1);
+
+    const review = await n.create();
+    await n.talk(review, "TEST_NATIVE_A pause");
+    const paused = await n.observe(e => e.type === "unopened-step" && e.sessionId === review, "unopened Review");
+    const queued = await n.submit(review, "TEST_NEXT queued after Review");
+    await n.rpc("session/cancel", { sessionId: review });
+    const next = await n.settle(review, queued);
+    assert.equal(next.reason, "completed");
+    assert.equal(next.turn, paused.turn + 1);
+    assert.equal(n.entries.filter(e => e.type === "claim" && e.sessionId === review && e.kind === "companion-review").length, 1);
+    const resumed = n.entries.find(e => e.type === "model" && e.sessionId === review && e.label === "TEST_NEXT");
+    assert.ok(resumed.names.includes("review_choose") && !resumed.names.includes("review_confirm"));
+    stale = review;
+    await n.talk(stale, "TEST_STALE queued Review");
+    await n.observe(e => e.type === "stale-queued", "persisted stale Review");
+  }, options);
+  assert.deepEqual(replay.dialogue.filter(r => r.role === "user").map(r => r.text),
+    ["TEST_PAUSE before step", "TEST_NEXT wake", "TEST_OTHER done", "TEST_NATIVE_A pause",
+      "TEST_NEXT queued after Review", "TEST_STALE queued Review"]);
+  await withHost(persistent, false, "silence", async n => {
+    await n.talk(stale, "TEST_NEXT after restart");
+    assert.ok(!n.entries.some(e => e.type === "claim" && e.kind === "companion-review"));
+  }, options);
+  report.push({ case: "Unopened claims: replay the owner exactly once, discard a cancelled Review and drain the queue" });
 }
 
 async function repairScenarios() {
@@ -708,14 +835,22 @@ async function realTrialStartup() {
 }
 
 try {
-  if (process.env.COMPANION_TEST_REPAIRS) await repairScenarios();
+  if (process.env.COMPANION_TEST_021_SOURCE) {
+    await upgradeFrom021(process.env.COMPANION_TEST_021_SOURCE, process.env.COMPANION_TEST_021_INSTALL);
+  }
+  if (process.env.COMPANION_TEST_REPAIRS) {
+    await hostCompatibility();
+    if (process.env.COMPANION_TEST_REPAIRS !== "compat") await repairScenarios();
+  }
   if (process.env.COMPANION_TEST_TRIAL) {
     const fixtureOnly = process.env.COMPANION_TEST_TRIAL === "fixture";
     if (!fixtureOnly) await realTrialStartup();
     await nativeIntegration(fixtureOnly ? undefined : ["write", "missing"], "trial");
     await nativePinIntegration(true);
   }
-  if (!process.env.COMPANION_TEST_REPAIRS && !process.env.COMPANION_TEST_TRIAL && !["only", "pins", "recovery"].includes(process.env.COMPANION_TEST_NATIVE_REVIEW) && process.env.COMPANION_TEST_REVIEW_PROBE !== "only") await baseline();
+  if (!process.env.COMPANION_TEST_021_SOURCE && !process.env.COMPANION_TEST_REPAIRS && !process.env.COMPANION_TEST_TRIAL &&
+      !["only", "pins", "recovery"].includes(process.env.COMPANION_TEST_NATIVE_REVIEW) &&
+      process.env.COMPANION_TEST_REVIEW_PROBE !== "only") await baseline();
   if (process.env.COMPANION_TEST_NATIVE_REVIEW === "pins") await nativePinIntegration();
   else if (process.env.COMPANION_TEST_NATIVE_REVIEW === "recovery") await nativeRecoveryIntegration();
   else if (process.env.COMPANION_TEST_NATIVE_REVIEW) {
@@ -815,7 +950,8 @@ try {
         fragments: db.review_delivery.length, cursor: db.review_cursor[0].through_row, claimBeforeSettlement });
     }
   }
-  const phase = process.env.COMPANION_TEST_REPAIRS ? "5.3-repairs" : process.env.COMPANION_TEST_TRIAL ? "5.3" :
+  const phase = process.env.COMPANION_TEST_021_SOURCE ? "0.2.1-to-0.3.0" :
+    process.env.COMPANION_TEST_REPAIRS ? "5.3-repairs" : process.env.COMPANION_TEST_TRIAL ? "5.3" :
     process.env.COMPANION_TEST_NATIVE_REVIEW ? "5.2" : process.env.COMPANION_TEST_REVIEW_PROBE ? "5.1" : 4;
   console.log(JSON.stringify({ phase, report }, null, 2));
 } finally {

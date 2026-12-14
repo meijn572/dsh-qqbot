@@ -96,7 +96,8 @@ export async function installReviewProbe(ctx: Context, config: CoreConfig, send:
     const run = state.run;
     if (!run || message.id !== run.prompt.id) return;
     run.turn = turn;
-    run.disposed.push(agent.ctx.tools.presentAs("native"));
+    // The probe preset inherits the native root. Disposing a scoped root
+    // would leave the next turn without a registry on DSH 0.3.
     run.disposed.push(agent.ctx.tools.restrict({ allow: [] }));
     const review = (method: string, args: object = {}) => request("review." + method, { context: run.context, ...args });
     privateTool(agent, run, "review_probe_page", {}, () => review("page"));

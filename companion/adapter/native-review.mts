@@ -25,7 +25,8 @@ const transportError = (error: unknown) => /Core (request timed out|exited|proce
 
 export function nativeReview(ctx: Context, core: CoreClient, owner: string, allowed: Set<string>,
                              reconcile: (s: Session) => Promise<void>, enabled: boolean,
-                             track: (p: Promise<void>) => void, timeoutMs: number) {
+                             track: (p: Promise<void>) => void, timeoutMs: number,
+                             showTools: (agent: Agent, reviewing: boolean) => void) {
   const states = new WeakMap<Session, State>();
   const requests = new Map<string, NativeRun>();
   let unavailable = false;
@@ -77,6 +78,11 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
   }
 
   function attach(agent: Agent, last?: ReviewResult | null) {
+    // DSH restores unopened claims before agent/created. Review authorization
+    // belongs to a live run only, even if its prompt survived a restart.
+    for (const message of agent.inbox.nextTurn) {
+      if (message.source.kind === reviewSource) agent.inbox.remove(message.id);
+    }
     if (!enabled) return;
     const state: State = {};
     if (last && !agent.session.surface.nodes.some(seq => {
@@ -120,7 +126,11 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
 
   ctx.on("agent/inbox/claimed", ({ agent, turn, message }) => {
     const run = states.get(agent.session)?.run;
-    if (run && run.agent === agent && run.prompt.id === message.id) run.turn = turn;
+    if (run && run.agent === agent && run.prompt.id === message.id) {
+      // DSH snapshots declarations immediately after claim, before pre-step.
+      run.turn = turn;
+      showTools(agent, true);
+    }
   }, { global: true });
   async function prepare(agent: Agent, turn: number, messages: readonly UserMessage[], signal: AbortSignal) {
     const state = states.get(agent.session);
@@ -213,7 +223,7 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
         " Result data: " + JSON.stringify({ ...notice, failure: notice.failure?.slice(0, 600) ?? null }) }] });
   }
 
-  async function tool(agent: Agent, turn: number, name: string, args: any, callId: string) {
+  async function tool(agent: Agent, turn: number, step: number, name: string, args: any, callId: string) {
     const run = active(agent, turn);
     if (!run?.context || !run.admitted || run.calls.get(callId) !== name || run.signal?.aborted || unavailable) {
       throw new Error("No matching admitted Companion Review.");
@@ -235,7 +245,7 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
     // Parameter and version errors can be corrected while a plan is still active. A transport
     // failure leaves the outcome unknown and therefore invalidates terminal success.
     try {
-      return await review(run, "tool", { name, arguments: args, call_id: callId });
+      return await review(run, "tool", { name, arguments: args, call_id: step + ":" + callId });
     } catch (error) {
       if (transportError(error)) run.fatal = true;
       throw error;
@@ -312,18 +322,25 @@ export function nativeReview(ctx: Context, core: CoreClient, owner: string, allo
     if (!run) return;
     if (event.type === "user/message" && event.surfaceOp === "append" && event.data.id === run.prompt.id) run.admitted = true;
     if (event.type === "turn/start" && event.data.turn === run.after + 1) run.startSeq = event.seq;
+    if (event.type === "step/start" && event.data.turn === run.turn) run.calls.clear();
     if (event.type === "tool/call" && event.data.turn === run.turn) run.calls.set(event.data.callId, event.data.name);
     if (event.type !== "turn/end") return;
+    if (!run.admitted && event.data.reason.kind !== "completed" &&
+        (event.data.turn === run.after || event.data.turn === run.turn)) {
+      // Before step/start, cancellation returns claims to the queue head.
+      // Remove only our prompt after dispatch, before waking any owner input.
+      track(Promise.resolve().then(() => { run.agent.inbox.remove(run.prompt.id); }));
+    }
     if (event.data.turn === run.after) {
       run.prior = event;
       if (event.data.reason.kind !== "completed") {
         state.run = undefined;
         requests.delete(session.id);
-        queueMicrotask(() => run.agent.inbox.remove(run.prompt.id));
       }
     }
     if (event.data.turn !== run.turn) return;
     state.run = undefined;
+    showTools(run.agent, false);
     const barrier = Promise.resolve().then(() => finish(run, event, state)).catch(error => {
       unavailable = true;
       state.notice = { turn: event.data.turn, state: "unresolved", failure: null };

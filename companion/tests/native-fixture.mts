@@ -1,11 +1,14 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
+import { CONTEXT_WINDOW_EXCEEDED_CODE, createUserMessage, LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
 import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 
 export const name = "companion-fixture";
 export const inject = ["llm", "agents", "sessions", "subprocess", "sessionPersistence", "tools"];
-const model = { provider: "companion-test", id: "fixture", name: "Companion fixture", contextWindow: 65536, inputModalities: ["text", "image"] };
+// Exercise Flash's history update modes offline, with a smaller context for overflow tests.
+const model = { provider: "companion-test", id: "fixture", name: "Companion fixture",
+  context: { contextWindow: 65536 }, inputModalities: ["text", "image"],
+  systemPromptUpdate: "in-history", toolUpdate: "addition-only" };
 const send = (type: string, fields: object = {}) => console.log("COMPANION_TEST " + JSON.stringify({ type, ...fields }));
 const text = (message: any) => (message?.content ?? []).filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n");
 
@@ -20,6 +23,8 @@ export async function apply(ctx: Context, config: any = {}) {
   const flushFault = new Set<string>();
   const reviewTurns = new Map<string, number>();
   const overflowed = new Set<string>();
+  const paused = new Set<string>();
+  const pauseReview = new Set<string>();
   class Fixture extends LlmAdapter {
     async listModels() { return [model]; }
     async resolveModel() { return model; }
@@ -37,6 +42,16 @@ export async function apply(ctx: Context, config: any = {}) {
       }
       const user = messages.filter((message: any) => ["user", "companion-followup", "companion-internal", "companion-review-probe", "companion-review"].includes(message.source.kind)).at(-1);
       const content = text(user);
+      if (content === "TEST_STALE queued Review") {
+        // Recreate the durable Inbox between a claim return and Adapter cleanup.
+        const agent = ctx.agents.get(sessionId)!;
+        void agent.whenIdle().then(async () => {
+          agent.inbox.prepend("next-turn", createUserMessage({
+            source: { kind: "companion-review" }, content: [{ type: "text", text: "Expired Review." }],
+          }));
+          if (await ctx.sessions.flush(agent.session)) send("stale-queued", { sessionId });
+        });
+      }
       if (content.startsWith("TEST_COMPACT ") && !overflowed.has(sessionId)) {
         overflowed.add(sessionId);
         throw new LlmError("Fixture context overflow", CONTEXT_WINDOW_EXCEEDED_CODE);
@@ -154,6 +169,7 @@ export async function apply(ctx: Context, config: any = {}) {
         const append = (value: string) => ({ type: "text-delta", index: 0, text: value });
         const end = { type: "finish", reason: { kind: "stop" } };
         if (nativeA) {
+          if (content === "TEST_NATIVE_A pause") pauseReview.add(sessionId);
           if (!got("choose")) yield call("choose", "review_choose", { decision: "start" });
           else yield append("ANSWER_NATIVE_A");
           yield end;
@@ -221,6 +237,13 @@ export async function apply(ctx: Context, config: any = {}) {
           }
           page = JSON.parse(text(got(key)));
         }
+        if (scenario === "parallel" && !got("0-0")) {
+          for (const member of members) {
+            yield { ...call(member.position + "-0", "original_read", { event_id: member.event_id }), index: member.position };
+          }
+          yield end;
+          return;
+        }
         for (const member of members) {
           let offset = 0;
           for (;;) {
@@ -237,7 +260,11 @@ export async function apply(ctx: Context, config: any = {}) {
           }
         }
         const endpoints = { first: members[0].event_id, last: members[0].event_id };
-        if (["write","conflict"].includes(scenario) && !got("evidence")) {
+        if (scenario === "parallel" && !got("confirm")) {
+          yield call("edit1", "memory_create", { text: "First staged node" });
+          yield { ...call("edit2", "memory_create", { text: "Second staged node" }), index: 1 };
+          yield { ...call("confirm", "review_confirm", { expected_operations: 2 }), index: 2 };
+        } else if (["write","conflict"].includes(scenario) && !got("evidence")) {
           yield call("evidence", "review_evidence", endpoints);
         } else if (["write","conflict"].includes(scenario) && !got("stage")) {
           yield call("stage", "memory_create", { text: "Native Review committed",
@@ -511,9 +538,13 @@ export async function apply(ctx: Context, config: any = {}) {
   ctx.on("agent/inbox/claimed", ({ agent, turn, message }) => {
     const source = message.source;
     if (probe && source.kind === "user" && "rpcId" in source) ordinary.set(agent.id, turn);
-    send("claim", { sessionId: agent.id, turn, rpcId: "rpcId" in source ? source.rpcId : undefined });
+    send("claim", { sessionId: agent.id, turn, kind: source.kind, rpcId: "rpcId" in source ? source.rpcId : undefined });
   }, { global: true });
   ctx.on("session/event", (session, event) => {
+    if (event.type === "tool/call" || event.type === "tool/result") {
+      send("batch", { sessionId: session.id, step: event.data.step, turn: event.data.turn,
+        op: event.type, id: event.type === "tool/call" ? event.data.callId : event.data.message.source.callId });
+    }
     if (event.type === "user/message" && typeof event.surfaceOp === "object" && event.surfaceOp.op === "replace") {
       send("compacted", { sessionId: session.id, count: event.sourceEventSeqs?.length });
     }
@@ -571,7 +602,14 @@ export async function apply(ctx: Context, config: any = {}) {
     }
     return flush(session);
   };
-  ctx.on("agent/pre-step", async ({ agent, turn }, next) => {
+  ctx.on("agent/pre-step", async ({ agent, turn, messages, signal }, next) => {
+    const pending = messages.find(m => text(m) === "TEST_PAUSE before step");
+    if ((pending && !paused.has(pending.id)) ||
+        (messages.some(m => m.source.kind === "companion-review") && pauseReview.delete(agent.id))) {
+      if (pending) paused.add(pending.id);
+      send("unopened-step", { sessionId: agent.session.id, turn });
+      await delay(15000, undefined, { signal });
+    }
     if (turn !== reviewTurns.get(agent.session.id)) flushFault.delete(agent.session.id);
     return next();
   }, { global: true });
