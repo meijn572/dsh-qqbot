@@ -1189,6 +1189,7 @@ async def topic_relevant(chat_key: str, text: str) -> bool:
 
 def group_activity_cfg() -> dict:
     merged = {
+        "enabled": True,
         "followup_seconds": 300,
         "gate_skip_probability": 0.6,
         "interject_probability": 0.15,
@@ -2993,12 +2994,20 @@ async def handle(dsh: Dsh, onebot: OneBot, event: dict, forced: bool = False) ->
     interjected = False
     if mtype == "group":
         addressed = forced or is_addressed(event, text)
-        followed = (time.time() - ACTIVE_GROUP.get(chat_key, 0)) < followup_seconds()
+        cfg = group_activity_cfg()
+        # 群接话总开关（2026-12-16 关）：非被叫到的群消息只收不回。
+        # 关掉之后群聊只剩「被 @ / 被戳」这一条回复通路；
+        # 已经在合并窗口里的（chat_key in PENDING）照旧并进去，
+        # 那是同一条被 @ 的话的后续，不算接话。
+        enabled = bool(cfg.get("enabled", True))
+        followed = enabled and (time.time() - ACTIVE_GROUP.get(chat_key, 0)) < followup_seconds()
         if other_at(event) and not addressed:
             await collect_quietly(await download_images())
             return
         if not addressed and not followed and chat_key not in PENDING:
-            cfg = group_activity_cfg()
+            if not enabled:
+                await collect_quietly(await download_images())
+                return
             chance = float(cfg.get("interject_probability", 0.15))
             if interject_allowed(chat_key) and len(text.strip()) >= 4 and random.random() < chance:
                 interjected = True

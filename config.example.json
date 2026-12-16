@@ -47,6 +47,7 @@
   "daily_max": 1
  },
  "group_activity": {
+  "enabled": true,
   "followup_seconds": 300,
   "gate_skip_probability": 0.45,
   "interject_probability": 0.1,

@@ -290,7 +290,7 @@ lexicon_review_loop   3 分钟轮询，词库复盘
 report_watch          45 秒轮询
 qzone_loop            QQ 空间发布
 autonomy_loop         自主行为
-group_proactive_loop  群聊主动说话
+group_proactive_loop  群聊主动说话（已关：enabled=false，loop 直接返回）
 ```
 
 ## 五、当前关闭的
@@ -300,7 +300,19 @@ schedule.diary.enabled          = false    日记不写（最后一条 11-15）
 schedule.group_slang.enabled    = false    群黑话不抽
 PROACTIVE_SAY_ENABLED           = False    私聊主动说
 PROACTIVE_LOOP_ENABLED          = False    私聊主动循环
+group_proactive.enabled         = false    群主动说话（2026-12-16）
+group_activity.enabled          = false    群接话 / 群插话（2026-12-16）
 ```
+
+**群聊现在只剩「被 @ / 被戳」一条回复通路。** 关掉的是两条：
+`group_proactive`（她隔几小时自己在群里说一句）和 `group_activity`
+（非被叫到的群消息按概率插话 + 追话窗口）。
+
+`group_activity.enabled=false` 之后，群里任何没叫到她的消息都走
+`collect_quietly`（只收图/记摘要，不回）。**已经在合并窗口里的消息**
+照旧并进同一批 —— 那是同一条被 @ 的话的后续，不算接话。
+
+**被 @ 了还是回的。** `addressed` 那条通路没动（@bot / 戳一戳 / `forced`）。
 
 ## 六、工具（她可主动调用）
 
