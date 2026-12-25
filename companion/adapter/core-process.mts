@@ -24,6 +24,8 @@ export interface CoreConfig {
   recallEvents: number;
   recallGraph: number;
   originalBudget: number;
+  originalCandidateLimit: number;
+  originalTokenCap: number;
 }
 
 export interface RunRequest {

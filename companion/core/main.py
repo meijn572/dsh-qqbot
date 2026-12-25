@@ -249,6 +249,9 @@ class Core:
         self.caller(owner, conversation, turn)
         return self.cognition.suggest(query, exclude)
 
+    def close(self):
+        self.recall.warm.close()
+
     def automatic(self, owner, conversation, turn, query, exclude, exposure, prefix, **options):
         self.caller(owner, conversation, turn)
         try:
@@ -377,8 +380,14 @@ def main(extra_modules: tuple[Module, ...] = ()):
         parser.error("activity delay must be 0.01 to 3600 seconds")
     database = open_store(args.database)
     try:
-        serve(Core(database, args.subject, args.initial_persona, args.initial_profile,
-                   args.activity_delay, extra_modules))
+        core = Core(database, args.subject, args.initial_persona, args.initial_profile,
+                    args.activity_delay, extra_modules)
+        try:
+            if core.recall.provider:
+                core.recall.snapshot()
+            serve(core)
+        finally:
+            core.close()
     finally:
         database.close()
 

@@ -1,5 +1,7 @@
 """Private, owner-scoped retrieval. No dependency on research archives."""
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
+from threading import Condition, Thread
+import time
 from itertools import zip_longest
 from typing import Protocol
 import json
@@ -30,8 +32,6 @@ class Index:
         self.size = {}
         self.text = {}
         self.total = 0
-        self.vectors = {}
-        self.version = None
 
     def add(self, key, text):
         if key in self.text:
@@ -50,7 +50,6 @@ class Index:
                 if not self.post[word]:
                     del self.post[word]
             self.total -= self.size.pop(key)
-            self.vectors.pop(key,None)
 
     def lexical(self, query, exclude):
         skip = self.size.keys() & exclude
@@ -66,26 +65,119 @@ class Index:
                     scores[k] += weight*f*2.2/(f+1.2*(.35+.65*self.size[k]/avg))
         return scores
 
-    def vector(self, provider, query, exclude):
-        if self.version != provider.version:
-            self.vectors.clear()
-            self.version = provider.version
-        # Keys are immutable Event IDs or (node, revision) in this owner database.
-        scores = {}
-        remaining = 8
-        for k,text in self.text.items():
-            if k in exclude:
-                continue
-            if k not in self.vectors:
-                if not remaining:
-                    return None
-                self.vectors[k] = unit(provider.encode(text, False))
-                remaining -= 1
-            v = self.vectors[k]
-            if len(v)!=len(query):
-                raise ValueError("vector dimension")
-            scores[k] = sum(x*y for x,y in zip(query,v))
-        return scores
+
+class Warmup:
+    """Only immutable keys/text cross into this worker. Node keys are tuples, events strings."""
+    def __init__(self):
+        self.cv = Condition()
+        self.thread = self.provider = self.version = None
+        self.closed = self.failed = False
+        self.epoch = 0
+        self.ready = {}
+        self.pending = {}
+        self.queue = deque()
+
+    def refresh(self, provider, nodes, events, changed, added):
+        with self.cv:
+            version = provider.version if provider else None
+            reset = provider is not self.provider or version != self.version
+            if reset:
+                self.epoch += 1
+                self.provider, self.version = provider, version
+                self.failed = False
+                self.ready.clear()
+                self.pending.clear()
+                self.queue.clear()
+            if not provider or self.closed or self.failed:
+                return
+            if reset or changed:
+                for mapping in (self.pending,self.ready):
+                    for k in list(mapping):
+                        if isinstance(k,tuple) and k not in nodes:
+                            del mapping[k]
+                for k,text in nodes.items():
+                    if k not in self.pending and k not in self.ready:
+                        self.pending[k] = text
+                        self.queue.append(k)
+            for k in events if reset else added:
+                self.pending[k] = events[k]
+                self.queue.append(k)
+            if self.queue and not self.thread:
+                try:
+                    worker = Thread(target=self.run,daemon=True,name="companion-vectors")
+                    worker.start()
+                    self.thread = worker
+                except RuntimeError:
+                    self.fail()
+            self.cv.notify_all()
+
+    def fail(self):
+        self.failed = True
+        self.ready.clear()
+        self.queue.clear()
+        self.pending.clear()
+        self.cv.notify_all()
+
+    def run(self):
+        while True:
+            for _ in range(4):
+                with self.cv:
+                    self.cv.wait_for(lambda: self.closed or self.queue)
+                    if self.closed:
+                        return
+                    k = self.queue.popleft()
+                    if k not in self.pending:
+                        continue
+                    text,provider,epoch = self.pending[k],self.provider,self.epoch
+                try:
+                    vector = unit(provider.encode(text,False))
+                except Exception:
+                    with self.cv:
+                        if self.epoch==epoch and k in self.pending:
+                            self.fail()
+                    continue
+                with self.cv:
+                    if self.closed:
+                        return
+                    if self.epoch==epoch and k in self.pending:
+                        self.ready[k] = vector
+                        del self.pending[k]
+                        self.cv.notify_all()
+            time.sleep(.01)
+
+    def rank(self, query, exclude):
+        with self.cv:
+            provider = self.provider
+            state = ("disabled" if not provider else "failed" if self.failed else
+                     "warming" if self.pending else "ready")
+            stats = dict(vector=state,vectorVersion=self.version,readyCount=len(self.ready),
+                         pendingCount=len(self.pending))
+            if not self.ready or not re.search(r"[a-zA-Z0-9\u3400-\u9fff]",query):
+                return {},{},stats
+            snapshot = self.ready.copy()
+        try:
+            q = unit(provider.encode(query,True))
+            nodes,events = {},{}
+            for k,v in snapshot.items():
+                if k in exclude:
+                    continue
+                if len(v)!=len(q):
+                    raise ValueError("vector dimension")
+                target = nodes if isinstance(k,tuple) else events
+                target[k] = sum(a*b for a,b in zip(q,v))
+            return nodes,events,stats
+        except Exception:
+            with self.cv:
+                self.fail()
+            stats.update(vector="failed",readyCount=0,pendingCount=0)
+            return {},{},stats
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            self.cv.notify_all()
+        if self.thread:
+            self.thread.join(timeout=1)
 
 
 def unit(vector):
@@ -201,6 +293,7 @@ class GraphView:
 class Recall:
     def __init__(self, db, provider=None, meter=None):
         self.db,self.provider,self.meter = db,provider,meter
+        self.warm = Warmup()
         self.graph = self.revision = None
         self.events,self.index,self.high = {},Index(),0
 
@@ -208,11 +301,13 @@ class Recall:
         db = self.db
         if db.in_transaction:
             raise ValueError("recall needs committed data")
+        added = []
         with db:
             db.execute("BEGIN")
             rev,high = db.execute("""SELECT revision,(SELECT coalesce(max(row_id),0) FROM dialogue)
                                       FROM graph_state WHERE singleton=1""").fetchone()
-            if self.revision!=rev:
+            changed = self.revision!=rev
+            if changed:
                 self.graph = GraphView(db,self.graph)
                 self.revision = rev
             for r in db.execute("SELECT * FROM dialogue WHERE row_id>? AND row_id<=? ORDER BY row_id",
@@ -220,28 +315,24 @@ class Recall:
                 self.index.add(r["event_id"],r["text"])
                 self.events[r["event_id"]] = r
                 self.high = r["row_id"]
+                added.append(r["event_id"])
+        self.warm.refresh(self.provider,self.graph.index.text,self.index.text,changed,added)
 
-    def plan(self, query, exclude, exposure, prefix, n=3,e=3,g=3,ratio=.25):
+    def plan(self, query, exclude, exposure, prefix, n=3,e=3,g=3,ratio=.25,
+             candidate_limit=32,token_cap=4096):
+        if any(type(v)!=int or v<0 for v in (candidate_limit,token_cap)):
+            raise ValueError("invalid original bounds")
         if any(type(v)!=int or not 0<=v<=64 for v in (n,e,g)) or ratio not in (0,.25,.5,1):
             raise ValueError("invalid recall settings")
         self.snapshot()
         graph = self.graph
         skip = set(exclude)
-        nv = ev = None
-        status = "disabled"
-        if self.provider:
-            try:
-                q = unit(self.provider.encode(query,True))
-                nv = graph.index.vector(self.provider,q,set())
-                ev = self.index.vector(self.provider,q,skip)
-                status = "ready" if nv is not None and ev is not None else "warming"
-            except Exception:
-                nv = ev = None
-                status = "failed"
+        nv,ev,vector_stats = self.warm.rank(query,skip)
         roots = fuse(graph.index.lexical(query,set()),nv,n)
         hits = fuse(self.index.lexical(query,skip),ev,e)
         extra,paths,stats = graph.walk(roots,self.events,g)
-        answer = deliver(graph,self.events,roots,hits,extra,paths,exposure,prefix,ratio,self.meter)
+        answer = deliver(graph,self.events,roots,hits,extra,paths,exposure,prefix,ratio,self.meter,
+                         candidate_limit,token_cap)
         answer["stats"].update(stats,graph_revision=self.revision,through=self.high,
-                               vector=status,direct=roots,hits=hits,graph=extra)
+                               direct=roots,hits=hits,graph=extra,**vector_stats)
         return answer

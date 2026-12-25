@@ -1,3 +1,54 @@
+# RETRIEVAL-030 · 普通对话原话边界与向量预热
+
+基线 `refactor-019-retrieval-delivery@48eebdee599106f1a1cee82dc8e966d2c13a82f7`。本轮仅修改自动召回、配置与测试。下方保留 029 实现记录，涉及预算和向量的现行行为以本节为准。
+
+## 原话数量/Token 双上限
+
+| Host 配置 | CLI | Core automatic 选项 | 默认值 |
+|---|---|---|---:|
+| recallNodes | --recall-nodes | n | 3 个直接节点 |
+| recallEvents | --recall-events | e | 3 条独立原话 |
+| recallGraph | --recall-graph | g | 3 个图独有节点 |
+| originalBudget | --original-budget | ratio | 0.25 |
+| originalCandidateLimit | --original-candidate-limit | candidate_limit | 32 个唯一 Event |
+| originalTokenCap | --original-token-cap | token_cap | 4096 个估计 Token |
+
+新上限接受非负整数，任一为零即停止自动补发原话。N/E/G、DAG 路径和节点全文不受影响。CLI 例如 `--original-budget 0.5 --original-candidate-limit 32 --original-token-cap 4096`。
+
+1. 同名次先独立 Event 再直接节点来源，按 Event ID 首现去重。保留前 K 个身份，继续扫描完整引用组补足归属。相同文本不同 ID 分开计。严格先 K 再扣当前上下文已可见部分，因此连续命中相同列表不会自动翻页到 K 外。
+2. B0 是本轮节点、关系及已有原话的必要归属。B100_K 在其上增加前 K 中全部缺失原话。两次实际序列化长度之差为 candidateDelta。B25、B50 分别允许新增其四分之一、二分之一，且最高 token_cap。B100 同样受硬上限约束。
+3. 按序试加完整原话，每次重算整帧与 B0 的差，计入角色、时间、来源、承接等。首次超限即止。按完整证据组判断“部分”，不填洞。首条过长可导致零交付。硬上限针对本地计量器，无法保证服务端采用相同分词。
+4. 宿主日志只选取计数、计量器及向量状态。raw 计独立命中和所有组成员次数，unique 是并集大小，cut 是 K 外数量，remaining 是 K 内尚未补齐的数量。ratioBudget 为比例上限，deliveredTokens 为实际帧增量。模型帧不含这些统计。
+
+### 028 冻结记录复核
+
+读取 028 报告对应 SHA-256 `09465194d8975916e85446cfbe9a5aa3ab0587ddaf0e1df4b1c52a3e5f5a8293` 的私有 first.json，60 题各取 replay.py 的 B100、B25、B50 行。events 为去重后覆盖 Event 数，delta 为帧与固定节点帧差。P50 取中位数，P95 取升序第 57 个。
+
+| 028 档位 | 条数 P50 / P95 / 最大 | 增量 Token P50 / P95 / 最大 | 超 32 条 / 超 4096 Token 题数 |
+|---|---|---|---|
+| B100 候选 | 23 / 43 / 65 | 1043 / 2457 / 4286 | 9 / 1 |
+| B25 已交付 | 5 / 9 / 15 | 239 / 578 / 1064 | 0 / 0 |
+| B50 已交付 | 11 / 19 / 34 | 514 / 1160 / 2097 | 1 / 0 |
+
+全量增量合计 76,260，B25 合计 16,863，与原报告一致。保留 32 和 4096。51 题未触及候选数量限制，另 9 题即使原 B25 已交付条数很少，也可能因分母缩小而少交付。028 支持区间覆盖，当前按整条消息交付，封装也有差异。这些是旧题集分布，不能推出新帧的实际截断率或回答质量。
+
+## BGE 后台预热
+
+- 默认 disabled。仅显式配置 COMPANION_BGE_DIR 时，Core 入口在启动时建立一次 owner 索引并排队。随后检索刷新快照时追加新 Event、替换节点 head、移除删除项。没有模型配置时仍按需建 BM25。无新数据库表或外部服务。
+- retrieval.Warmup 以 Condition 保护待处理表、队列、已完成表及代次。单个 daemon 线程每批最多 4 条，批间让出 10 ms。只接触不可变文本、键及本地编码器。SQLite 快照仍完全属于主线程。编码不持锁，提交时检查代次和待处理键。当前 owner 进程内按模型版本及 Event ID 或 (Node,Revision) 缓存，替换 provider 或版本会清空重排。退出通知停止并最多等待一秒，无法强制中断正在执行的本地算子。重启重新预热。
+- warming 时复制当前可用向量参与排名，未编码材料仍有全量 BM25 通路。ready 表示当前快照已完成。readyCount、pendingCount、vectorVersion 随请求报告。无可用向量或输入无中英文和数字时不编码查询。历史编码不在请求线程运行。已有可用向量时仍需同步编码当前查询、线性打分，CPU 竞争及主线程建索引开销仍存在。
+- 编码或加载异常后标为 failed，清空向量并使用 BM25，宿主首次观察到失败时给一次告警。重启或替换提供方后重试。未改变 BGE-small-zh-v1.5、权重校验和词表。
+
+## 030 验收
+
+沿用下文 029 的 Windows 隔离环境和复验命令。可选真实烟测需先设置 COMPANION_BGE_DIR 指向既有校验文件目录，Python 能导入 numpy、tokenizers。本轮在隔离环境显式启用本地 BGE，OPENBLAS_NUM_THREADS=1。无配置时跳过该项。无模型下载、在线主模型或付费请求。
+
+- retrieval_test.py 实际通过 18/18。包含人为暂停 worker、部分向量与完整 BM25 并存、无后续请求自动完成、替换在途版本、增删、故障、空查询与关闭。另覆盖 K、双上限、零值、非法值、来源归属和承接。两项原同步假设测试改为等待确定的准备条件。
+- 真实烟测含 3 个节点、17 条原话，20 个向量均为 512 维有限单位向量。猫咪饮食、列车出行、烘焙食材三个合成查询在两榜首项均符合预期。仅为接线检查。
+- Core 44 项、Web/Desktop 原生基线 8 组（含零上限）、原生 Review、全局 Pin、冷恢复与故障回归 7 组通过。使用临时库和模拟主模型。未验证正式环境、长时间资源竞争、大库预热耗时或回答质量。
+
+---
+
 # RETRIEVAL-029 · 普通对话自动记忆交付
 
 基线 `refactor-018-delivery-budget@8aac6f881f8d3523840fea67f337da9dcdf8b645`。交付分支 `refactor-019-retrieval-delivery`。保留 023～028 实验和手动工具，未部署、未迁移数据库。离线验收只证明材料按规则到达宿主请求，回答质量待验证。

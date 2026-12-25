@@ -4,7 +4,7 @@ import { createUserMessage, isAgentLoopRequest } from "@deepseek-ai/dsh-llm";
 import { plainText, userIdentity, type Session, type UserMessage } from "./dialogue.mts";
 import type { CoreClient, CoreConfig } from "./core-process.mts";
 
-type Answer = { text: string; receipt: object; stats: { vector: string; counter: string } };
+type Answer = { text: string; receipt: object; stats: Record<string,unknown> };
 type Pending = {
   message: UserMessage; answer: Answer; signal: AbortSignal; turn: number;
   seq?: number; success?: boolean;
@@ -79,12 +79,18 @@ export function automaticRecall(ctx: Context, core: CoreClient, config: CoreConf
       owner: config.subject, conversation: session.id, turn, query: [...inputs.values()].map(plainText).join("\n"),
       exclude: [...inputs.keys()], exposure: { ...state.receipt, native }, prefix: state.prefix,
       n: config.recallNodes, e: config.recallEvents, g: config.recallGraph, ratio: config.originalBudget,
+      candidate_limit: config.originalCandidateLimit, token_cap: config.originalTokenCap,
     });
-    const current = result.stats.vector + " / " + result.stats.counter;
-    if (current !== status) {
-      status = current;
-      ctx.logger.info("Companion retrieval vector / token counter: " + status);
+    const { vector, vectorVersion, readyCount, pendingCount, counter, nodeCount, eventCount, graphCount,
+      raw, unique, candidateLimit, cut, candidateDelta, ratioBudget, tokenCap, deliveredTokens,
+      deliveredCount, remaining } = result.stats;
+    if (vector === "failed" && status !== vector) {
+      ctx.logger.warn("Companion vector encoding failed. Using BM25 until restart or model change.");
     }
+    status = String(vector);
+    ctx.logger.info("Companion retrieval " + JSON.stringify({ vector, vectorVersion, readyCount,
+      pendingCount, counter, nodeCount, eventCount, graphCount, raw, unique, candidateLimit, cut,
+      candidateDelta, ratioBudget, tokenCap, deliveredTokens, deliveredCount, remaining }));
     if (!result.text || signal.aborted || !visible(session,state)) return;
     const message = createUserMessage({source:{kind:"companion-recall"},content:[{type:"text",text:result.text}]});
     state.pending = { message, answer:result, signal, turn };

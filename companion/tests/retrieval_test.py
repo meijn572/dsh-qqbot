@@ -1,7 +1,10 @@
 import json
+import math
+import os
 from pathlib import Path
 import sys
 import tempfile
+from threading import Event, current_thread
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"core"))
@@ -28,6 +31,8 @@ class Retrieval(unittest.TestCase):
         self.core.open_session("owner","session")
         self.c = self.core.cognition
         self.engine = self.core.recall
+        self.engine.provider = None
+        self.addCleanup(self.core.close)
         self.engine.meter = len
         self.ids = ["private-event-"+str(i) for i in range(1,15)]
         self.text = ["正文"+str(i) for i in range(1,15)]
@@ -170,6 +175,13 @@ class Retrieval(unittest.TestCase):
         self.assertEqual(found,[("c",1),("f",1)])
         self.assertEqual(stats["scans"],2)
 
+    def warm(self):
+        self.engine.snapshot()
+        w=self.engine.warm
+        with w.cv:
+            self.assertTrue(w.cv.wait_for(lambda:not w.pending,timeout=4))
+            self.assertFalse(w.failed)
+
     def test_snapshot(self):
         class Provider:
             version="one"
@@ -180,6 +192,7 @@ class Retrieval(unittest.TestCase):
                     self.add("late","lateword")
                 return [1,0]
         self.engine.provider=Provider()
+        self.warm()
         first=self.ask("lateword")
         self.assertEqual(first["stats"]["through"],14)
         self.assertNotIn("lateword",first["text"])
@@ -188,6 +201,161 @@ class Retrieval(unittest.TestCase):
         self.assertEqual(second["stats"]["through"],15)
         self.assertEqual(second["stats"]["direct"],[("late",1)])
         self.assertEqual(messages(second),["lateword"])
+
+    def test_limits(self):
+        self.add("a","needle",[[self.ids[1],self.ids[4],self.ids[7]]])
+        self.add("b","needle",[[self.ids[1],self.ids[8]]])
+        self.add("c","parent")
+        self.edge("c","a")
+        full=self.ask("needle 正文")
+        limited=self.ask("needle 正文",candidate_limit=2)
+        self.assertEqual(messages(limited),self.text[:2])
+        for k in ("direct","hits","graph"):
+            self.assertEqual(full["stats"][k],limited["stats"][k])
+        self.assertEqual([limited["stats"][k] for k in ("raw","unique","cut")],[8,7,5])
+        links=packet(limited)["出处"]
+        self.assertEqual([row[1] for row in links],["部分","部分"])
+        self.assertEqual(links[0][2],links[1][2])
+        for name in ("candidate_limit","token_cap"):
+            zero=self.ask("needle 正文",**{name:0})
+            self.assertFalse(messages(zero))
+            for key in ("记忆","线索","关系"):
+                self.assertEqual(packet(full)[key],packet(zero)[key])
+            for bad in (-1,1.2,None,True,"1"):
+                with self.assertRaises(ValueError):
+                    self.ask("needle",**{name:bad})
+        self.assertEqual(self.ask("needle 正文",candidate_limit=2,ratio=.25)["stats"]["ratioBudget"],
+                         limited["stats"]["candidateDelta"]/4)
+
+    def test_cap(self):
+        self.add("a","alpha",[self.ids])
+        first=self.ask("alpha",candidate_limit=1)
+        cost=first["stats"]["deliveredTokens"]
+        self.assertGreater(cost,len(self.text[0]))
+        for ratio in (.25,.5,1):
+            self.assertFalse(messages(self.ask("alpha",ratio=ratio,token_cap=cost-1)))
+            r=self.ask("alpha",ratio=ratio,token_cap=cost)
+            self.assertEqual(messages(r),self.text[:1])
+            self.assertEqual(r["stats"]["deliveredTokens"],cost)
+        follow=self.ask("alpha",r["receipt"])
+        self.assertEqual(messages(follow),self.text[1:])
+        self.assertIn("承接",follow["text"])
+        with self.db:
+            self.core.memory.record("twin","session","user",self.text[0],[],30000,30,0)
+        self.add("t","twins",[[self.ids[0],"twin"]])
+        self.assertEqual(messages(self.ask("twins",candidate_limit=2)),[self.text[0]]*2)
+        self.assertEqual(messages(self.ask("twins",candidate_limit=1)),self.text[:1])
+
+    def test_background(self):
+        blocked,release=Event(),Event()
+        self.addCleanup(release.set)
+        main=current_thread()
+        class Provider:
+            version="v1"
+            calls=[]
+            def encode(self,text,query):
+                self.calls.append((text,query,current_thread() is main))
+                if text=="apple" and not query:
+                    blocked.set()
+                    if not release.wait(4):
+                        raise RuntimeError()
+                return [1,0] if query or text=="banana" else [0,1]
+        self.add("a","banana")
+        self.add("b","apple")
+        self.engine.provider=p=Provider()
+        self.engine.snapshot()
+        self.assertTrue(blocked.wait(2))
+        r=self.ask("apple")["stats"]
+        self.assertEqual((r["vector"],r["readyCount"],r["pendingCount"]),("warming",1,15))
+        self.assertEqual(r["direct"],[("a",1),("b",1)])
+        self.assertEqual(messages(self.ask("正文",e=1)),self.text[:1])
+        self.assertFalse(release.is_set())
+        release.set()
+        self.warm()
+        self.assertEqual(self.ask("apple")["stats"]["vector"],"ready")
+        for q in ("😂","？！","   "):
+            self.assertFalse(self.ask(q)["text"])
+        self.assertTrue(all(query==foreground and text.strip() not in ("😂","？！","")
+                            for text,query,foreground in p.calls))
+        with self.db:
+            self.c._update("b",1,"applepie","test",[],[])
+            self.db.execute("UPDATE node SET deleted=1 WHERE id='a'")
+            self.c._touch()
+            self.core.memory.record("new","session","user","fruit",[],30000,30,0)
+        self.warm()
+        self.assertEqual(sum(not query for _,query,_ in p.calls),18)
+        w=self.engine.warm
+        self.assertEqual(set(w.ready),{("b",2),"new",*self.ids})
+        self.core.close()
+        self.assertFalse(w.thread.is_alive())
+
+    def test_inflight_replacement(self):
+        blocked,release=Event(),Event()
+        self.addCleanup(release.set)
+        class Slow:
+            version="one"
+            def encode(self,text,query):
+                if self.version=="one":
+                    blocked.set()
+                    if not release.wait(4):
+                        raise RuntimeError()
+                    return [1,0]
+                return [0,1]
+        self.add("a","old")
+        self.engine.provider=p=Slow()
+        self.engine.snapshot()
+        self.assertTrue(blocked.wait(2))
+        p.version="two"
+        with self.db:
+            self.c._update("a",1,"new","test",[],[])
+        r=self.ask("new")["stats"]
+        self.assertEqual((r["vectorVersion"],r["readyCount"],r["direct"]),("two",0,[("a",2)]))
+        release.set()
+        self.warm()
+        self.assertNotIn(("a",1),self.engine.warm.ready)
+        self.assertEqual(set(self.engine.warm.ready.values()),{(0.,1.)})
+
+    @unittest.skipUnless(os.getenv("COMPANION_BGE_DIR"),"optional offline BGE")
+    def test_local_bge(self):
+        from local_bge import LocalBGE
+        self.engine.provider=LocalBGE(os.environ["COMPANION_BGE_DIR"])
+        docs=["猫咪喜欢吃鱼","火车站附近有公交车","烤蛋糕要准备鸡蛋和面粉"]
+        for i,text in enumerate(docs):
+            self.add(str(i),text)
+            with self.db:
+                self.core.memory.record(str(i),"session","user",text,[],30000+i,30+i,0)
+        self.engine.snapshot()
+        w=self.engine.warm
+        with w.cv:
+            self.assertTrue(w.cv.wait_for(lambda:not w.pending,timeout=30))
+            self.assertEqual(len(w.ready),20)
+            for v in w.ready.values():
+                self.assertEqual(len(v),512)
+                self.assertAlmostEqual(math.hypot(*v),1)
+        for i,q in enumerate(["小猫爱吃什么","坐列车去哪里上车","烘焙甜点需要哪些食材"]):
+            r=self.ask(q)["stats"]
+            self.assertEqual((r["vector"],r["hits"][0],r["direct"][0]),("ready",str(i),(str(i),1)))
+
+    def test_provider_failure(self):
+        class Broken:
+            version="bad"
+            count=0
+            def encode(self,text,query):
+                self.count+=1
+                if self.count>=self.stop:
+                    raise RuntimeError(text)
+                return [1]
+        for stop in (1,3):
+            self.engine.provider=p=Broken()
+            p.stop=stop
+            self.engine.snapshot()
+            w=self.engine.warm
+            with w.cv:
+                self.assertTrue(w.cv.wait_for(lambda:w.failed,timeout=2))
+            r=self.ask("正文",e=1)
+            self.assertEqual(messages(r),self.text[:1])
+            self.assertEqual(r["stats"]["vector"],"failed")
+            self.assertEqual(p.count,stop)
 
     def test_fusion(self):
         self.assertEqual(list(terms("ab ABC 奶茶店")),["abc","奶茶","茶店"])
@@ -202,11 +370,13 @@ class Retrieval(unittest.TestCase):
         self.engine.provider=p=Provider()
         self.add("a","apple")
         self.add("b","banana")
+        self.warm()
         self.assertEqual(self.ask("apple")["stats"]["direct"],[("b",1),("a",1)])
         self.ask("apple")
         self.ask("apple")
         self.assertEqual(p.calls,16)
         p.version="two"
+        self.warm()
         self.ask("apple")
         self.assertGreater(p.calls,16)
         p.encode=lambda *args: [float("nan")]

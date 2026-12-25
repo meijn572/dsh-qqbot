@@ -46,7 +46,8 @@ def ordered(graph, events, roots, hits):
     return list(sequence)
 
 
-def deliver(graph, events, roots, hits, extra, paths, exposure, prefix, ratio, meter):
+def deliver(graph, events, roots, hits, extra, paths, exposure, prefix, ratio, meter,
+            candidate_limit, token_cap):
     meter = meter or TokenCounter()
     nodes = exposure.get("nodes",{}).copy()
     previous = exposure.get("events",{})
@@ -72,11 +73,12 @@ def deliver(graph, events, roots, hits, extra, paths, exposure, prefix, ratio, m
                 relations.add(compact(row))
                 base.setdefault("关系",[]).append(row)
 
-    pool = ordered(graph,events,roots,hits)
+    union = ordered(graph,events,roots,hits)
+    pool = union[:candidate_limit]
     native = set(exposure.get("native",()))
     missing = [eid for eid in pool if eid not in previous and eid not in native]
     visible = {}
-    for eid in pool:
+    for eid in union:
         if eid in native and eid not in previous:
             r = events[eid]
             stamp = datetime.fromtimestamp(r["occurred_at_ms"]/1000,timezone.utc)
@@ -114,16 +116,20 @@ def deliver(graph, events, roots, hits, extra, paths, exposure, prefix, ratio, m
     zero = render(0)
     full = render(len(missing)) if missing else zero
     delta = full[2]-zero[2]
-    chosen = full if ratio==1 else zero
-    used = len(missing) if ratio==1 else 0
-    if 0<ratio<1:
+    allowance = min(token_cap, ratio*max(0,delta))
+    chosen,used = zero,0
+    if allowance>0:
         for count in range(1,len(missing)+1):
             candidate = render(count)
-            if candidate[2]-zero[2]>delta*ratio:
+            if candidate[2]-zero[2]>allowance:
                 break
             chosen,used = candidate,count
     text,receipt,cost = chosen
     return dict(text=text,receipt=receipt,stats=dict(
         target=ratio,actual=(cost-zero[2])/delta if delta else None,
         counter=getattr(meter,"name","test estimate"),estimated=True,
-        tokens=cost,b0=zero[2],b100=full[2],remaining=len(missing)-used))
+        tokens=cost,b0=zero[2],b100=full[2],remaining=len(missing)-used,
+        raw=len(hits)+sum(len(group) for _,_,group in groups),unique=len(union),
+        candidateLimit=candidate_limit,cut=len(union)-len(pool),candidateDelta=delta,
+        ratioBudget=ratio*delta,tokenCap=token_cap,deliveredTokens=cost-zero[2],
+        deliveredCount=used,nodeCount=len(roots),eventCount=len(hits),graphCount=len(extra)))

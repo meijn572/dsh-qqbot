@@ -330,6 +330,13 @@ async function baseline() {
     assert.ok(frames.at(-1).includes("TEST_FIRST 蓝莓松饼"));
   }, {originalBudget:1,recallEvents:10});
   report.push({case:"Event-only retrieval, model-visible de-duplication and cancellation"});
+  await withHost(join(scratch,"zero-cap"), false, "silence", async native => {
+    await native.talk(await native.create(),"TEST_FIRST 蓝莓松饼");
+    await native.talk(await native.create(),"TEST_EXPOSUREZERO 蓝莓松饼");
+    const frame = native.entries.find(e => e.type==="model" && e.label==="TEST_EXPOSUREZERO");
+    assert.deepEqual(frame.recallFrames,[]);
+  }, {originalBudget:1,originalTokenCap:0});
+  report.push({case:"Explicit zero original token cap through native Host"});
   const desktop = await withHost(desktopDir, true, "speak", async (native) => {
     const id = await native.create();
     await native.talk(id, "TEST_FIRST I collect amber kites.");

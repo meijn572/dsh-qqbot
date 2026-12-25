@@ -71,6 +71,8 @@ async function prepare(options, data) {
     recallEvents: options.recallEvents ?? 3,
     recallGraph: options.recallGraph ?? 3,
     originalBudget: options.originalBudget ?? 0.25,
+    originalCandidateLimit: options.originalCandidateLimit ?? 32,
+    originalTokenCap: options.originalTokenCap ?? 4096,
     database,
     subject: options.subject,
     initialPersona: options.trial ? (options.initialPersona ?? "") : options.initialPersona,
@@ -211,6 +213,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       "recall-events": { type: "string", default: "3" },
       "recall-graph": { type: "string", default: "3" },
       "original-budget": { type: "string", default: "0.25" },
+      "original-candidate-limit": { type: "string", default: "32" },
+      "original-token-cap": { type: "string", default: "4096" },
       "activity-delay": { type: "string" },
     },
   });
@@ -235,10 +239,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const [recallNodes, recallEvents, recallGraph] =
     [values["recall-nodes"],values["recall-events"],values["recall-graph"]].map(Number);
   const originalBudget = Number(values["original-budget"]);
+  function bound(name) {
+    const raw = values[name];
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new Error("Invalid " + name);
+    return Number(raw);
+  }
+  const originalCandidateLimit = bound("original-candidate-limit");
+  const originalTokenCap = bound("original-token-cap");
   if (![recallNodes,recallEvents,recallGraph].every(v => Number.isInteger(v) && v>=0 && v<=64)
       || ![0,.25,.5,1].includes(originalBudget)) throw new Error("Invalid recall limits or original budget");
   const { finished } = await startHost({
     recallNodes, recallEvents, recallGraph, originalBudget,
+    originalCandidateLimit, originalTokenCap,
     install: values.install, dataDir: values["data-dir"], python: values.python, subject: values.subject,
     initialPersona: values.persona ?? await fromFile(values["persona-file"]),
     initialProfile: await fromFile(values["initial-profile-file"]), trial, noOpen: values["no-open"],

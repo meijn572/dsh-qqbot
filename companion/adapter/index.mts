@@ -32,6 +32,8 @@ export const Config = z.object({
   recallEvents: z.number().default(3),
   recallGraph: z.number().default(3),
   originalBudget: z.number().default(0.25),
+  originalCandidateLimit: z.number().default(32),
+  originalTokenCap: z.number().default(4096),
 });
 
 type Role = { text: string; revision: number };
@@ -46,6 +48,9 @@ const output = {
 };
 
 export async function apply(ctx: Context, config: CoreConfig) {
+  for (const bound of [config.originalCandidateLimit, config.originalTokenCap]) {
+    if (!Number.isSafeInteger(bound) || bound < 0) throw new Error("Invalid original retrieval bounds");
+  }
   if (!isAbsolute(config.corePath) || !isAbsolute(config.database)) {
     throw new Error("Companion requires absolute Core and database paths");
   }
