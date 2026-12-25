@@ -20,6 +20,10 @@ export interface CoreConfig {
   enableNativeReview: boolean;
   trial: boolean;
   reviewTimeoutMs: number;
+  recallNodes: number;
+  recallEvents: number;
+  recallGraph: number;
+  originalBudget: number;
 }
 
 export interface RunRequest {

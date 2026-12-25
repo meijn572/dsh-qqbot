@@ -1,6 +1,8 @@
 """Companion Core using UTF-8 JSON-lines over a private host subprocess."""
 
 import argparse
+import os
+from local_bge import LocalBGE
 import json
 import sqlite3
 import sys
@@ -13,6 +15,8 @@ from entries import Entries
 from execution import Module, Reply, Run, Tool
 from exploration import Exploration
 from graph import Graph
+from retrieval import Recall
+from recall_frame import TokenCounter
 from review import Review
 from planned_execution import READ_TOOLS, WRITE_TOOLS, digest, encode
 from store import open_store, write_transaction
@@ -91,6 +95,8 @@ class Core:
         self.memory = Memory(database)
         self.cognition = Cognition(database, self.memory, self.subject, persona, profile)
         self.graph = Graph(self.cognition)
+        folder = os.getenv("COMPANION_BGE_DIR")
+        self.recall = Recall(database, LocalBGE(folder) if folder else None, TokenCounter())
         self.modules = list(extra_modules)
         if activity_delay is not None:
             self.modules.append(Activity(activity_delay))
@@ -243,6 +249,13 @@ class Core:
         self.caller(owner, conversation, turn)
         return self.cognition.suggest(query, exclude)
 
+    def automatic(self, owner, conversation, turn, query, exclude, exposure, prefix, **options):
+        self.caller(owner, conversation, turn)
+        try:
+            return self.recall.plan(query, exclude, exposure, prefix, **options)
+        except Exception as error:
+            raise ValueError("automatic retrieval failed: " + type(error).__name__) from None
+
     def dialogue_completed(self, owner, conversation):
         self.caller(owner, conversation, 0)
         return Reply(runs=tuple(run for module in self.modules if (run := module.on_dialogue_completed()) is not None))
@@ -312,6 +325,7 @@ class Core:
             "memory.project_capture": self.project_capture,
             "host.internal_receipt": self.internal_receipt,
             "memory.suggest": self.suggest,
+            "memory.automatic": self.automatic,
         }
         execution_methods = ("start", "status", "material", "acknowledge", "evidence_view",
                              "describe", "tool", "confirm", "finish", "cancel")

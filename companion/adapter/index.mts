@@ -11,7 +11,8 @@ import z from "@deepseek-ai/schemastery";
 import { CoreTimeout, startCore, type CoreConfig, type RunRequest } from "./core-process.mts";
 import { nativeReview, reviewControls, type ReviewResult } from "./native-review.mts";
 import { nativePins, type PinSnapshot } from "./native-pins.mts";
-import { observeDialogue, internalPrefix, recallPrefix, plainText, userIdentity, type Agent, type StoredCapture, type Session } from "./dialogue.mts";
+import { automaticRecall } from "./recall.mts";
+import { observeDialogue, internalPrefix, plainText, userIdentity, type Agent, type StoredCapture, type Session } from "./dialogue.mts";
 
 export const name = "companion";
 export const inject = ["agents", "systemPrompt", "tools", "subprocess", "sessions", "sessionPersistence", "agentDefaultModel", "timer", "llm"];
@@ -27,11 +28,14 @@ export const Config = z.object({
   enableNativeReview: z.boolean().default(false),
   trial: z.boolean().default(false),
   reviewTimeoutMs: z.number().min(50).default(60000),
+  recallNodes: z.number().default(3),
+  recallEvents: z.number().default(3),
+  recallGraph: z.number().default(3),
+  originalBudget: z.number().default(0.25),
 });
 
 type Role = { text: string; revision: number };
 type Snapshot = { personality: Role; profile: Role; global_context?: PinSnapshot | null; last_review?: ReviewResult | null };
-type Reminder = { id: string; revision: number; text: string };
 type ParametersOfTool = NonNullable<Parameters<typeof defineTool>[0]["parameters"]>;
 type ToolSpec = { name: string; description: string; parameters: Record<string, string | object> };
 type Description = { tools: ToolSpec[]; review_tools: ToolSpec[]; foreground_writes: string[]; guidance: string };
@@ -87,6 +91,7 @@ export async function apply(ctx: Context, config: CoreConfig) {
     config.enableNativeReview, track, config.reviewTimeoutMs,
     (agent, reviewing) => registry.set(agent, reviewing ? reviewTools : ordinaryTools));
   const pins = nativePins(ctx, core, config.subject, track);
+  const recall = automaticRecall(ctx, core, config);
   if (config.enableNativeReview) await review.recover();
 
   ctx.on("agent/created", async ({ agent }) => {
@@ -161,20 +166,14 @@ export async function apply(ctx: Context, config: CoreConfig) {
     if (notice) scoped.messages.push(notice);
     const pin = pins.message(agent.session);
     if (pin) scoped.messages.push(pin);
-    await dialogue.reconcile(agent.session);
-    const recalled = dialogue.recalled(agent.session);
-    const query = admitted.map(plainText).join("\n");
-    const { result: matches } = await core.request<Reminder[]>("memory.suggest", {
-      ...ownerContext(agent.session), turn, query, exclude: [...recalled],
-    });
-    if (signal.aborted) return scoped;
-    const unseen = matches.filter((item) => !recalled.has(item.id + ":" + item.revision));
-    if (!unseen.length) return scoped;
-    const hint = createUserMessage({
-      source: { kind: "companion-recall" },
-      content: [{ type: "text", text: recallPrefix + JSON.stringify(unseen) }],
-    });
-    return { ...scoped, messages: [...scoped.messages, hint] };
+    try {
+      await dialogue.reconcile(agent.session);
+      const hint = await recall(agent.session, turn, admitted, signal);
+      if (hint && !signal.aborted) scoped.messages.push(hint);
+    } catch (error) {
+      ctx.logger.warn("Companion automatic recall skipped: " + (error as Error).message);
+    }
+    return scoped;
   }, { global: true });
 
   async function execute(run: RunRequest, session: Session | undefined, parentSignal: AbortSignal) {

@@ -239,8 +239,9 @@ async function baseline() {
   assert.ok(first.dialogue.some((e) => e.event_id === interrupted));
   assert.ok(first.dialogue.every((e) => !/PARTIAL_NOT_DIALOGUE|REASONING_NOT_DIALOGUE|Relevant saved index leads/.test(e.text)));
   assert.equal(first.evidence.length, 4);
-  assert.equal(first.session_recall.filter((row) => row.conversation === recallSession).length, 1);
-  assert.equal(first.session_recall.filter((row) => row.conversation === childSession).length, 1);
+  // The legacy projection cannot prove visibility in the current generation.
+  assert.equal(first.session_recall.filter((row) => row.conversation === recallSession).length, 0);
+  assert.equal(first.session_recall.filter((row) => row.conversation === childSession).length, 0);
   assert.deepEqual(first.dialogue.filter((row) => row.conversation === childSession).map((row) => row.text),
     ["TEST_FORK amber kites", "ANSWER_TEST_FORK"]);
   report.push({ case: "Web Host: original source, typed tools, frozen evidence, role revision, fixed snapshots and cancel",
@@ -274,7 +275,7 @@ async function baseline() {
     assert.equal(resume.profile, 1);
     assert.equal(resume.snapshotCount, 1);
     await native.talk(recallSession, "TEST_REVISIT amber kites");
-    assert.equal(native.entries.find((e) => e.type === "model" && e.label === "TEST_REVISIT").recallCount, 1);
+    assert.equal(native.entries.find((e) => e.type === "model" && e.label === "TEST_REVISIT").recallCount, 2);
     const fresh = await native.create();
     await native.talk(fresh, "TEST_RESTART amber kites");
     const next = native.entries.find((e) => e.type === "model" && e.label === "TEST_RESTART");
@@ -303,6 +304,32 @@ async function baseline() {
   report.push({ case: "Untrusted profile: no snapshot, no capture and memory tool denied" });
 
   const desktopDir = join(scratch, "desktop");
+  await withHost(join(scratch,"exposure"), false, "silence", async native => {
+    const source = await native.create();
+    await native.talk(source,"TEST_FIRST 蓝莓松饼");
+    const id = await native.create();
+    const ask = async (label) => {
+      await native.talk(id,label + " 蓝莓松饼");
+      return native.entries.find(e => e.type === "model" && e.label === label).recallFrames;
+    };
+    const first = await ask("TEST_EXPOSUREA");
+    assert.equal(first.length,1);
+    assert.match(first[0],/TEST_FIRST 蓝莓松饼/);
+    assert.doesNotMatch(first[0],/TEST_EXPOSUREA|event_id|source_seq|row_id|revision|:user:/);
+    const again = await ask("TEST_EXPOSUREB");
+    assert.ok(again.every(text => !text.includes("TEST_EXPOSUREA")));
+    assert.equal(again.filter(text => text.includes("TEST_FIRST 蓝莓松饼")).length,1);
+    const cancelled = await native.create();
+    const rpcId = await native.submit(cancelled,"TEST_CANCEL 蓝莓松饼");
+    await native.observe(e => e.type==="model" && e.sessionId===cancelled && e.label==="TEST_CANCEL","cancel delivery");
+    await native.rpc("session/cancel",{sessionId:cancelled});
+    assert.equal((await native.settle(cancelled,rpcId)).reason,"aborted");
+    await native.talk(cancelled,"TEST_EXPOSUREC 蓝莓松饼");
+    const frames = native.entries.find(e => e.type==="model" && e.label==="TEST_EXPOSUREC").recallFrames;
+    assert.ok(frames.length>=2);
+    assert.ok(frames.at(-1).includes("TEST_FIRST 蓝莓松饼"));
+  }, {originalBudget:1,recallEvents:10});
+  report.push({case:"Event-only retrieval, model-visible de-duplication and cancellation"});
   const desktop = await withHost(desktopDir, true, "speak", async (native) => {
     const id = await native.create();
     await native.talk(id, "TEST_FIRST I collect amber kites.");

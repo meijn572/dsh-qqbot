@@ -69,6 +69,7 @@ export async function apply(ctx: Context, config: any = {}) {
         sessionId, label, profile: +profileAt, persona: system.includes("FIXTURE_PERSONA_V1"),
         snapshotCount: system.split("Companion session snapshot").length - 1,
         profileText: system.includes("Collects amber kites."), recallCount: recalls.length,
+        ...(label?.startsWith("TEST_EXPOSURE") ? { recallFrames: recalls } : {}),
         globalPins: messages.filter((message: any) => message.source.kind === "companion-global-context").map(text),
         pinInSystem: ["DAG midpoint fixture", "DAG survivor only", "Fixture near"].some((s) => system.includes(s)),
         recalled: recalls.some((hint: string) => hint.includes("Collects amber kites.")),

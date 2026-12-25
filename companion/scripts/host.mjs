@@ -67,6 +67,10 @@ async function prepare(options, data) {
   const config = {
     python: options.python,
     corePath: options.coreEntry ?? join(root, "core", "main.py"),
+    recallNodes: options.recallNodes ?? 3,
+    recallEvents: options.recallEvents ?? 3,
+    recallGraph: options.recallGraph ?? 3,
+    originalBudget: options.originalBudget ?? 0.25,
     database,
     subject: options.subject,
     initialPersona: options.trial ? (options.initialPersona ?? "") : options.initialPersona,
@@ -167,6 +171,8 @@ function launch(options, paths, release) {
     cwd: options.desktop ? paths.profile : paths.workspace,
     env: {
       ...environment,
+      ...(process.env.COMPANION_BGE_DIR ? { COMPANION_BGE_DIR: process.env.COMPANION_BGE_DIR } : {}),
+      ...(process.env.TIKTOKEN_CACHE_DIR ? { TIKTOKEN_CACHE_DIR: process.env.TIKTOKEN_CACHE_DIR } : {}),
       DSH_HOME: paths.home,
       DSH_AGENTS_HOME: paths.agents,
       DSH_TELEMETRY_DISABLED: "1",
@@ -201,6 +207,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       "review-effort": { type: "string", default: "medium" },
       "no-open": { type: "boolean" },
       "review-timeout": { type: "string" },
+      "recall-nodes": { type: "string", default: "3" },
+      "recall-events": { type: "string", default: "3" },
+      "recall-graph": { type: "string", default: "3" },
+      "original-budget": { type: "string", default: "0.25" },
       "activity-delay": { type: "string" },
     },
   });
@@ -222,7 +232,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (trial && (!Number.isSafeInteger(reviewTimeout) || reviewTimeout < 30 || reviewTimeout > 1800)) {
     throw new Error("--review-timeout must be 30 to 1800 seconds.");
   }
+  const [recallNodes, recallEvents, recallGraph] =
+    [values["recall-nodes"],values["recall-events"],values["recall-graph"]].map(Number);
+  const originalBudget = Number(values["original-budget"]);
+  if (![recallNodes,recallEvents,recallGraph].every(v => Number.isInteger(v) && v>=0 && v<=64)
+      || ![0,.25,.5,1].includes(originalBudget)) throw new Error("Invalid recall limits or original budget");
   const { finished } = await startHost({
+    recallNodes, recallEvents, recallGraph, originalBudget,
     install: values.install, dataDir: values["data-dir"], python: values.python, subject: values.subject,
     initialPersona: values.persona ?? await fromFile(values["persona-file"]),
     initialProfile: await fromFile(values["initial-profile-file"]), trial, noOpen: values["no-open"],
