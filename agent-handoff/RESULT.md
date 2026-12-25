@@ -1,25 +1,15 @@
 # RESULT
 
-Task ID: RETRIEVAL-028  
-Status: OFFLINE COMPLETE · ANSWER QUALITY UNVERIFIED · STOPPED FOR REVIEW
+Task ID: RETRIEVAL-029  
+Status: READY FOR REVIEW  
+实现分支 `refactor-019-retrieval-delivery`  
+基线 `refactor-018-delivery-budget@8aac6f881f8d3523840fea67f337da9dcdf8b645`  
+最终提交 [48eebdee599106f1a1cee82dc8e966d2c13a82f7](https://github.com/meijn572/dsh-qqbot/commit/48eebdee599106f1a1cee82dc8e966d2c13a82f7)  
+[实现报告、配置及复验步骤](https://github.com/meijn572/dsh-qqbot/blob/48eebdee599106f1a1cee82dc8e966d2c13a82f7/companion/RETRIEVAL-IMPLEMENTATION.md)
 
-[refactor-018-delivery-budget](https://github.com/meijn572/dsh-qqbot/tree/refactor-018-delivery-budget) · 提交 [`8aac6f881f8d3523840fea67f337da9dcdf8b645`](https://github.com/meijn572/dsh-qqbot/commit/8aac6f881f8d3523840fea67f337da9dcdf8b645) · [完整报告](https://github.com/meijn572/dsh-qqbot/blob/8aac6f881f8d3523840fea67f337da9dcdf8b645/companion/experiments/retrieval_028/README.md)
+普通主人输入已接入独立 Node / Event 检索、两跳 DAG 与共源路径、Event-first 和帧增量预算。默认 3/3/3、B25。只在原生请求、surface 与完成事件共同确认后提交自动回执。DSH pre-step 早于 append，先同步历史并排除当前 RPC，仍由原话投影在接纳后捕获。不迁移库，不改手动工具、Review 事务或写入语义。
 
-**B25 比 B100 少 56.01% 首轮材料 Token，但可直接用原话核验的标注点从 67 降至 31。尚不能断言回答质量相同。**
-
-60 题固定 N3/E3/G3，逐题共用检索排名、节点、关系与版本。B100 成本、覆盖与图顺序逐题对齐 025。固定节点帧 29,783 Token，其中节点正文单计 21,810。以下为本地 o200k_base 统计。
-
-| 方式 | 原话正文 | 首轮总量 | 原话目标 /90 | 并集目标 /90 |
-|---|---:|---:|---:|---:|
-| B0 | 0 | 29,783 | 0 | 54 |
-| B25 | 10,528 | 46,646 | 31 | 63 |
-| B50 | 24,641 | 66,315 | 48 | 64 |
-| B75 | 37,870 | 84,356 | 58 | 66 |
-| B100 | 53,929 | 106,043 | 67 | 67 |
-| C 初始 | 0 | 35,714 | 0 | 54 |
-
-同名次先放 Node 来源时 B25 成本仅增加 100 Token，并集却降至 58。节点导向组 B0 已覆盖 34/35，实际证据忠实度仍未知。建议保留 B25、B50、B100 与 C 对照，暂不实施混合策略。
-
-C 支持上下文内批量短句柄、原始范围、重复去重、无效批次拒绝、送达后登记和重置。7 个合成测试及 39 个回归测试通过，60 题完整复跑一致。四个实验文件均已从 GitHub 读回核对。
-
-已预选 12 题并冻结 48 个方案组合的随机顺序。旧 fixture 仅转交请求，作答依赖 Codex。未发现具备工具调用、明确免订阅及付费 API 消耗并可限预算的现成隔离生成环境。依据任务停止条款未作答、未模拟展开、未盲评。实际展开次数、完整任务 Token、回答质量与延迟未知。没有调用在线主模型或修改正式环境。等待批准后再做回答质量对照。
+- 通过 Core 44 项、检索 12 项、DSH 0.3.0-rc.2 原生 Web / Desktop 基线 7 组、Review 与 pins / 冷恢复、故障回归 7 组。使用临时库与模拟主模型，未调用在线服务。
+- 默认向量入口尚未启用。现有实验目录的 BGE-small-zh-v1.5 已在隔离 Core 跑通。启用需显式配置 COMPANION_BGE_DIR 和 Core Python 的 numpy、tokenizers。预热中的榜或失败时退回 BM25。未下载或接入付费服务。
+- 本地 o200k_base 或 UTF-8 字节估算均非服务端用量。B25 可能连第一条也放不下。大型库冷启动、向量缓存预热和长来源序列化仍需观察。尚无回答质量盲测。
+- GitHub 已逐文件核对。未部署、未合并 main、未触碰正式记忆。停止等待评审。
