@@ -1,14 +1,16 @@
 # RESULT
 
-Task ID: REAL-TRIAL-001
-Status: BLOCKED · 缺少可确认的正式库及 Companion 授权
-实验分支：`real-trial-001-bge-sol-low`
-基线：`refactor-020-retrieval-bounds-bge@6d14745bc795bc6aa913400e9f521b6105072a9d`
+Task ID: REAL-TRIAL-002  
+Status: WAITING FOR EXPORT AND OWNER SIGN-IN  
+试验分支 `real-trial-001-bge-sol-low`  
+基线 `6d14745bc795bc6aa913400e9f521b6105072a9d`  
+准备提交 [ceb48007491f138ae9c802115aa1ad3fd77f901c](https://github.com/meijn572/dsh-qqbot/tree/ceb48007491f138ae9c802115aa1ad3fd77f901c/companion/experiments/real_trial_002/)
 
-**已验证**　实验分支与指定基线一致。文档约定的两处试用位置均无启动器标记和数据库。未发现可确认数据来源的运行中 Companion 进程。扩大文件名查找后，25 个 Companion 数据库均在 013、014 实验目录。启动脚本使用试验主体和中转夹具，013 的起始库由旧系统备份抽取构造。023 同样使用旧系统归档。只读核对主文件元数据，旧系统库缺少当前 Core 所需的五张关键表，25 个实验库标记为 v11，指定基线为 v10。未尝试打开为可写、转换或降级。
+已按新任务替代 001 的正式库前提。使用主人主动提供的导出建立 v10 初始库，不迁移旧系统或 v11。尚未收到导出，未自行访问其他客户端或凭据。
 
-**观察到但未充分验证**　已检查范围内未发现项目授权模块使用的本地授权记录文件。未读取凭据。不能据此排除其他设备或未覆盖位置的安装。不能用旧系统、实验材料或其他客户端登录代替本任务要求的正式 Companion 副本和既有授权。
+- **已完成**　隔离 GPT 试用目录及 DSH Profile 已准备。通用工具支持 ZIP / JSON 分片、当前分支筛选、截止点及迟到编辑隔离、按原文证据建节点和边、冻结快照、本地转义 HTML 并排对照。Python 离线 8 项通过。模拟传输验证错误模型、推理档、无就绪证明以及第 13 次请求拦截。GitHub 仅提交通用脚本和说明。
+- **仅限预检**　DSH 0.3.0-rc.2 临时夹具使用真实本地 BGE-small-zh-v1.5，1 条合成原话，readyCount 1、pendingCount 0，最后一次约 0.58 秒。试验 Core 入口先载入已有本地依赖再启动标准输入。未测试真实库预热。
+- **未开始**　未导入真实会话、未编写真实认知、未回放或生成真实对照页。指定 GPT-6.2 Sol / low 尚未通过订阅目录确认，实际 Responses 0 次，无供应方用量数据。授权后须接通并验证限额钩子、唯一模型路由、同一 Core 的预热及实际交付记录，再启动回放。
+- **主人操作**　在 companion 下把一个导出 ZIP 或 conversations JSON 放入 `.state/real-trial-002/inbox/`，双击 `experiments/real_trial_002/login.cmd` 在本机浏览器自行授权。不要上传文件或授权信息。回放后本机查看 `.state/real-trial-002/comparison.html`。
 
-**未测试**　指定 ChatGPT plan (Companion) / GPT-6.2 Sol / low，实际未使用试验模型，Responses 请求 0 次，无供应方用量、错误或延迟样本。未验证账号模型目录。未执行试验快照、BGE 预热或查询，版本、ready/pending、时延、Node/Event/DAG、原话预算均无本轮观测值。语义召回、新证据、修订及跨语境复用均未开始，无 revision 或证据核验结果。
-
-按第 2、6 节停止。未修改正式数据、未新建授权、未启动 Host、未改代码。建议核实是否曾在此机独立使用 Companion。如只有旧系统历史，需另行明确数据转换及授权范围。
+已停止等待输入及授权。未修改生产逻辑、未合并、未部署。
